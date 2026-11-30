@@ -290,6 +290,8 @@
     "IGUI_MVM_Reason_STALE_REVISION": "别的管理员刚改了方案，已加载最新设置；你的修改保留，请再确认一次。",
     "IGUI_MVM_Reason_INVALID_PLAN": "有字段的值不被接受，请检查标记的字段。",
     "IGUI_MVM_Reason_ECONOMY_UNAVAILABLE": "Minidoracat Economy 目前不可用，无法设置付费名额。",
+    "IGUI_MVM_Reason_PAID_SLOTS_UNREADABLE": "目前查不到新车主的付费名额，请稍后再试；一直这样请通知管理员",
+    "IGUI_MVM_Reason_WITNESS_STALE": "这辆车的绑定数据对不上，不能交易",
     "IGUI_MVM_Reason_NEED_REASON": "请填写原因才能应用变更。",
     "IGUI_MVM_Btn_QuotaDefault": "恢复服务器默认",
     "IGUI_MVM_NeedQuotaRange": "请输入 0 到 100 的整数",

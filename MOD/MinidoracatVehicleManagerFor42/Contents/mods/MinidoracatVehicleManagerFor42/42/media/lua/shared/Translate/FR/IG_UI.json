@@ -290,6 +290,8 @@
     "IGUI_MVM_Reason_STALE_REVISION": "Un autre admin vient de modifier le plan. Les derniers réglages sont chargés et vos modifications sont conservées ; veuillez confirmer à nouveau.",
     "IGUI_MVM_Reason_INVALID_PLAN": "Une valeur n'a pas été acceptée ; vérifiez le champ signalé.",
     "IGUI_MVM_Reason_ECONOMY_UNAVAILABLE": "Minidoracat Economy n'est pas disponible, les emplacements payants ne peuvent donc pas être configurés.",
+    "IGUI_MVM_Reason_PAID_SLOTS_UNREADABLE": "Impossible de vérifier les emplacements payants du nouveau propriétaire pour le moment ; réessayez plus tard et prévenez un admin si cela continue",
+    "IGUI_MVM_Reason_WITNESS_STALE": "Les données de revendication de ce véhicule ne correspondent pas ; il ne peut pas être échangé",
     "IGUI_MVM_Reason_NEED_REASON": "Saisissez une raison pour appliquer les modifications.",
     "IGUI_MVM_Btn_QuotaDefault": "Utiliser la valeur par défaut du serveur",
     "IGUI_MVM_NeedQuotaRange": "Saisissez un nombre entier de 0 à 100",

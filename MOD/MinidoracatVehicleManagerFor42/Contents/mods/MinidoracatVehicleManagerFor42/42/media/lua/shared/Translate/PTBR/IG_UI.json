@@ -290,6 +290,8 @@
     "IGUI_MVM_Reason_STALE_REVISION": "Outro admin acabou de alterar o plano. As configurações mais recentes foram carregadas e suas alterações foram mantidas; confirme de novo.",
     "IGUI_MVM_Reason_INVALID_PLAN": "Um valor não foi aceito; confira o campo marcado.",
     "IGUI_MVM_Reason_ECONOMY_UNAVAILABLE": "O Minidoracat Economy não está disponível, então as vagas pagas não podem ser configuradas.",
+    "IGUI_MVM_Reason_PAID_SLOTS_UNREADABLE": "Não é possível verificar agora as vagas pagas do novo dono; tente novamente mais tarde e, se continuar, avise um admin",
+    "IGUI_MVM_Reason_WITNESS_STALE": "Os dados de reivindicação deste veículo não batem; ele não pode ser negociado",
     "IGUI_MVM_Reason_NEED_REASON": "Digite um motivo para aplicar as alterações.",
     "IGUI_MVM_Btn_QuotaDefault": "Usar padrão do servidor",
     "IGUI_MVM_NeedQuotaRange": "Digite um número inteiro de 0 a 100",

@@ -290,6 +290,8 @@
     "IGUI_MVM_Reason_STALE_REVISION": "Başka bir yönetici planı az önce değiştirdi. En son ayarlar yüklendi ve değişikliklerin korundu; lütfen tekrar onayla.",
     "IGUI_MVM_Reason_INVALID_PLAN": "Bir değer kabul edilmedi; işaretli alanı kontrol et.",
     "IGUI_MVM_Reason_ECONOMY_UNAVAILABLE": "Minidoracat Economy kullanılamıyor, bu yüzden ücretli slotlar ayarlanamaz.",
+    "IGUI_MVM_Reason_PAID_SLOTS_UNREADABLE": "Yeni sahibin ücretli slotları şu an kontrol edilemiyor; biraz sonra tekrar dene, sürerse bir yöneticiye haber ver",
+    "IGUI_MVM_Reason_WITNESS_STALE": "Bu aracın sahiplik verisi uyuşmuyor; takas edilemez",
     "IGUI_MVM_Reason_NEED_REASON": "Değişiklikleri uygulamak için bir sebep gir.",
     "IGUI_MVM_Btn_QuotaDefault": "Sunucu varsayılanını kullan",
     "IGUI_MVM_NeedQuotaRange": "0 ile 100 arasında bir tam sayı gir",

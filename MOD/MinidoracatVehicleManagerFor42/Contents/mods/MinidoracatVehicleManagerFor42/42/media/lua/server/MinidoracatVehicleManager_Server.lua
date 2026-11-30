@@ -926,6 +926,7 @@ H.transfer = function(player, who, a)
     O.setState(rec, "RELEASED", "TRANSFER_OUT", { actor = who }) -- setState 已推給舊收件者（非 owner 收 removes）
     local fresh = O.createRecord(a.recipient, v, O.hostPart(v, nil))
     fresh.customName = rec.customName
+    O.moveCargo(rec, fresh)
     O.noteRoom(v, { x = rec.roomX, y = rec.roomY }) -- Project RV Interior 的房間跟著車走：舊車主與舊成員由室內巡查請出
     O.audit("INFO", "TRANSFER", { actor = who, oid = fresh.oid, epoch = fresh.epoch, owner = a.recipient,
         vehicle = fresh.sqlIdHint, reason = "from " .. who .. " old " .. rec.oid })
@@ -1275,19 +1276,23 @@ Events.EveryOneMinute.Add(S.minute)
 -- createPhysics → :913），此時還沒配 sqlId（:10822 才 VehiclesDB2.addVehicle），車身與零件 modData 也是之後才還原
 -- （MSW_Common_Commands.lua launchVehicle 先 addVehicleDebug、再 restoreSlotDataToVehicle；ATAISLaunchVehicle.lua:66 生車、
 -- :88-93 還原零件）：有「已移出世界」的紀錄（接回帶見證的車）或 MVCK 待轉項（車身 SQLID 是還原後才有）時，下一個 tick 再看一次。
+-- MSW 車身鍵啟用時也一律再看：收著時解除綁定的車（管理員釋出、閒置釋放、換手時對方名額滿）還原後帶著舊車主的鍵，要清掉。
 -- 停車保全在這兩處開始追蹤（還沒有 sqlId 的車由 ParkedGuard 每分鐘掃描補上）
 R.recheck = {}
 Events.OnSpawnVehicleEnd.Add(function(vehicle)
     if O.state() == nil then return end
     O.observeVehicle(vehicle)
     if MVM.Parked then MVM.Parked.discover(vehicle) end
-    if O.hasOutOfWorld() or (MVM.Migration and MVM.Migration.hasPending()) then R.recheck[#R.recheck + 1] = vehicle end
+    if O.hasOutOfWorld() or (O.claimTagsEnabled and O.claimTagsEnabled()) or (MVM.Migration and MVM.Migration.hasPending()) then
+        R.recheck[#R.recheck + 1] = vehicle
+    end
 end)
 
 -- 授權裝車後的拖車（O.noteLoad）：下一個 tick 觀測，趁 keyId 認領期限內接受 Autotsar 改寫的 keyId
 function O.observeSoon(vehicle) R.recheck[#R.recheck + 1] = vehicle end
 
 Events.OnTick.Add(function()
+    O.endLoadWindow()
     if #R.recheck == 0 then return end
     local list = R.recheck
     R.recheck = {}

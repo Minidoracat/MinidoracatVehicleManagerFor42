@@ -290,6 +290,8 @@
     "IGUI_MVM_Reason_STALE_REVISION": "다른 관리자가 방금 요금제를 변경했습니다. 최신 설정을 불러왔으며 내 변경 사항은 유지됩니다. 다시 확인하세요.",
     "IGUI_MVM_Reason_INVALID_PLAN": "받아들여지지 않은 값이 있습니다. 표시된 항목을 확인하세요.",
     "IGUI_MVM_Reason_ECONOMY_UNAVAILABLE": "Minidoracat Economy를 사용할 수 없어 유료 슬롯을 설정할 수 없습니다.",
+    "IGUI_MVM_Reason_PAID_SLOTS_UNREADABLE": "지금은 새 소유자의 유료 슬롯을 확인할 수 없습니다. 잠시 후 다시 시도하고, 계속되면 관리자에게 문의하세요",
+    "IGUI_MVM_Reason_WITNESS_STALE": "이 차량의 등록 정보가 일치하지 않아 거래할 수 없습니다",
     "IGUI_MVM_Reason_NEED_REASON": "변경 사항을 적용하려면 사유를 입력하세요.",
     "IGUI_MVM_Btn_QuotaDefault": "서버 기본값 사용",
     "IGUI_MVM_NeedQuotaRange": "0에서 100 사이의 정수를 입력하세요",

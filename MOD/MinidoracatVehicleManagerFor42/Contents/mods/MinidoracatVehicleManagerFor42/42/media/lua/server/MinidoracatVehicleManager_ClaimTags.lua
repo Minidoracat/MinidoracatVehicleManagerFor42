@@ -78,6 +78,7 @@ function T.sync(rec, vehicle)
 end
 
 O.syncClaimTags = T.sync
+O.claimTagsEnabled = T.enabled
 
 if Events.OnServerStarted then
     Events.OnServerStarted.Add(function()

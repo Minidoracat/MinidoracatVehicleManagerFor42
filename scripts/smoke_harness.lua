@@ -4173,6 +4173,15 @@ mcar:permanentlyRemove()
 local mback = carry(vehicle(6, 555, 5005, "Base.CarNormal", 1, 1), { oid = rM.oid, epoch = rM.epoch })
 O.observeVehicle(mback)
 check(rM.sqlIdHint == 555 and md(mback, "SDVCOwner") == "cow" and md(mback, CT.MARK) == true, "接回的車寫上車主")
+;(function()
+    -- 沒有移出世界的紀錄時也在下一個 tick 再看：別的 MOD 生車後才寫回的本 MOD 舊鍵（收著時被解除綁定的車）照樣清掉
+    local spawned = vehicle(8, 108, 5008, "Base.CarNormal", 1, 1)
+    fire("OnSpawnVehicleEnd", spawned)
+    spawned:getModData().SDVCOwner, spawned:getModData()[CT.MARK] = "cow", true
+    fire("OnTick")
+    check(not O.hasOutOfWorld() and md(spawned, "SDVCOwner") == nil and md(spawned, CT.MARK) == nil,
+        "MSW 啟用：生車後下一個 tick 再看，生車後才寫回的本 MOD 舊鍵清掉")
+end)()
 activeMods.rSemiTruck = nil
 local plain = vehicle(7, 107, 5007, "Base.CarNormal", 1, 1)
 claim(CO, plain)
@@ -5100,7 +5109,9 @@ O.setOverride(AD, false)
 check(adminWhy == "CARRIER_UNBOUND", "Autotsar adapter：管理員開越權也 CARRIER_UNBOUND")
 check(stage(loadA(ST, aut, alc), "complete") == true, "Autotsar adapter：沒綁定的車 → 沒綁定的拖吊車照常")
 intent(OW, "ATAISLoadVehicle", ac); intent(OW, "ATAISLoadVehicle", abt)
-check(stage(loadA(OW, abt, ac), "complete") == true and rac.carrierSqlId == abt.sqlId, "Autotsar adapter：車主 → 已綁定的拖吊車放行")
+local okA = stage(loadA(OW, abt, ac), "complete") == true
+ac:permanentlyRemove()
+check(okA and ac.removed and rac.carrierSqlId == abt.sqlId, "Autotsar adapter：車主 → 已綁定的拖吊車放行（車移出世界時記下在哪台拖車上）")
 
 local L = loaded.commonlib
 local function unclaimBt(r) return cmd(OW, "unclaim", { vehicleId = L.bt.id, expectedOid = r.oid, expectedEpoch = r.epoch }) end
@@ -8091,6 +8102,498 @@ check(st2.rvStays.rsb == nil and ModData.get("modPROJECTRVInterior").Players.krs
 RVHooks = keepHooks
 G.R.wrapped["RVHooks.preEnter"], G.R.wrapped["RVHooks.postEnter"] = nil, nil
 ModData.remove("modPROJECTRVInterior")
+end)();
+
+(function()
+out("情境 PT：收在別的 MOD 裡的車換手（Pack & Throw 膠囊：canTransferStored／transferStored）")
+boot()
+serverMode = true
+local API, AC, WK = MinidoracatVehicleManagerAPI, MVM.ACTIONS, "MinidoracatVehicleManager"
+local SE, BU, B2, ST = player("pseller", 1, 1), player("pbuyer", 1, 1), player("pbuyer2", 1, 1), player("pstr", 1, 1)
+local MB, AD = player("pmem", 1, 1), player("padm", 1, 1, { admin = true })
+for _, p in ipairs({ SE, BU, B2, ST, MB, AD }) do cmd(p, "fleetSubscribe", {}, false) end
+local function since(n, ...)
+    local want = { ... }
+    for i = n + 1, #logLines do
+        local all = true
+        for _, w in ipairs(want) do if not logLines[i]:find(w, 1, true) then all = false end end
+        if all then return true end
+    end
+    return false
+end
+local function denies() local n = 0; for _ in pairs(O.R.denyAgg) do n = n + 1 end return n end
+-- 收進膠囊：車移出世界；快照的 parts 就是各零件的 modData 表（同 P&T 的 snap.parts[*].modData）
+local function pack(v)
+    O.onPermanentlyRemove(v)
+    v.removed = true
+    local parts = {}
+    for pid, pt in pairs(v.parts) do parts[pid] = pt.md end
+    return { script = v.script, keyId = v.keyId, parts = parts }
+end
+-- 放出來：新 sqlId、同車型同 keyId，零件 modData 照快照寫回
+local nextSql = 7700
+local function unpack(stored, id)
+    nextSql = nextSql + 1
+    local v = vehicle(id, nextSql, stored.keyId, stored.script, 1, 1)
+    for pid, md in pairs(stored.parts) do if v.parts[pid] then v.parts[pid].md = deepcopy(md) end end
+    return v
+end
+local function wOf(stored) return rawget(stored.parts.Engine, WK) end
+local function claimed(p, id, sqlId, keyId, script)
+    local v = vehicle(id, sqlId, keyId, script or "Base.CarNormal", 1, 1)
+    return v, rec(claim(p, v).oid)
+end
+
+O.mapSet("quotaOverrides", "pseller", 30)
+local c1, r1 = claimed(SE, 201, 7601, 76001)
+cmd(SE, "addMember", { expectedOid = r1.oid, username = "pmem", actionBits = AC.DRIVE + AC.CARGO })
+cmd(SE, "setPublicShare", { expectedOid = r1.oid, expectedEpoch = r1.epoch, actionBits = AC.PASSENGER })
+cmd(SE, "rename", { expectedOid = r1.oid, expectedEpoch = r1.epoch, name = "Mule" })
+r1.roomX, r1.roomY, r1.guard = 24000, 24060, true
+c1.x, c1.y = 333, 444
+local s1 = pack(c1)
+check(r1.removedAtMs ~= nil and type(API.canTransferStored) == "function" and type(API.transferStored) == "function",
+    "收進膠囊：紀錄移出世界；兩個介面掛在公開 API 表上")
+check(select(2, API.canTransferStored(SE, nil)) == "BAD_TARGET" and select(2, API.canTransferStored(nil, s1)) == "BAD_TARGET"
+    and select(2, API.canTransferStored(SE, { script = "Base.CarNormal", keyId = 1.5, parts = {} })) == "BAD_TARGET"
+    and select(2, API.transferStored(s1, nil)) == "BAD_TARGET" and select(2, API.transferStored({ script = 5, keyId = 1, parts = {} }, BU)) == "BAD_TARGET"
+    and select(2, API.canTransferStored(SE, { script = "CarNormal", keyId = s1.keyId, parts = s1.parts })) == "BAD_TARGET"
+    and select(2, API.transferStored({ script = "", keyId = s1.keyId, parts = s1.parts }, BU)) == "BAD_TARGET"
+    and API.transferStored(s1, nil) == nil and r1.ownerUser == "pseller", "形狀不對、短車型或沒有玩家：BAD_TARGET")
+local bare = { script = "Base.CarNormal", keyId = 1, parts = { Engine = {}, Battery = { other = 1 } } }
+local ok, why = API.canTransferStored(ST, bare)
+check(ok and why == "UNCLAIMED" and API.transferStored(bare, BU) == "UNCLAIMED", "沒有見證：沒綁定（true, UNCLAIMED／UNCLAIMED）")
+
+-- canTransferStored：只有車主可以；只問不做
+local n0, d0, rv0 = #logLines, denies(), r1.revision
+local answers = {}
+O.setOverride(AD, true)
+n0 = #logLines
+for _, p in ipairs({ SE, ST, MB, AD }) do answers[#answers + 1] = { API.canTransferStored(p, s1) } end
+local n1 = #logLines
+O.setOverride(AD, false)
+check(answers[1][1] == true and answers[1][2] == "OWNER", "車主：true, OWNER")
+check(answers[2][1] == false and answers[2][2] == "NOT_OWNER" and answers[3][1] == false and answers[3][2] == "NOT_OWNER"
+    and answers[4][1] == false and answers[4][2] == "NOT_OWNER", "陌生人、有分享的成員、越權中的管理員：false, NOT_OWNER")
+check(n1 == n0 and denies() == d0 and r1.revision == rv0, "canTransferStored 不寫稽核、不記拒絕、不動紀錄")
+r1.lock = "RENT"
+ok, why = API.canTransferStored(SE, s1)
+r1.lock = nil
+check(ok and why == "OWNER", "不看租用鎖定（同轉讓）")
+SE.num = 1
+local split = { API.canTransferStored(SE, s1) }
+SE.num = 0
+steamActive = true
+O.state().identityImportedAtMs = nowMs
+local unver = { API.canTransferStored(SE, s1) }
+steamActive = false
+O.state().identityImportedAtMs = nil
+check(split[1] == false and split[2] == "NOT_OWNER" and unver[1] == false and unver[2] == "NOT_OWNER",
+    "車主的分割畫面玩家、Steam 名字沒綁定的車主：false, NOT_OWNER")
+local live, rLive = claimed(SE, 203, 7603, 76003)
+local inWorld = { script = live.script, keyId = live.keyId, parts = { Engine = deepcopy(live.parts.Engine.md) } }
+ok, why = API.canTransferStored(ST, inWorld)
+check(not ok and why == "WITNESS_STALE" and API.transferStored(inWorld, BU) == "UNCLAIMED" and rLive.ownerUser == "pseller"
+    and rawget(inWorld.parts.Engine, WK) ~= nil, "見證指到還在世界上的紀錄：不能上架（WITNESS_STALE）；換手 UNCLAIMED，紀錄與快照都不動")
+local wrong = { script = "Base.Van", keyId = s1.keyId, parts = { Engine = deepcopy(s1.parts.Engine) } }
+local staleEpoch = { script = s1.script, keyId = s1.keyId, parts = { Engine = { [WK] = { oid = r1.oid, epoch = "older-epoch" } } } }
+local wrongKey = { script = s1.script, keyId = s1.keyId + 1, parts = { Engine = deepcopy(s1.parts.Engine) } }
+check(select(2, API.canTransferStored(SE, wrong)) == "UNCLAIMED" and select(2, API.canTransferStored(SE, staleEpoch)) == "WITNESS_STALE"
+    and select(2, API.canTransferStored(SE, wrongKey)) == "UNCLAIMED" and API.transferStored(wrongKey, BU) == "UNCLAIMED"
+    and API.transferStored(staleEpoch, BU) == "UNCLAIMED" and r1.ownerUser == "pseller",
+    "車型、keyId 對不上：UNCLAIMED；epoch 對不上（換發過見證的舊快照）：不能上架，換手 UNCLAIMED")
+-- 收車時見證已經不見的綁定車：誰問都不能當成沒綁定上架
+local lost, rLost = claimed(SE, 225, 7625, 76025)
+for _, pt in pairs(lost.parts) do pt.md[WK] = nil end
+local sLost = pack(lost)
+check(select(2, API.canTransferStored(MB, sLost)) == "WITNESS_STALE" and select(2, API.canTransferStored(SE, sLost)) == "WITNESS_STALE",
+    "見證不見的綁定車收進膠囊：false, WITNESS_STALE")
+O.setState(rLost, "RELEASED", "TEST")
+
+-- 同車主：不動
+n0, rv0 = #logLines, r1.revision
+local w0 = wOf(s1)
+check(API.transferStored(s1, SE, { mod = "PT" }) == "SAME_OWNER" and wOf(s1) == w0 and r1.revision == rv0 and r1.recordState == "ACTIVE"
+    and #logLines == n0, "收件者就是車主（退回賣家）：SAME_OWNER，帳本、見證、稽核都不動")
+
+-- 轉給買家
+local oldW = deepcopy(w0)
+n0 = #logLines
+local res = API.transferStored(s1, BU, { mod = "PackThrowTest" })
+local w1 = wOf(s1)
+local f = rec(w1.oid)
+check(res == "TRANSFERRED" and r1.recordState == "RELEASED" and f ~= nil and f.ownerUser == "pbuyer" and f.oid ~= r1.oid
+    and f.epoch ~= r1.epoch and w1.epoch == f.epoch and w1.owner == "pbuyer", "TRANSFERRED：舊紀錄 RELEASED、新紀錄給買家、快照的見證換成新的")
+check(since(n0, "STATE", r1.oid, "STORED_TRANSFER_OUT", "PackThrowTest") and since(n0, "TRANSFER", f.oid, "from pseller", r1.oid, "PackThrowTest"),
+    "稽核：舊紀錄 STORED_TRANSFER_OUT、新紀錄 TRANSFER（舊車主、舊 oid、呼叫的 MOD）")
+check(f.recordState == "ACTIVE" and f.removedAtMs == r1.removedAtMs and f.removedSqlId == 7601 and f.sqlIdHint == 7601 and f.keyIdHint == 76001
+    and f.vehicleScript == "Base.CarNormal" and f.customName == "Mule" and f.roomX == 24000 and f.roomY == 24060 and O.R.rooms[f.oid] == f,
+    "新紀錄沿用車的身分、名稱、移出時間與車內房間")
+check(#f.grants == 0 and f.publicBits == 0 and f.factionShare == false and f.factionState == "NONE" and f.guard == nil and f.lock == nil
+    and f.lastKnownX == nil and f.lastKnownAtMs == nil, "新紀錄清空分享、公開、陣營、防破壞，不帶原車主收車的位置")
+check(O.R.outOfWorld[f.oid] == f and O.R.outOfWorld[r1.oid] == nil and O.quotaUsed("pseller") == 1 and O.quotaUsed("pbuyer") == 1
+    and S.publicTable()[r1.oid] == nil, "索引：新紀錄在移出世界表；名額賣家少一台、買家多一台；公開表撤掉")
+local bRow, mDelta = lastOf(BU, "fleetDelta"), lastOf(MB, "fleetDelta")
+local mRemoved = false
+for _, oid in ipairs(mDelta.removes or {}) do if oid == r1.oid then mRemoved = true end end
+check(bRow.upserts[1] and bRow.upserts[1].oid == f.oid and bRow.upserts[1].role == "OWNER" and bRow.upserts[1].lastKnownX == nil and mRemoved,
+    "推送：買家收到新紀錄（位置不明），原成員收到撤除")
+
+-- 舊見證再來一次：別人只得到沒綁定；同一位買家拿回同一份新見證（呼叫端上次沒存成）
+local copyA = { script = s1.script, keyId = s1.keyId, parts = { Engine = { [WK] = deepcopy(oldW) } } }
+local copyB = { script = s1.script, keyId = s1.keyId, parts = { Engine = { [WK] = deepcopy(oldW) } } }
+n0, rv0 = #logLines, f.revision
+local nrec = records()
+ok, why = API.canTransferStored(SE, copyA)
+check(not ok and why == "WITNESS_STALE" and API.transferStored(copyA, B2) == "UNCLAIMED" and API.transferStored(copyA, SE) == "UNCLAIMED"
+    and API.transferStored(staleEpoch, BU) == "UNCLAIMED" and rawget(staleEpoch.parts.Engine, WK).epoch == "older-epoch"
+    and rawget(copyA.parts.Engine, WK).oid == r1.oid and f.ownerUser == "pbuyer",
+    "舊見證：不能上架；給別人（含原車主）、epoch 不同的給買家：UNCLAIMED，什麼都不動")
+check(API.transferStored(copyB, BU) == "TRANSFERRED" and rawget(copyB.parts.Engine, WK).oid == f.oid and rawget(copyB.parts.Engine, WK).epoch == f.epoch
+    and f.revision == rv0 and records() == nrec and #logLines == n0, "舊見證、同一位買家：TRANSFERRED 並寫回同一份新見證，帳本不動、不寫稽核")
+check(API.transferStored(s1, BU) == "SAME_OWNER", "新見證再問同一位買家：SAME_OWNER")
+
+-- 放出來：新 sqlId 的車照新見證接回買家
+local c1b = unpack(s1, 202)
+check(O.lookup(c1b) == "AUTHORIZED" and f.sqlIdHint == c1b.sqlId and f.removedAtMs == nil and f.lastKnownX == 1
+    and O.canUse(BU, c1b, "DRIVE") and not O.canUse(SE, c1b, "DRIVE") and not O.canUse(MB, c1b, "DRIVE") and not O.canUse(ST, c1b, "PASSENGER"),
+    "放出來：買家接回（新 sqlId、補上位置）；原車主、原成員、公開都被拒")
+check(API.transferStored(copyA, BU) == "UNCLAIMED" and rawget(copyA.parts.Engine, WK).oid == r1.oid, "車回到世界後，舊見證不再換到新見證")
+pack(c1b)
+local copyC = { script = s1.script, keyId = s1.keyId, parts = { Engine = { [WK] = deepcopy(oldW) } } }
+check(f.removedAtMs ~= nil and f.storedFrom == nil and API.transferStored(copyC, BU) == "UNCLAIMED" and rawget(copyC.parts.Engine, WK).oid == r1.oid,
+    "放出來過、又收起來：舊見證照樣不能重問")
+
+-- 名額滿、伺服器擋新綁定：解除綁定，見證拿掉
+local c2, r2 = claimed(SE, 211, 7611, 76011)
+local s2 = pack(c2)
+O.mapSet("quotaOverrides", "pbuyer2", 0)
+n0 = #logLines
+res, why = API.transferStored(s2, B2, { mod = "PT" })
+check(res == "RELEASED" and why == "QUOTA_EXCEEDED" and r2.recordState == "RELEASED" and wOf(s2) == nil
+    and since(n0, "STATE", r2.oid, "STORED_RELEASE QUOTA_EXCEEDED") and O.quotaUsed("pbuyer2") == 0,
+    "買家名額滿：RELEASED, QUOTA_EXCEEDED；舊紀錄解除、見證拿掉、不建新紀錄")
+local okR, whyR = API.canTransferStored(B2, s2)
+check(okR and whyR == "UNCLAIMED", "解除後的膠囊：帳本只剩結束的紀錄，當成沒綁定，誰都能上架")
+local c2b = unpack(s2, 212)
+check(O.lookup(c2b) == "UNCLAIMED" and O.canUse(ST, c2b, "DRIVE"), "放出來是沒綁定的車")
+local c3, r3 = claimed(SE, 213, 7613, 76013)
+local s3 = pack(c3)
+serverOpts.DropOffWhiteListAfterDeath = true
+res, why = API.transferStored(s3, BU, { mod = "PT" })
+serverOpts.DropOffWhiteListAfterDeath = nil
+check(res == "RELEASED" and why == "CONFIG_BLOCKED" and r3.recordState == "RELEASED" and wOf(s3) == nil,
+    "伺服器擋新綁定（DropOffWhiteListAfterDeath）：RELEASED, CONFIG_BLOCKED")
+-- 卸過貨（貨回到世界）之後，貨與拖車各自收起來：拖車不算載著
+local trl5 = claimed(SE, 245, 7645, 76045, "Base.Trailer")
+local cargo5, rC5 = claimed(SE, 246, 7646, 76046)
+O.noteLoad(trl5, cargo5)
+local sC5 = pack(cargo5)
+local loadedOid = rC5.carrierOid
+local back5 = unpack(sC5, 247)
+O.lookup(back5)
+pack(back5)
+local okU, whyU = API.canTransferStored(SE, pack(trl5))
+check(loadedOid ~= nil and rC5.carrierOid == nil and okU and whyU == "OWNER", "卸過貨、貨與拖車各自收起來：拖車照樣能換手")
+
+-- 回 nil 的幾種：帳本、快照都不動，不寫稽核
+local c4, r4 = claimed(SE, 214, 7614, 76014)
+local s4 = pack(c4)
+local w4 = wOf(s4)
+local function untouched() return r4.recordState ~= "RELEASED" and r4.ownerUser == "pseller" and wOf(s4) == w4 end
+n0, rv0, nrec = #logLines, r4.revision, records()
+O.setState(r4, "QUARANTINED", "TEST")
+n0, rv0 = #logLines, r4.revision
+ok, why = API.canTransferStored(SE, s4)
+local tr, tw = API.transferStored(s4, BU)
+check(not ok and why == "QUARANTINED" and tr == nil and tw == "QUARANTINED" and untouched() and r4.revision == rv0 and #logLines == n0,
+    "隔離中：false, QUARANTINED／nil, QUARANTINED")
+O.setState(r4, "ACTIVE", "TEST")
+n0, rv0 = #logLines, r4.revision
+O.R.status = "RECOVERY_REQUIRED"
+ok, why = API.canTransferStored(SE, s4)
+tr, tw = API.transferStored(s4, BU)
+local ghost = { script = s4.script, keyId = s4.keyId, parts = { Engine = { [WK] = { oid = "not-loaded-oid", epoch = "e" } } } }
+local gOk, gWhy = API.canTransferStored(ST, ghost)
+local gTr, gTw = API.transferStored(ghost, BU)
+local bOk, bWhy = API.canTransferStored(ST, bare)
+O.R.status = "READY"
+check(not ok and why == "RECOVERY_REQUIRED" and tr == nil and tw == "RECOVERY_REQUIRED" and untouched() and r4.revision == rv0 and #logLines == n0,
+    "帳本 RECOVERY：false／nil, RECOVERY_REQUIRED")
+check(not gOk and gWhy == "RECOVERY_REQUIRED" and gTr == nil and gTw == "RECOVERY_REQUIRED" and rawget(ghost.parts.Engine, WK).oid == "not-loaded-oid"
+    and not bOk and bWhy == "RECOVERY_REQUIRED", "帳本 RECOVERY、見證指到沒載入的紀錄或沒有見證：不當成沒綁定")
+local inst = Ledger.instance
+Ledger.instance = nil
+ok, why = API.canTransferStored(SE, s4)
+tr, tw = API.transferStored(s4, BU)
+local okBare, whyBare = API.canTransferStored(SE, bare)
+local trBare = API.transferStored(bare, BU)
+Ledger.instance = inst
+check(not ok and why == "NOT_READY" and tr == nil and tw == "NOT_READY" and not okBare and whyBare == "NOT_READY" and trBare == "UNCLAIMED"
+    and untouched(), "帳本讀不到：上架一律 NOT_READY（查不到同一台的紀錄）；有見證的換手 NOT_READY，沒見證的照樣 UNCLAIMED")
+steamActive = true
+O.state().identityImportedAtMs = nowMs
+n0 = #logLines
+tr, tw = API.transferStored(s4, BU)
+steamActive = false
+O.state().identityImportedAtMs = nil
+check(tr == nil and tw == "IDENTITY_UNVERIFIED" and untouched() and r4.revision == rv0, "買家身分未確認（Steam 名字沒綁定）：nil, IDENTITY_UNVERIFIED")
+-- 拖車載著受保護的車再收進膠囊
+local trl, rT = claimed(SE, 215, 7615, 76015, "Base.Trailer")
+local cargo, rC = claimed(SE, 216, 7616, 76016)
+O.noteLoad(trl, cargo)
+O.onPermanentlyRemove(cargo)
+cargo.removed = true
+local sT = pack(trl)
+n0 = #logLines
+ok, why = API.canTransferStored(SE, sT)
+tr, tw = API.transferStored(sT, BU)
+check(rC.carrierSqlId == 7615 and rC.carrierOid == rT.oid and not ok and why == "CARRIER_HAS_CARGO" and tr == nil and tw == "CARRIER_HAS_CARGO"
+    and rT.recordState == "ACTIVE" and wOf(sT) ~= nil and #logLines == n0, "拖車載著受保護的車：false／nil, CARRIER_HAS_CARGO")
+-- sqlId 重啟後會回收：舊號給了別台有綁定的拖車、那台再載車，不算這顆膠囊載著
+local cA = claimed(SE, 219, 7619, 76019)
+local sA = pack(cA)
+O.mapSet("quotaOverrides", "pstr", 20)
+local reuse, rRe = claimed(ST, 220, 7619, 76020, "Base.Trailer")
+local cB, rB = claimed(ST, 221, 7621, 76021)
+O.noteLoad(reuse, cB)
+O.onPermanentlyRemove(cB)
+cB.removed = true
+ok, why = API.canTransferStored(SE, sA)
+-- 反過來：載著貨的拖車（trl）還收著，同一個 sqlId 之後給了別台空車、也收起來
+local okS, whyS = API.canTransferStored(SE, pack((claimed(SE, 222, 7615, 76022))))
+check(rB.carrierSqlId == 7619 and rB.carrierOid == rRe.oid and ok and why == "OWNER" and okS and whyS == "OWNER",
+    "sqlId 重用（舊號給了別台、那台載車；載貨拖車收著、同號空車也收起來）：不算載著")
+-- 載著貨的拖車收起來又放出來（換了 sqlId）、原地轉讓後再收起來：貨改指新紀錄，照樣擋
+local trl2, rT2 = claimed(SE, 223, 7623, 76023, "Base.Trailer")
+local cargo2, rC2 = claimed(SE, 224, 7624, 76024)
+O.noteLoad(trl2, cargo2)
+O.onPermanentlyRemove(cargo2)
+cargo2.removed = true
+local trl2b = unpack(pack(trl2), 240)
+local tt = cmd(SE, "transfer", { vehicleId = 240, expectedOid = rT2.oid, expectedEpoch = rT2.epoch, recipient = "pstr" })
+local sT2 = pack(trl2b)
+local okT, whyT = API.canTransferStored(ST, sT2)
+local trT, twT = API.transferStored(sT2, BU)
+check(tt.ok and trl2b.sqlId ~= 7623 and rT2.recordState == "RELEASED" and rC2.carrierOid == tt.oid and not okT and whyT == "CARRIER_HAS_CARGO"
+    and trT == nil and twT == "CARRIER_HAS_CARGO" and wOf(sT2).oid == tt.oid, "載著貨換號、原地轉讓後收起來：貨跟著新紀錄，照樣 CARRIER_HAS_CARGO")
+-- 載貨時的拖車紀錄結束、同一台拖車重新綁定再收起來：收起來時貨接上新紀錄，照樣擋；放出來換號後貨跟著
+local trl3, rT3 = claimed(SE, 241, 7641, 76041, "Base.Trailer")
+local cargo3, rC3 = claimed(SE, 242, 7642, 76042)
+O.noteLoad(trl3, cargo3)
+O.onPermanentlyRemove(cargo3)
+cargo3.removed = true
+O.setState(rT3, "RELEASED", "TEST")
+local rT3b = rec(claim(SE, trl3).oid)
+local sT3 = pack(trl3)
+local okF, whyF = API.canTransferStored(SE, sT3)
+local on3 = #O.carriedBy(unpack(sT3, 260))
+check(rT3b.oid ~= rT3.oid and rC3.carrierOid == rT3b.oid and on3 == 1 and not okF and whyF == "CARRIER_HAS_CARGO",
+    "載貨時的拖車紀錄結束、重新綁定後收起來：貨接上新紀錄，照樣擋；放出來換號後貨跟著")
+-- 裝車放行了但沒裝成（車還在世界上），之後拖車與那台車各自收起來：不算載著
+local trl4 = claimed(SE, 243, 7643, 76043, "Base.Trailer")
+local cand, rCand = claimed(SE, 244, 7644, 76044)
+O.noteLoad(trl4, cand)
+fire("OnTick")
+local sT4 = pack(trl4)
+pack(cand)
+local okL, whyL = API.canTransferStored(SE, sT4)
+check(rCand.removedAtMs ~= nil and rCand.carrierSqlId == nil and rCand.carrierOid == nil and okL and whyL == "OWNER",
+    "裝車沒成、之後各自收起來：不記在哪台拖車上，拖車照樣能換手")
+-- 舊版的貨（只記 carrierSqlId）：拖車原地轉讓、之後收起放出換號，貨照樣跟著
+local trl6, rT6 = claimed(SE, 248, 7648, 76048, "Base.Trailer")
+local cargo6, rC6 = claimed(SE, 249, 7649, 76049)
+O.noteLoad(trl6, cargo6)
+O.onPermanentlyRemove(cargo6)
+cargo6.removed = true
+rC6.carrierOid = nil
+local tt6 = cmd(SE, "transfer", { vehicleId = 248, expectedOid = rT6.oid, expectedEpoch = rT6.epoch, recipient = "pstr" })
+local trl6b = unpack(pack(trl6), 250)
+local carried6 = #O.carriedBy(trl6b)
+local okG, whyG = API.canTransferStored(ST, pack(trl6b))
+check(tt6.ok and rC6.carrierOid == tt6.oid and rC6.carrierSqlId == trl6b.sqlId and carried6 == 1 and not okG and whyG == "CARRIER_HAS_CARGO",
+    "舊版的貨（只記 sqlId）：原地轉讓、換號後照樣算載著，收起來不能換手")
+-- 舊版在裝車前就記：沒裝成的車紀錄上留著 carrierSqlId，之後收起來就清掉
+local trl7 = claimed(SE, 251, 7651, 76051, "Base.Trailer")
+local cand7, rCand7 = claimed(SE, 252, 7652, 76052)
+rCand7.carrierSqlId = 7651
+pack(cand7)
+local okV, whyV = API.canTransferStored(SE, pack(trl7))
+check(rCand7.carrierSqlId == nil and okV and whyV == "OWNER", "舊版留下的拖車編號（沒裝成）：收起來時清掉，拖車照樣能換手")
+-- 舊版的貨只記 sqlId、編號被回收：同號的空車先放出來，貨不跟過去；真正的拖車收起來時接上，照樣擋
+local emptyA = claimed(SE, 253, 7653, 76053)
+local sEA = pack(emptyA)
+local trlB, rTB = claimed(SE, 254, 7653, 76054, "Base.Trailer")
+local cargo8, rC8 = claimed(SE, 255, 7655, 76055)
+pack(cargo8)
+rC8.carrierSqlId = 7653
+local backA = unpack(sEA, 256)
+local onA, onB = #O.carriedBy(backA), #O.carriedBy(trlB)
+local okB, whyB = API.canTransferStored(SE, pack(trlB))
+check(onA == 0 and onB == 1 and rC8.carrierOid == rTB.oid and not okB and whyB == "CARRIER_HAS_CARGO",
+    "舊版的貨、編號回收：同號空車放出來不接走貨，真正的拖車收起來接上，照樣擋")
+-- 同上，但同號的空車還收著：分不出是哪台，不接，兩顆膠囊都比 sqlId 擋下
+local emptyC = claimed(SE, 257, 7657, 76057)
+local sEC = pack(emptyC)
+local trlD = claimed(SE, 258, 7657, 76058, "Base.Trailer")
+local cargo9, rC9 = claimed(SE, 259, 7659, 76059)
+pack(cargo9)
+rC9.carrierSqlId = 7657
+local okD, whyD = API.canTransferStored(SE, pack(trlD))
+local okC, whyC = API.canTransferStored(SE, sEC)
+check(rC9.carrierOid == nil and not okD and whyD == "CARRIER_HAS_CARGO" and not okC and whyC == "CARRIER_HAS_CARGO",
+    "舊版的貨、同號兩台都收著：不接，兩顆都擋（寧可多擋）")
+
+-- 升級前就收著的載貨拖車（貨只有 carrierSqlId，收起來時沒接上）：放出來時再接，換號後照樣算載著
+local trlE, rTE = claimed(SE, 261, 7661, 76061, "Base.Trailer")
+local cargoE, rCE = claimed(SE, 262, 7662, 76062)
+O.noteLoad(trlE, cargoE)
+O.onPermanentlyRemove(cargoE)
+cargoE.removed = true
+local sTE = pack(trlE)
+rCE.carrierOid = nil
+local backE = unpack(sTE, 263)
+local onE = #O.carriedBy(backE)
+local okE, whyE = API.canTransferStored(SE, pack(backE))
+check(onE == 1 and rCE.carrierOid == rTE.oid and rCE.carrierSqlId == backE.sqlId and not okE and whyE == "CARRIER_HAS_CARGO",
+    "升級前就收著的載貨拖車：放出來時接上貨，換號後照樣算載著，再收起來不能換手")
+
+-- 重啟（rebuildIndex）後：轉出的紀錄照樣接得回、舊見證的重問照樣認得
+local c5, r5 = claimed(SE, 217, 7617, 76017)
+local s5 = pack(c5)
+local old5 = deepcopy(wOf(s5))
+check(API.transferStored(s5, BU) == "TRANSFERRED", "轉給買家（重啟前）")
+local f5oid = wOf(s5).oid
+GOS.save()
+local disk, saved = deepcopy(O.R.meta), deepcopy(gmd)
+boot(disk, true, true); gmd = saved
+BU = player("pbuyer", 1, 1)
+local f5 = rec(f5oid)
+local again = { script = s5.script, keyId = s5.keyId, parts = { Engine = { [WK] = old5 } } }
+local B2r = player("pbuyer2", 1, 1)
+O.removeRecord(rec(r5.oid)) -- 賣家在車隊視窗移除了那筆已解除的紀錄
+O.R.status = "RECOVERY_REQUIRED"
+local rTr, rTw = API.transferStored(again, BU)
+O.R.status = "READY"
+BU.num = 1
+local iTr, iTw = API.transferStored(again, BU)
+BU.num = 0
+O.setState(f5, "QUARANTINED", "TEST")
+local qTr, qTw = API.transferStored(again, BU)
+O.setState(f5, "ACTIVE", "TEST")
+check(rTr == nil and rTw == "RECOVERY_REQUIRED" and iTr == nil and iTw == "IDENTITY_UNVERIFIED" and qTr == nil and qTw == "QUARANTINED"
+    and API.transferStored(again, B2r) == "UNCLAIMED" and rawget(again.parts.Engine, WK) == old5,
+    "重問：帳本 RECOVERY、收件者沒有身分、新紀錄隔離中回 nil；別人 UNCLAIMED；快照都不動")
+check(O.ready() and f5 and O.R.outOfWorld[f5oid] == f5 and f5.storedFrom == r5.oid and rec(r5.oid) == nil
+    and API.transferStored(again, BU) == "TRANSFERRED" and rawget(again.parts.Engine, WK).oid == f5oid,
+    "重啟、賣家也移除了舊紀錄：新紀錄仍在移出世界表，舊見證的重問照樣換到新見證")
+local c5b = unpack(s5, 218)
+check(O.lookup(c5b) == "AUTHORIZED" and f5.sqlIdHint == c5b.sqlId and f5.storedFrom == nil and O.canUse(BU, c5b, "DRIVE"),
+    "重啟後放出來：買家接回，重問資格清掉")
+end)();
+
+(function()
+out("情境 PT2：收著的車換手後重算租用鎖定")
+local E, RL = MVM.Econ, MVM.RentLock
+local ENT = {}
+MinidoracatEconomy = { CURRENCIES = { survivor = {} }, v1 = { API_MAJOR = 1, API_REVISION = 2,
+    CAPABILITIES = { entitlements = true, rentals = true, setPlan = true },
+    registerSource = function()
+        return { registerProduct = function() return { ok = true } end,
+            getEntitlement = function(user, product)
+                if type(ENT[user]) == "function" then
+                    local e = ENT[user]()
+                    if e == nil then return { ok = false, error = "blip" } end
+                    return { ok = true, entitlement = e }
+                end
+                if ENT[user] == "down" then return { ok = false, error = "down" } end
+                if ENT[user] == "flaky" then ENT[user] = { usable = 1, rentals = {} }; return { ok = false, error = "blip" } end
+                local e = product == MVM.ECON_PRODUCT and ENT[user] or nil
+                return { ok = true, entitlement = e or { usable = 0, rentals = {} } }
+            end }
+    end } }
+boot()
+serverMode = true
+E.init()
+local SE, BU = player("lseller", 1, 1), player("lbuyer", 1, 1)
+for _, p in ipairs({ SE, BU }) do cmd(p, "fleetSubscribe", {}, false) end
+O.mapSet("quotaOverrides", "lseller", 1)
+ENT.lseller = { usable = 2, rentals = { { id = "r", quantity = 2, state = "active" } } }
+local cars, recs = {}, {}
+for i = 1, 3 do
+    cars[i] = vehicle(230 + i, 7630 + i, 76030 + i, "Base.CarNormal", 1, 1)
+    recs[i] = rec(claim(SE, cars[i]).oid)
+end
+ENT.lseller = { usable = 2, rentals = { { id = "r", quantity = 2, state = "grace", graceUntil = nowMs + 86400000 } } }
+E.onChanged("lseller", MVM.ECON_PRODUCT)
+check(recs[3].lock == "RENT" and recs[2].lock == "RENT" and recs[1].lock == nil, "寬限中：最新的兩台鎖住")
+local seen = {}
+local ev0 = RL.evaluate
+RL.evaluate = function(owner) seen[owner] = (seen[owner] or 0) + 1; return ev0(owner) end
+local function stored(i)
+    O.onPermanentlyRemove(cars[i]); cars[i].removed = true
+    local parts = {}
+    for pid, pt in pairs(cars[i].parts) do parts[pid] = pt.md end
+    return { script = cars[i].script, keyId = cars[i].keyId, parts = parts }
+end
+local s3 = stored(3)
+local res = MinidoracatVehicleManagerAPI.transferStored(s3, BU, { mod = "PT" })
+local f3 = rec(rawget(s3.parts.Engine, "MinidoracatVehicleManager").oid)
+check(res == "TRANSFERRED" and f3.lock == nil and recs[2].lock == "RENT" and seen.lseller == 1 and seen.lbuyer == 1,
+    "賣出鎖住的車：新紀錄沒有鎖；賣家、買家各重算一次（賣家仍超出一台，次新的照鎖）")
+local B3, B4 = player("lbuyer3", 1, 1), player("lbuyer4", 1, 1)
+O.mapSet("quotaOverrides", "lbuyer3", 0)
+O.mapSet("quotaOverrides", "lbuyer4", 0)
+local s1 = stored(1)
+local why
+res, why = MinidoracatVehicleManagerAPI.transferStored(s1, B3, { mod = "PT" })
+check(res == "RELEASED" and why == "QUOTA_EXCEEDED" and seen.lseller == 2 and recs[2].lock == nil
+    and lastOf(SE, "notice").key == "IGUI_MVM_Rent_Unlocked", "再賣一台給名額滿的人（解除）：賣家重算，不再超出，剩下那台解鎖並通知")
+ENT.lbuyer4 = "down"
+local s2 = stored(2)
+res, why = MinidoracatVehicleManagerAPI.transferStored(s2, B4, { mod = "PT" })
+check(res == nil and why == "PAID_SLOTS_UNREADABLE" and recs[2].recordState == "ACTIVE" and recs[2].ownerUser == "lseller"
+    and rawget(s2.parts.Engine, "MinidoracatVehicleManager").oid == recs[2].oid, "買家的付費名額讀不到：nil, PAID_SLOTS_UNREADABLE，不解除賣家的綁定")
+ENT.lbuyer4 = { usable = 1, rentals = {} }
+res = MinidoracatVehicleManagerAPI.transferStored(s2, B4, { mod = "PT" })
+check(res == "TRANSFERRED" and rec(rawget(s2.parts.Engine, "MinidoracatVehicleManager").oid).ownerUser == "lbuyer4",
+    "讀得到之後重問：靠付費名額轉成")
+-- Economy 註冊失敗（FAILED）：付費名額確認不了，不解除
+local B5 = player("lbuyer5", 1, 1)
+O.mapSet("quotaOverrides", "lbuyer5", 0)
+cars[4] = vehicle(234, 7634, 76034, "Base.CarNormal", 1, 1)
+local r4 = rec(claim(BU, cars[4]).oid)
+local s4 = stored(4)
+local src0 = E.src
+E.src, E.status = nil, "FAILED"
+res, why = MinidoracatVehicleManagerAPI.transferStored(s4, B5, { mod = "PT" })
+E.src, E.status = src0, "READY"
+check(res == nil and why == "PAID_SLOTS_UNREADABLE" and r4.recordState == "ACTIVE", "Economy 註冊失敗：nil, PAID_SLOTS_UNREADABLE，不解除")
+-- 同一次交付裡第一次查詢失敗、之後查得到：照查得到的名額判
+ENT.lbuyer5 = "flaky"
+res = MinidoracatVehicleManagerAPI.transferStored(s4, B5, { mod = "PT" })
+check(res == "TRANSFERRED" and r4.recordState == "RELEASED" and rec(rawget(s4.parts.Engine, "MinidoracatVehicleManager").oid).ownerUser == "lbuyer5",
+    "第一次讀名額失敗、重讀查到空位：轉成，不解除")
+-- 買家唯一的付費名額在寬限：不能拿來綁，解除
+local B6 = player("lbuyer6", 1, 1)
+O.mapSet("quotaOverrides", "lbuyer6", 0)
+-- 重判只能再讀一次權益：重判讀第二次就失敗（拆成兩次查詢的寫法，不論先讀哪個都會被讀數抓到）
+local n6, after6, g6 = 0, nil, { usable = 1, rentals = { { id = "g", quantity = 1, state = "grace", graceUntil = nowMs + 86400000 } } }
+ENT.lbuyer6 = function() n6 = n6 + 1; if after6 == nil or n6 <= after6 + 1 then return g6 end end
+local cb0 = O.claimBlocked
+O.claimBlocked = function(owner, ...)
+    local a, b = cb0(owner, ...)
+    if owner == "lbuyer6" and after6 == nil then after6 = n6 end
+    return a, b
+end
+cars[5] = vehicle(235, 7635, 76035, "Base.CarNormal", 1, 1)
+local r5 = rec(claim(BU, cars[5]).oid)
+res, why = MinidoracatVehicleManagerAPI.transferStored(stored(5), B6, { mod = "PT" })
+O.claimBlocked = cb0
+check(res == "RELEASED" and why == "QUOTA_EXCEEDED" and r5.recordState == "RELEASED" and n6 - after6 == 1,
+    "買家只有寬限中的付費名額：RELEASED, QUOTA_EXCEEDED；重判只讀一次權益")
+RL.evaluate = ev0
+MinidoracatEconomy = nil
 end)();
 out("")
 if failures > 0 then

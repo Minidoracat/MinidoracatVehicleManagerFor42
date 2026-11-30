@@ -34,10 +34,11 @@ O.TOMBSTONE = { ORPHANED = true, DESTROYED = true, RELEASED = true }
 
 -- RAM derived state（§4.1）：開機由 recordsByOid 重建，不存檔。outOfWorld＝已移出世界（removedAtMs）的可授權紀錄；
 -- keyIdPending＝授權裝車後拖車紀錄 oid → { keyId＝被裝車的 keyId, atMs }（O.noteLoad）；
+-- loadPending＝授權裝車後被裝車紀錄 oid → { sqlId, oid＝拖車那時的紀錄, atMs }（O.noteLoad；同一個 tick 內車真的移出世界才寫進紀錄）；
 -- rooms＝oid → 記了車內房間（roomX／roomY，O.noteRoom）的紀錄
 local R = { bySqlId = {}, byKeyId = {}, byOwner = {}, status = "INIT", loaded = "none",
     denyAgg = {}, factionRefs = {}, suspectKeys = {}, lastMaintMs = 0, lastScanMs = 0,
-    shards = {}, where = {}, st = nil, overrides = {}, outOfWorld = {}, keyIdPending = {}, rooms = {} }
+    shards = {}, where = {}, st = nil, overrides = {}, outOfWorld = {}, keyIdPending = {}, loadPending = {}, rooms = {} }
 O.R = R
 
 local function now() return getTimestampMs() end
@@ -602,7 +603,7 @@ function O.setState(rec, newState, reason, fields)
         rec.endedAtMs = now()
         unindex(rec)
         R.outOfWorld[rec.oid] = nil
-        rec.carrierSqlId = nil
+        rec.carrierSqlId, rec.carrierOid = nil, nil
     end
     if newState ~= "PENDING_RELEASE" then rec.pendingReleaseAtMs, rec.releaseDueAtMs, rec.releaseReason = 0, 0, nil end
     O.bump(rec)
@@ -623,6 +624,24 @@ end
 
 local function verdictOf(rec) return rec.recordState == "QUARANTINED" and "QUARANTINED" or "AUTHORIZED" end
 
+-- 只能比 sqlId 的貨（舊版 0.16.1 以前只記 carrierSqlId，或裝車時的拖車紀錄已結束）：拖車移出世界的這一刻編號還認得出來，
+-- 接上它的紀錄（carrierOid），之後拖車換號（adopt）、換手（carrying）才跟得上。
+-- 同號還有別筆移出的紀錄（重啟後回收的編號）就分不出是哪台，維持只比 sqlId
+local function attachLegacyCargo(rec, sqlId)
+    local byOid, cargo = O.state().recordsByOid, {}
+    for _, r in pairs(R.outOfWorld) do
+        if r ~= rec then
+            if r.removedSqlId == sqlId then return end
+            local carrier = r.carrierOid and byOid[r.carrierOid]
+            if r.carrierSqlId == sqlId and not (carrier and O.AUTHORIZABLE[carrier.recordState]) then cargo[#cargo + 1] = r end
+        end
+    end
+    for _, r in ipairs(cargo) do
+        r.carrierOid = rec.oid
+        O.bump(r)
+    end
+end
+
 -- 車被永久移除（拖車 MOD 裝車、管理員刪車、燒毀車拆解…）：同一台車（三欄位一致）的可授權紀錄標成「已移出世界」，
 -- 記下時間、原 sqlId 與最後位置並取消索引。重啟後 VehiclesDB2 會回收舊 sqlId（AGENTS API 表 allocateID 列），
 -- 取消索引才不會把拿到舊號的別台車判成 SQLID_RECYCLED → ORPHANED。紀錄照常計入名額；車以同一份零件見證
@@ -640,6 +659,16 @@ function O.onPermanentlyRemove(vehicle)
         if R.byKeyId[keyId] == sqlId then R.byKeyId[keyId] = nil end
         R.outOfWorld[rec.oid] = rec
         rec.removedAtMs, rec.removedSqlId = t, sqlId
+        -- 在哪台拖車上：只認這個 tick 內授權過的裝車（O.noteLoad；裝車指令與移出在同一次呼叫內）。
+        -- 沒有就清掉：裝車沒成、之後另外移出（例：收進別的 MOD）的不算；舊版在裝車前就寫 carrierSqlId，沒裝成的車紀錄上可能還留著
+        local lp = R.loadPending[rec.oid]
+        R.loadPending[rec.oid] = nil
+        if lp ~= nil and t - lp.atMs <= O.KEYID_TOW_MS then
+            rec.carrierSqlId, rec.carrierOid = lp.sqlId, lp.oid
+        else
+            rec.carrierSqlId, rec.carrierOid = nil, nil
+        end
+        attachLegacyCargo(rec, sqlId)
         rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = vehicle:getX(), vehicle:getY(), vehicle:getZ(), t
         O.bump(rec)
         O.audit("INFO", "REMOVED_FROM_WORLD", { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser, vehicle = sqlId,
@@ -673,11 +702,21 @@ local function adopt(vehicle, host, w, sqlId, keyId, script)
     if rec.vehicleScript ~= script then return nil, "SCRIPT_MISMATCH" end
     if rec.keyIdHint ~= keyId then return nil, "KEYID_MISMATCH" end
     local from = rec.removedSqlId
-    rec.removedAtMs, rec.removedSqlId, rec.carrierSqlId = nil, nil, nil
+    rec.removedAtMs, rec.removedSqlId, rec.carrierSqlId, rec.carrierOid = nil, nil, nil, nil
+    rec.storedFrom, rec.storedFromEpoch = nil, nil -- 車放出來了：收著時換手的那份舊見證不能再重問（O.transferStored）
     R.outOfWorld[rec.oid] = nil
+    -- 收起來時沒接上的貨（升級前就收著，或那時同號還有別筆）在這裡再接一次；世界上有綁定車用著舊號就不接
+    if from ~= nil and R.bySqlId[from] == nil then attachLegacyCargo(rec, from) end
     rec.sqlIdHint, rec.witnessPartId = sqlId, host:getId()
     R.bySqlId[sqlId] = { rec }
     R.byKeyId[keyId] = sqlId
+    -- 它載著的紀錄跟著新編號（O.carriedBy、O.hasCargo 比 sqlId）
+    for _, r in pairs(R.outOfWorld) do
+        if r.carrierOid == rec.oid then
+            r.carrierSqlId = sqlId
+            O.bump(r)
+        end
+    end
     rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = vehicle:getX(), vehicle:getY(), vehicle:getZ(), now()
     O.bump(rec)
     O.audit("INFO", "REATTACHED", { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser, vehicle = sqlId,
@@ -858,16 +897,6 @@ function O.removeRecord(rec)
     O.bump(nil)
 end
 
--- 換 owner（transfer）：byOwner 索引跟著搬
-function O.reown(rec, newOwner)
-    local list = R.byOwner[rec.ownerUser]
-    if list then for i = #list, 1, -1 do if list[i] == rec then table.remove(list, i) end end end
-    rec.ownerUser = newOwner
-    addToList(R.byOwner, newOwner, rec)
-    local st = O.state()
-    if st.ownerActivity[newOwner] == nil then O.mapSet("ownerActivity", newOwner, { lastSuccessfulLoginAtMs = now() }) end
-end
-
 -- --------------------------------------------------------------- faction ---
 local function factionHas(f, user) return f:getOwner() == user or f:isMember(user) end
 
@@ -1009,7 +1038,8 @@ function O.allowsRecord(actor, rec, action, context)
 end
 
 -- 授權的拖車裝車（指令防火牆或 adapter 放行時，裝車之前）：受保護的拖車記下即將被寫上的 keyId（lookup 認 KEYID_TOW，
--- 下一個 tick 就觀測），受保護的被裝車記下在哪台拖車上（卸車時那台拖車載著的紀錄也要 TOW，O.carriedBy）
+-- 下一個 tick 就觀測）；受保護的被裝車記成待定，這個 tick 內真的移出世界才記下在哪台拖車上（O.onPermanentlyRemove；
+-- 卸車時那台拖車載著的紀錄也要 TOW，O.carriedBy）
 function O.noteLoad(trailer, vehicle)
     if trailer == nil or vehicle == nil or trailer == vehicle or not O.ready() then return end
     local _, tr = O.lookup(trailer)
@@ -1017,17 +1047,32 @@ function O.noteLoad(trailer, vehicle)
         R.keyIdPending[tr.oid] = { keyId = vehicle:getKeyId(), atMs = now() }
         if O.observeSoon then O.observeSoon(trailer) end
     end
+    -- carrierOid：載它的拖車那時的紀錄（拖車沒綁定時 nil）。sqlId 重啟後會回收給別台，換手時靠它分辨（carrying）
     local _, vr = O.lookup(vehicle)
-    if vr ~= nil and vr.carrierSqlId ~= trailer:getSqlId() then
-        vr.carrierSqlId = trailer:getSqlId()
-        O.bump(vr)
+    if vr ~= nil then R.loadPending[vr.oid] = { sqlId = trailer:getSqlId(), oid = tr and tr.oid or nil, atMs = now() } end
+end
+
+-- 每個 tick 結束待定的裝車：沒在同一個 tick 內移出的就是沒裝成（Server.lua OnTick）
+function O.endLoadWindow()
+    for _ in pairs(R.loadPending) do R.loadPending = {}; return end
+end
+
+-- 拖車換了紀錄（原地轉讓）：它載著的紀錄改指新紀錄，換手時才認得出這台拖車還載著貨（carrying）。
+-- 舊版只記 carrierSqlId 的貨不必在這裡接：拖車編號沒變，之後換號時 adopt 會補上 carrierOid
+function O.moveCargo(from, to)
+    for _, r in pairs(R.outOfWorld) do
+        if r.carrierOid == from.oid then
+            r.carrierOid = to.oid
+            O.bump(r)
+        end
     end
 end
 
--- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄
+-- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）
 function O.carriedBy(trailer)
     local out = {}
     if trailer == nil then return out end
+    if O.state() ~= nil then O.lookup(trailer) end
     local sqlId = trailer:getSqlId()
     for _, rec in pairs(R.outOfWorld) do
         if rec.carrierSqlId == sqlId then out[#out + 1] = rec end
@@ -1239,6 +1284,163 @@ function O.canTrackKeyId(actor, keyId, script)
     return true, reason
 end
 
+-- 收在別的 MOD 裡的車（Pack & Throw 膠囊：收車時 O.onPermanentlyRemove 已標成移出世界）換手。
+-- stored＝{ script＝getScriptName, keyId, parts＝{ [零件 id]＝零件 modData 表 } }：parts 是呼叫端快照裡的表，見證在這裡原地換新或移除。
+-- 只認見證指到「移出世界、epoch／車型／keyId 都相同」的可授權紀錄（同 adopt）；車主換人一定換 oid，所以舊見證找不到紀錄
+local function storedWitnesses(stored)
+    local out = {}
+    for _, md in pairs(stored.parts) do
+        local w = type(md) == "table" and rawget(md, WITNESS_KEY) or nil
+        if type(w) == "table" and type(w.oid) == "string" then out[#out + 1] = { md = md, w = w } end
+    end
+    return out
+end
+
+local function storedMatch(rec, w, stored)
+    return rec ~= nil and rec.epoch == w.epoch and rec.vehicleScript == stored.script and rec.keyIdHint == stored.keyId
+end
+
+-- 回 紀錄, 帶見證的那張 modData；沒有見證回 nil；有見證但帳本不可寫回 nil, 原因（缺分片時找不到≠沒綁定）；找不到回 nil, nil, 見證清單
+local function storedRecord(stored)
+    local list = storedWitnesses(stored)
+    if #list == 0 then return nil end
+    local st = O.state()
+    if st == nil then return nil, "NOT_READY" end
+    local ok, reason = O.ready()
+    if not ok then return nil, reason end
+    for _, e in ipairs(list) do
+        local rec = st.recordsByOid[e.w.oid]
+        if storedMatch(rec, e.w, stored) and O.AUTHORIZABLE[rec.recordState] and rec.removedAtMs then return rec, e.md end
+    end
+    return nil, nil, list
+end
+
+-- 這筆（移出世界的拖車）載著別筆受保護紀錄：換手會留下沒綁定、卻載著受保護車的拖車（同 O.hasCargo）。
+-- 載貨時拖車紀錄還在（可授權）就只認它；不在（拖車那時沒綁定、之後原地轉讓或結束）才退回比 sqlId，寧可多擋
+local function carrying(rec)
+    local st = O.state()
+    for _, r in pairs(R.outOfWorld) do
+        if r ~= rec then
+            local carrier = r.carrierOid and st.recordsByOid[r.carrierOid]
+            if carrier and O.AUTHORIZABLE[carrier.recordState] then
+                if carrier == rec then return true end
+            elseif rec.removedSqlId ~= nil and r.carrierSqlId == rec.removedSqlId then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- script 要是完整車型（getScriptName）：短名對不上任何紀錄，會變成「沒綁定」放行（同 canTrackKeyId）
+local function validStored(stored)
+    return type(stored) == "table" and type(stored.script) == "string" and stored.script:find(".", 1, true) ~= nil
+        and MVM.isInt(stored.keyId) and type(stored.parts) == "table"
+end
+
+-- 只問不做（呼叫端列物品時每列都問）：不寫稽核、不記拒絕。不看租用鎖定（同 H.transfer）
+function O.canTransferStored(player, stored)
+    if player == nil or not validStored(stored) then return false, "BAD_TARGET" end
+    local rec, found = storedRecord(stored)
+    if rec == nil then
+        if found then return false, found end
+        -- 快照裡沒有對得上的見證，帳本卻有同車型、同 keyId 的可授權紀錄（收車時見證已失效、或膠囊是舊副本）：不能當成沒綁定上架
+        local st = O.state()
+        if st == nil then return false, "NOT_READY" end
+        local ok, reason = O.ready()
+        if not ok then return false, reason end
+        for _, r in pairs(st.recordsByOid) do
+            if O.AUTHORIZABLE[r.recordState] and r.keyIdHint == stored.keyId and r.vehicleScript == stored.script then
+                return false, "WITNESS_STALE"
+            end
+        end
+        return true, "UNCLAIMED"
+    end
+    if rec.recordState == "QUARANTINED" then return false, "QUARANTINED" end
+    local who = O.principal(player)
+    if who == nil or who ~= rec.ownerUser then return false, "NOT_OWNER" end
+    if carrying(rec) then return false, "CARRIER_HAS_CARGO" end
+    return true, "OWNER"
+end
+
+-- 同一份舊見證、同一位收件者再問（呼叫端上次的結果沒存成）：照樣回 TRANSFERRED，寫回同一份新見證。
+-- 只認那次轉出建的新紀錄（storedFrom／storedFromEpoch＝舊見證），而且車從那次之後還沒放出來過（adopt 會清掉）；
+-- 記在新紀錄上，賣家移除或清掉舊紀錄都不影響。其他人一律沒綁定
+local function storedReplay(list, stored, toPlayer)
+    for _, e in ipairs(list or {}) do
+        for _, fresh in pairs(R.outOfWorld) do
+            if fresh.storedFrom == e.w.oid and fresh.storedFromEpoch == e.w.epoch and fresh.vehicleScript == stored.script
+                and fresh.keyIdHint == stored.keyId and O.AUTHORIZABLE[fresh.recordState] then
+                local to = O.principal(toPlayer)
+                if to == nil then return nil, "IDENTITY_UNVERIFIED" end
+                if fresh.ownerUser == to then
+                    if fresh.recordState == "QUARANTINED" then return nil, "QUARANTINED" end
+                    rawset(e.md, WITNESS_KEY, { oid = fresh.oid, epoch = fresh.epoch, owner = to })
+                    return "TRANSFERRED"
+                end
+            end
+        end
+    end
+    return "UNCLAIMED"
+end
+
+-- 把收著的車的綁定交給 toPlayer（呼叫端已用 canTransferStored 取得原車主同意，這裡不再驗賣家）。
+-- 回 nil, 原因＝帳本與 stored 都不動（呼叫端會重問，所以不寫稽核、不推送）；UNCLAIMED／SAME_OWNER＝不動；
+-- TRANSFERRED＝舊紀錄 RELEASED、建新紀錄（新 oid／epoch、清空分享）、見證換新；RELEASED, 原因＝收件者不能再綁（名額滿、伺服器擋新綁定）：
+-- 舊紀錄 RELEASED、不建新紀錄、見證移除，車放出來是沒綁定的。context 可省略（Kahlua 少傳的參數不保證是 nil，所以用 ... 接）
+function O.transferStored(stored, toPlayer, ...)
+    local context = ...
+    if toPlayer == nil or not validStored(stored) then return nil, "BAD_TARGET" end
+    local rec, found, list = storedRecord(stored)
+    if rec == nil then
+        if found then return nil, found end
+        return storedReplay(list, stored, toPlayer)
+    end
+    if rec.recordState == "QUARANTINED" then return nil, "QUARANTINED" end
+    local to = O.principal(toPlayer)
+    if to == nil then return nil, "IDENTITY_UNVERIFIED" end
+    if to == rec.ownerUser then return "SAME_OWNER" end
+    if carrying(rec) then return nil, "CARRIER_HAS_CARGO" end
+    local mod, from = s(type(context) == "table" and context.mod or nil), rec.ownerUser
+    local blocked = O.claimBlocked(to)
+    if blocked == "QUOTA_EXCEEDED" and O.paidSlotsNow then
+        -- claimBlocked 把讀不到的付費名額算成 0（只適合擋新增）。要解除賣家的綁定前用同一份權益重判（usable 扣寬限），確認不了就等下次重問
+        local free = O.paidSlotsNow(to)
+        if free == nil then return nil, "PAID_SLOTS_UNREADABLE" end
+        if O.quotaUsed(to) < O.quotaBase(to) + free then blocked = nil end
+    end
+    if blocked then
+        O.setState(rec, "RELEASED", "STORED_RELEASE " .. blocked, { actor = mod })
+        rawset(found, WITNESS_KEY, nil)
+        if MVM.RentLock then MVM.RentLock.evaluate(from) end
+        return "RELEASED", blocked
+    end
+    O.setState(rec, "RELEASED", "STORED_TRANSFER_OUT", { actor = mod })
+    -- 最後位置不帶：那是原車主收車的地方，新車主的車隊與地圖上顯示位置不明，車放出來時 adopt 會補上
+    local t = now()
+    local fresh = { oid = getRandomUUID(), epoch = getRandomUUID(), recordState = "ACTIVE", ownerUser = to, claimedAtMs = t,
+        sqlIdHint = rec.sqlIdHint, keyIdHint = rec.keyIdHint, vehicleScript = rec.vehicleScript, witnessPartId = rec.witnessPartId,
+        customName = rec.customName or "", grants = {}, factionShare = false, factionState = "NONE", factionActionBits = 0, publicBits = 0,
+        removedAtMs = rec.removedAtMs, removedSqlId = rec.removedSqlId, roomX = rec.roomX, roomY = rec.roomY,
+        storedFrom = rec.oid, storedFromEpoch = rec.epoch,
+        lastObservedSqlIdAtMs = t, pendingReleaseAtMs = 0, releaseDueAtMs = 0, revision = 1 }
+    O.mapSet("recordsByOid", fresh.oid, fresh)
+    R.outOfWorld[fresh.oid] = fresh
+    addToList(R.byOwner, to, fresh)
+    if MVM.isInt(fresh.roomX) and MVM.isInt(fresh.roomY) then R.rooms[fresh.oid] = fresh end
+    if O.state().ownerActivity[to] == nil then O.mapSet("ownerActivity", to, { lastSuccessfulLoginAtMs = t }) end
+    rawset(found, WITNESS_KEY, { oid = fresh.oid, epoch = fresh.epoch, owner = to })
+    O.bump(fresh)
+    O.audit("INFO", "TRANSFER", { actor = mod, oid = fresh.oid, epoch = fresh.epoch, owner = to, vehicle = fresh.removedSqlId,
+        reason = "from " .. s(from) .. " old " .. rec.oid .. " stored" })
+    if O.onRecordChanged then O.onRecordChanged(fresh, nil) end
+    if MVM.RentLock then
+        MVM.RentLock.evaluate(from)
+        MVM.RentLock.evaluate(to)
+    end
+    return "TRANSFERRED"
+end
+
 -- server 端公開 API 換成權威實作（§8.1.1）
 MinidoracatVehicleManagerAPI.canUse = function(actor, vehicle, actionCode, context)
     local ok, reason = O.canUse(actor, vehicle, actionCode, context)
@@ -1246,6 +1448,12 @@ MinidoracatVehicleManagerAPI.canUse = function(actor, vehicle, actionCode, conte
 end
 MinidoracatVehicleManagerAPI.canTrackKeyId = function(actor, keyId, script)
     return O.canTrackKeyId(actor, keyId, script)
+end
+MinidoracatVehicleManagerAPI.canTransferStored = function(player, stored)
+    return O.canTransferStored(player, stored)
+end
+MinidoracatVehicleManagerAPI.transferStored = function(stored, toPlayer, ...)
+    return O.transferStored(stored, toPlayer, ...)
 end
 
 -- ----------------------------------------------------------- maintenance ---

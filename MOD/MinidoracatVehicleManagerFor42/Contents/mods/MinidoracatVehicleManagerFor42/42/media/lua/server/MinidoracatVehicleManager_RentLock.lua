@@ -45,6 +45,16 @@ function O.graceSlots(owner)
     return r and r.grace or 0
 end
 
+-- 確認得到、能拿來綁新車的付費名額（同一份權益的 usable 扣掉寬限）：沒裝或不支援＝0；註冊失敗、查詢失敗或租約欄位不合＝nil。
+-- 會解除綁定的路徑用（O.transferStored）；O.claimBlocked 的「讀不到算 0」只適合擋新增
+function O.paidSlotsNow(owner)
+    if E.status == "FAILED" then return nil end
+    if E.status ~= "READY" then return 0 end
+    local r = rentals(owner)
+    if r == nil then return nil end
+    return r.usable - r.grace
+end
+
 local function changed(rec)
     O.bump(rec)
     if O.onRecordChanged then O.onRecordChanged(rec) end

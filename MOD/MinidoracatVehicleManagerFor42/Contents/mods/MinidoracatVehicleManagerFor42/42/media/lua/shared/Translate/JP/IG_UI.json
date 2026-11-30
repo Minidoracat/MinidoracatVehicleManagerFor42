@@ -290,6 +290,8 @@
     "IGUI_MVM_Reason_STALE_REVISION": "別の管理者がプランを変更しました。最新の設定を読み込み、あなたの変更は保持しています。もう一度確認してください。",
     "IGUI_MVM_Reason_INVALID_PLAN": "受け付けられない値があります。印の付いた項目を確認してください。",
     "IGUI_MVM_Reason_ECONOMY_UNAVAILABLE": "Minidoracat Economy が利用できないため、有料枠を設定できません。",
+    "IGUI_MVM_Reason_PAID_SLOTS_UNREADABLE": "新しい所有者の有料枠を今は確認できません。しばらくしてからもう一度お試しください。続く場合は管理者に連絡してください",
+    "IGUI_MVM_Reason_WITNESS_STALE": "この車両の登録データが一致しないため、取引できません",
     "IGUI_MVM_Reason_NEED_REASON": "変更を適用するには理由を入力してください。",
     "IGUI_MVM_Btn_QuotaDefault": "サーバー既定に戻す",
     "IGUI_MVM_NeedQuotaRange": "0〜100 の整数を入力してください",

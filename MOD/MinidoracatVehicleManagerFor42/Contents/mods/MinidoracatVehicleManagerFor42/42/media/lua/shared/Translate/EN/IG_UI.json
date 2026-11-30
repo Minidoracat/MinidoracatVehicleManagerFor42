@@ -290,6 +290,8 @@
     "IGUI_MVM_Reason_STALE_REVISION": "Another admin just changed the plan. The latest settings are loaded and your changes are kept; please confirm again.",
     "IGUI_MVM_Reason_INVALID_PLAN": "A value was not accepted; check the marked field.",
     "IGUI_MVM_Reason_ECONOMY_UNAVAILABLE": "Minidoracat Economy is not available, so paid slots cannot be set.",
+    "IGUI_MVM_Reason_PAID_SLOTS_UNREADABLE": "Can't check the new owner's paid slots right now; try again later, and tell an admin if it keeps happening",
+    "IGUI_MVM_Reason_WITNESS_STALE": "This vehicle's claim data doesn't match, so it can't be traded",
     "IGUI_MVM_Reason_NEED_REASON": "Enter a reason to apply the changes.",
     "IGUI_MVM_Btn_QuotaDefault": "Use server default",
     "IGUI_MVM_NeedQuotaRange": "Enter a whole number from 0 to 100",
