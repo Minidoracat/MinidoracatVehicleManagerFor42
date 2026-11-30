@@ -101,4 +101,30 @@ for m in MEDIA_DIRS:
     else:
         fail("帳本分片容量", ["找不到 MaxMembersPerVehicle 選項或 O.SHARD_LIMITS 常數"])
 
+# ---- 翻譯 JSON 重複鍵 ----
+# 引擎讀翻譯用 org.json，重複鍵整份丟 JSON Error（42.22.2 Translator.java:365-373；JSONParserConfiguration 預設不覆寫重複鍵）；
+# Python 的 json 會默默取後一筆，所以要自己數。
+import json
+
+dups = []
+for m in MEDIA_DIRS:
+    tr = os.path.join(m, "lua", "shared", "Translate")
+    for root, _, files in os.walk(tr):
+        for fn in sorted(files):
+            if not fn.endswith(".json"):
+                continue
+            path = os.path.join(root, fn)
+
+            def hook(pairs, path=path):
+                seen = set()
+                for k, _ in pairs:
+                    if k in seen:
+                        dups.append(f"{os.path.relpath(path, REPO)}: {k}")
+                    seen.add(k)
+                return dict(pairs)
+
+            with open(path, encoding="utf-8-sig") as fh:
+                json.load(fh, object_pairs_hook=hook)
+fail("翻譯 JSON 沒有重複鍵", dups) if dups else ok("翻譯 JSON 沒有重複鍵")
+
 sys.exit(1 if failed else 0)

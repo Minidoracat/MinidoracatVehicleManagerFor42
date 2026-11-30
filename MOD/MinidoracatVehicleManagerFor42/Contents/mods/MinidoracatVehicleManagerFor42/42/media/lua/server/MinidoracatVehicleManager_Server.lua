@@ -367,22 +367,33 @@ function S.sendAdminParts(player, meta, rows, players)
     end
 end
 
--- 管理員總表：只給 ManipulateVehicle；位置只給 owner 資訊與最後已知點（即時追蹤屬 Phase 4 的另一權限）。
+-- 管理員總表：只給 ManipulateVehicle；位置給最後已知點，已載入的車給這次掃描到的位置（即時追蹤屬 Phase 4 的另一權限）。
 -- players：每位車主、MVCK 待轉項或個人名額（含保全名額）設定的人，以及登入過但還沒有車的玩家（knownUsers），管理頁依此分組。
 -- 已用名額在同一趟掃描裡累計（結果同 O.quotaUsed：計入 quota 的紀錄＋待轉項），不逐人重掃待轉項。
 -- 保全名額欄位（guardBase／guardCustom／guardPaid／guardUsed／guardLimit）只在 SLOTS 模式填。
--- 車輛列的 lock／lockUntilMs／lockKeepUntilMs 同 S.row（租用名額到期鎖定：寬限或保留截止），管理頁用同一套狀態字與鎖定行
+-- 車輛列的 lock／lockUntilMs／lockKeepUntilMs 同 S.row（租用名額到期鎖定：寬限或保留截止），管理頁用同一套狀態字與鎖定行。
+-- 已載入、三欄位相符的車給這次掃描到的座標與時間（詳情卡寫「剛剛」，「傳送過去」用它），只改送出的列、不寫帳本
 function S.adminSnapshot(player)
     local st = O.state()
     if not O.isAdmin(player) or st == nil then
         return S.sendAdminParts(player, { ok = false, migrationAvailable = false, override = false }, {}, {})
     end
-    local rows, used = {}, {}
+    local rows, used, live, t = {}, {}, {}, now()
+    local it = getCell():getVehicles():iterator()
+    while it:hasNext() do
+        local v = it:next()
+        if not v:isRemovedFromWorld() then live[v:getSqlId()] = v end
+    end
     for _, rec in pairs(st.recordsByOid) do
         local row = { oid = rec.oid, owner = rec.ownerUser, state = rec.recordState, script = rec.vehicleScript,
             name = rec.customName or "", reason = rec.quarantineReason, lastKnownX = rec.lastKnownX, lastKnownY = rec.lastKnownY,
-            lastKnownZ = rec.lastKnownZ, lastKnownAtMs = rec.lastKnownAtMs, releaseDueAtMs = rec.releaseDueAtMs, removedAtMs = rec.removedAtMs }
+            lastKnownZ = rec.lastKnownZ, lastKnownAtMs = rec.lastKnownAtMs, releaseDueAtMs = rec.releaseDueAtMs, removedAtMs = rec.removedAtMs,
+            endReason = rec.endReason }
         row.lock, row.lockUntilMs, row.lockKeepUntilMs = lockFields(rec)
+        local v = rec.sqlIdHint and not rec.removedAtMs and O.AUTHORIZABLE[rec.recordState] and live[rec.sqlIdHint]
+        if v and v:getKeyId() == rec.keyIdHint and v:getScriptName() == rec.vehicleScript then
+            row.lastKnownX, row.lastKnownY, row.lastKnownZ, row.lastKnownAtMs = v:getX(), v:getY(), v:getZ(), t
+        end
         rows[#rows + 1] = row
         local owner = rec.ownerUser
         if owner then used[owner] = (used[owner] or 0) + (O.countsForQuota(rec) and 1 or 0) end
@@ -505,6 +516,7 @@ local SCHEMA = {
     adminSetDefaultQuota = { amount = "defaultAmount" },
     adminSetReleaseDays = { amount = "releaseDays" },
     adminRecover = { expectedOid = "uuid", op = "op", ["vehicleId?"] = "id" },
+    adminDeleteVehicle = { expectedOid = "uuid" },
     fleetSubscribe = {},
     fleetResync = {},
     prepareAction = { class = "name", vehicleId = "id", ["partId?"] = "name" },
@@ -1031,6 +1043,100 @@ H.adminRecover = function(player, who, a)
         if MVM.Parked then MVM.Parked.discover(v) end
     end
     O.audit("WARN", "ADMIN_BYPASS", { actor = who, role = "ADMIN", oid = rec.oid, owner = rec.ownerUser, reason = a.op })
+    return { ok = true }
+end
+
+-- 有線上玩家站在這些紀錄記的車內房間（Project RV Interior）裡
+local function roomOccupied(recs)
+    local mine, any = {}, false
+    for _, r in ipairs(recs) do if r.roomX ~= nil then mine[r], any = true, true end end
+    if not any then return false end
+    local list = S.players()
+    for i = 0, list:size() - 1 do
+        local p = list:get(i)
+        for _, r in ipairs(O.roomClaims(p:getX(), p:getY()) or {}) do
+            if mine[r] then return true end
+        end
+    end
+    return false
+end
+
+-- Project RV Interior 自己記的房內玩家（RVServerMP_V3.lua:99-104 進房時記 ActualRoom（房間表）與 VehicleId，早於送出傳送；
+-- 離房清 ActualRoom :290）：含綁定前就進房、已准許還沒傳到、在房裡下線的人。比對車身 projectRV_uniqueId（:49-54），
+-- 也比對伺服器記在紀錄上的房間（車身 modData 經拖車裝卸不一定帶回）
+local function rvOccupied(v, recs)
+    if not ModData.exists("modPROJECTRVInterior") then return false end
+    local players = rawget(ModData.get("modPROJECTRVInterior"), "Players")
+    if type(players) ~= "table" then return false end
+    local id = v:hasModData() and rawget(v:getModData(), "projectRV_uniqueId") or nil
+    for _, e in pairs(players) do
+        local room = type(e) == "table" and rawget(e, "ActualRoom") or nil
+        if room ~= nil then
+            if id ~= nil and tostring(rawget(e, "VehicleId")) == tostring(id) then return true end
+            for _, r in ipairs(type(room) == "table" and recs or {}) do
+                if r.roomX ~= nil and rawget(room, "x") == r.roomX and rawget(room, "y") == r.roomY then return true end
+            end
+        end
+    end
+    return false
+end
+
+-- 拖車 MOD 自己記的載貨（防火牆上線前裝的、沒綁定的車也在內）：Autotsar 吊車裝車時放零件物品並記 scriptName
+-- （ATAISLoadVehicle.lua:354-355、:395-396），卸車拿掉物品（ATAISLaunchVehicle.lua:96；只有第二型另清 scriptName :550）；
+-- MSW 多槽的 msw.slots（MSW_Common_Commands.lua:1325-1329，卸車 :2427 清掉該槽）
+local function carriesVehicle(v)
+    for _, id in ipairs({ "ATAVehicleWrecker", "ATA2VehicleWrecker" }) do
+        local part = v:getPartById(id)
+        if part and part:getInventoryItem() ~= nil and part:hasModData() and rawget(part:getModData(), "scriptName") ~= nil then return true end
+    end
+    local part = v:getPartById("ATAMultiSlotWrecker")
+    local msw = part and part:hasModData() and rawget(part:getModData(), "msw") or nil
+    local slots = type(msw) == "table" and rawget(msw, "slots") or nil
+    if type(slots) == "table" then
+        for _ in pairs(slots) do return true end
+    end
+    return false
+end
+
+-- 管理員刪車：只收紀錄編號，伺服器自己找已載入、三欄位相符的車。順序同燒毀車移除：先刪車（經移除 hook 標成不在世界上），
+-- 確定車不在世界上才把紀錄（含同一台車的重複紀錄）一起轉 DESTROYED／ADMIN_DELETE，再通知、重算名額；刪不掉就撤回標記
+H.adminDeleteVehicle = function(player, who, a)
+    if not O.isAdmin(player) then return fail("NOT_ADMIN") end
+    local rec = O.state().recordsByOid[a.expectedOid]
+    if rec == nil then return fail("NO_SUCH_RECORD") end
+    if O.TOMBSTONE[rec.recordState] then return fail("INVALID_STATE") end
+    local v = O.findLoaded(rec)
+    if v == nil then return fail("NOT_LOADED") end
+    -- setState 結束紀錄時會解除索引：先收齊再轉
+    local ended = { rec }
+    for _, r in ipairs(O.R.bySqlId[rec.sqlIdHint] or {}) do
+        if r ~= rec and O.AUTHORIZABLE[r.recordState] and r.keyIdHint == rec.keyIdHint and r.vehicleScript == rec.vehicleScript then
+            ended[#ended + 1] = r
+        end
+    end
+    if O.hasCargo(rec) or carriesVehicle(v) then return fail("CARRIER_NOT_EMPTY") end
+    if v:hasPassenger() or roomOccupied(ended) or rvOccupied(v, ended) then return fail("VEHICLE_OCCUPIED") end
+    local x, y, z = v:getX(), v:getY(), v:getZ()
+    local ok, err = pcall(function() v:permanentlyRemove() end)
+    if not ok then MVM.log("adminDeleteVehicle: permanentlyRemove raised oid=" .. rec.oid .. " err=" .. tostring(err)) end
+    -- 以車實際在不在為準：別的 MOD 包住、刪掉後才出錯時車已經不在
+    if not v:isRemovedFromWorld() then
+        MVM.log("adminDeleteVehicle: vehicle still in world oid=" .. rec.oid)
+        for _, r in ipairs(ended) do O.undoRemove(r, v) end
+        return fail("INVALID_STATE")
+    end
+    local owners = {}
+    for _, r in ipairs(ended) do
+        r.endReason = "ADMIN_DELETE"
+        O.setState(r, "DESTROYED", "ADMIN_DELETE", { actor = who, role = "ADMIN" })
+        if r.ownerUser and owners[r.ownerUser] == nil then owners[r.ownerUser] = r end
+    end
+    O.audit("WARN", "ADMIN_BYPASS", { actor = who, role = "ADMIN", oid = rec.oid, owner = rec.ownerUser, vehicle = rec.sqlIdHint,
+        x = x, y = y, z = z, reason = "DELETE" })
+    for owner, r in pairs(owners) do
+        S.notify(owner, { key = "IGUI_MVM_Notice_AdminDeleted", oid = r.oid, bad = true })
+        if MVM.RentLock then MVM.RentLock.evaluate(owner) end
+    end
     return { ok = true }
 end
 

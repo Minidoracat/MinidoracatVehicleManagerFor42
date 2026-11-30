@@ -214,8 +214,9 @@ In MiniMap's Map Display Settings (the minimap's gear), the Vehicle Manager cate
 [list]
 [*] [b]Player list[/b]: players with their claimed count and limit; click a player to expand their cars. Cars locked by an ended rental show "Locked", and their details show when the grace or keep period ends; for a car that isn't here right now (carried on a trailer), check its details for the lock.
 [*] [b]Per player[/b]: adjust their basic slots, or unclaim a problem vehicle as admin.
+[*] [b]Delete vehicle[/b]: "Delete (admin)" in vehicle details removes a loaded car (a player is nearby) together with everything in it and any animals it carries; the claim ends, the slot frees up and the owner is notified. If the car isn't loaded, go there first. A car that isn't here right now (carried on a trailer) has no delete button: to delete it, unload it first and wait until it no longer shows "not here right now" and the delete button appears (unclaiming only frees the slot; the car stays on the trailer). You can't delete it while someone is in it or in its Project RV Interior room (including someone who logged out there), or while it's a trailer still carrying a vehicle; other vehicle-interior mods aren't checked, so make sure nobody is inside first. If it keeps saying someone is in the room when nobody is, remove the vehicle with the vanilla remove-vehicle option, then press "Unclaim (admin)". Every deletion is logged.
 [*] [b]Player details[/b]: when they were last online.
-[*] [b]Teleport to vehicle[/b]: in vehicle details, goes to where the car was last seen.
+[*] [b]Teleport to vehicle[/b]: in vehicle details, goes to the car: if it's loaded, where it was when the Admin tab last updated; otherwise where it was last seen. Needs the vanilla "teleport to coordinates" permission; without it the button is disabled.
 [/list]
 [h3]Server settings[/h3]
 Edited right in the Admin tab; these are the same settings as the sandbox options:

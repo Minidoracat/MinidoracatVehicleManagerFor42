@@ -438,6 +438,13 @@ function MVM.clientIsAdmin(player)
     return role ~= nil and role:hasCapability(Capability.ManipulateVehicle) == true
 end
 
+-- 原版 /teleportto 要的權限（TeleportToCommand.java:34,77），和管理頁的 ManipulateVehicle 是兩回事：只用來停用「傳送過去」並說明
+function MVM.clientCanTeleport(player)
+    if not (isClient() and player and Capability) then return false end
+    local role = player:getRole()
+    return role ~= nil and role:hasCapability(Capability.TeleportToCoordinates) == true
+end
+
 -- 管理角色被撤銷時收回已列出的容器；ExtraInfoPacket.java:197,224／RolesPacket.java:103-128 先更新角色再觸發事件
 local function refreshAdminAccess()
     local p = getSpecificPlayer(0)

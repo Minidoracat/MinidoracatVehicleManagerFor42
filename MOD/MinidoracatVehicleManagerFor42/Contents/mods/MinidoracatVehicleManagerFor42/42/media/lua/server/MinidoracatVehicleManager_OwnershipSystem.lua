@@ -648,6 +648,20 @@ function O.onPermanentlyRemove(vehicle)
     end
 end
 
+-- 呼叫 permanentlyRemove 後車仍在世界上（別的 MOD 包住沒放行、或原函式中途出錯）：撤回上面這次的「移出世界」標記，
+-- 紀錄照原樣留在這台車上，權限、名額與重試都不受影響
+function O.undoRemove(rec, vehicle)
+    local sqlId = vehicle:getSqlId()
+    if not rec.removedAtMs or rec.removedSqlId ~= sqlId or not O.AUTHORIZABLE[rec.recordState] then return end
+    rec.removedAtMs, rec.removedSqlId = nil, nil
+    R.outOfWorld[rec.oid] = nil
+    addToList(R.bySqlId, rec.sqlIdHint, rec)
+    R.byKeyId[rec.keyIdHint] = rec.sqlIdHint
+    O.bump(rec)
+    O.audit("WARN", "REMOVE_UNDONE", { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser, vehicle = sqlId })
+    if O.onRecordChanged then O.onRecordChanged(rec, nil) end
+end
+
 -- 見證指到「已移出世界」的同一台車（epoch、車型、keyId 都相同）＝拖車卸下的原車（MSW／Autotsar 卸車時還原零件 modData
 -- 與 keyId），接回到新 sqlId。回 record；不符回 nil 與原因（被指到的紀錄本身不動）
 local function adopt(vehicle, host, w, sqlId, keyId, script)
@@ -1019,6 +1033,20 @@ function O.carriedBy(trailer)
         if rec.carrierSqlId == sqlId then out[#out + 1] = rec end
     end
     return out
+end
+
+-- 這筆紀錄的車：已載入、三欄位一致的那台（移出世界的紀錄沒有車）。只讀，不像 O.lookup 會改紀錄
+function O.findLoaded(rec)
+    if rec.removedAtMs then return nil end
+    local it = getCell():getVehicles():iterator()
+    while it:hasNext() do
+        local v = it:next()
+        if v:getSqlId() == rec.sqlIdHint and v:getKeyId() == rec.keyIdHint and v:getScriptName() == rec.vehicleScript
+            and not v:isRemovedFromWorld() then
+            return v
+        end
+    end
+    return nil
 end
 
 -- 這筆紀錄的車（仍在世界上）載著受保護紀錄：結束它會留下沒綁定、卻載著受保護車的拖車（整台能被掛走），

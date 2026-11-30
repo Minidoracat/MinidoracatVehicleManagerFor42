@@ -84,6 +84,7 @@ function F.stateText(row, now)
     if row.removedAtMs and (s == "ACTIVE" or s == "WITNESS_STALE") then return getText("IGUI_MVM_State_OUT_OF_WORLD") end
     if row.lock and (s == "ACTIVE" or s == "WITNESS_STALE") then return getText("IGUI_MVM_State_LOCKED") end
     if s == "RELEASED" and row.endReason == "RENT_EXPIRED" then return getText("IGUI_MVM_State_RELEASED_RENT_EXPIRED") end
+    if s == "DESTROYED" and row.endReason == "ADMIN_DELETE" then return getText("IGUI_MVM_State_DESTROYED_ADMIN_DELETE") end
     return getText("IGUI_MVM_State_" .. tostring(s))
 end
 
@@ -730,6 +731,7 @@ function FleetWindow:build()
     self.btnLook = self:button(getText("IGUI_MVM_Btn_Appearance"), FleetWindow.onAppearance, "normal", "sliders")
     self.btnLeave = self:button(getText("IGUI_MVM_Btn_Leave"), FleetWindow.onLeave, "danger")
     self.btnAdminRelease = self:button(getText("IGUI_MVM_Btn_AdminRelease"), FleetWindow.onAdminRelease, "danger")
+    self.btnAdminDelete = self:button(getText("IGUI_MVM_Btn_AdminDelete"), FleetWindow.onAdminDelete, "danger", nil)
     self.quotaEntry = self:field(80, nil, true)
     self.btnQuota = self:button(getText("IGUI_MVM_Btn_Quota"), FleetWindow.onQuota, "primary")
     self.btnQuotaDefault = self:button(getText("IGUI_MVM_Btn_QuotaDefault"), FleetWindow.onQuotaDefault)
@@ -780,13 +782,13 @@ function FleetWindow:build()
     body:addChild(self.guardBox)
     self.btnGuardSlots = self:button(getText("IGUI_MVM_Btn_GuardSlots"), FleetWindow.onGuardSlots, "normal", "coins")
     self.actionButtons = { self.btnRename, self.btnAddMember, self.btnFaction, self.btnPublic, self.btnTransfer, self.btnUnclaim,
-        self.btnReport, self.btnCancel, self.btnReissue, self.btnDismiss, self.btnLeave, self.btnAdminRelease, self.btnQuota,
+        self.btnReport, self.btnCancel, self.btnReissue, self.btnDismiss, self.btnLeave, self.btnAdminRelease, self.btnAdminDelete, self.btnQuota,
         self.btnQuotaDefault, self.btnBatch, self.btnBatchDefault, self.btnDefaultQuota, self.btnReleaseDays, self.btnMigrate,
         self.btnIdentity, self.btnRebind, self.overrideBox, self.btnPublicOff, self.btnFactionOff, self.guardBox,
         self.btnGuardSlotsDefault, self.btnGuardQuota, self.btnGuardQuotaDefault, self.btnRestore }
     self.detailControls = { self.btnRename, self.userEntry, self.btnAddMember, self.btnFaction, self.btnPublic,
         self.btnTransfer, self.btnUnclaim, self.btnReport, self.btnCancel, self.btnReissue, self.btnDismiss, self.btnMap, self.btnTeleport,
-        self.btnLeave, self.btnAdminRelease, self.quotaEntry, self.btnQuota, self.btnQuotaDefault, self.btnPick,
+        self.btnLeave, self.btnAdminRelease, self.btnAdminDelete, self.quotaEntry, self.btnQuota, self.btnQuotaDefault, self.btnPick,
         self.btnPickShown, self.btnPickClear, self.batchEntry, self.btnBatch, self.btnBatchDefault, self.defaultEntry,
         self.btnDefaultQuota, self.releaseEntry, self.btnReleaseDays, self.btnMigrate, self.btnIdentity, self.btnRebind,
         self.btnLook, self.overrideBox, self.btnPaidSlots, self.btnPublicOff, self.btnFactionOff, self.btnPaidGuard,
@@ -1023,11 +1025,19 @@ function FleetWindow:layoutAdmin(row, b, y)
             end
         end
     elseif row ~= nil then
+        -- 危險鈕（解除綁定、刪除車輛）一排，地圖與傳送放第二排：四顆同一排在窄視窗與長譯文時會超出
         local r = { title = getText("IGUI_MVM_Section_Vehicle"), buttons = {} }
-        if not F.isHistory(row) and row.state ~= "PENDING_REBIND" then r.buttons[#r.buttons + 1] = self.btnAdminRelease end
+        if not F.isHistory(row) and row.state ~= "PENDING_REBIND" then
+            r.buttons[1] = self.btnAdminRelease
+            -- 不在世界上的車（裝在拖車上、被移除）刪不到：只留解除綁定
+            if not row.removedAtMs then r.buttons[2] = self.btnAdminDelete end
+        end
         if row.lastKnownX then
-            r.buttons[#r.buttons + 1] = self.btnMap
-            r.buttons[#r.buttons + 1] = self.btnTeleport
+            local can = MVM.clientCanTeleport(getSpecificPlayer(0))
+            self.btnTeleport:setEnabled(can)
+            self.btnTeleport:setTooltip(not can and getText("IGUI_MVM_Teleport_NoPerm_Tip") or nil)
+            local nav = { self.btnMap, self.btnTeleport }
+            if #r.buttons > 0 then r.next = nav else r.buttons = nav end
         end
         if #r.buttons > 0 then rows[#rows + 1] = r end
     end
@@ -1639,9 +1649,11 @@ function FleetWindow:onMap()
     if ISWorldMap.IsAllowed() then ISWorldMap.ShowWorldMap(0, row.lastKnownX, row.lastKnownY, 20) end
 end
 
--- 管理員：傳送到這台車最後出現（或 MVCK 匯入時）的位置；原版管理員傳送指令，權限由伺服器判定
+-- 管理員：傳送到這台車的位置（已載入的車是開管理頁當下的位置，其餘是最後出現或 MVCK 匯入時的位置）；
+-- 原版管理員傳送指令，權限由伺服器判定，沒有權限時按鈕停用（鍵盤、手把仍可能觸發，這裡再擋一次）
 function FleetWindow:onTeleport()
     local row = self.current; if not (row and row.lastKnownX) then return end
+    if not MVM.clientCanTeleport(getSpecificPlayer(0)) then return self:say("IGUI_MVM_Teleport_NoPerm_Tip", true) end
     SendCommandToServer("/teleportto " .. math.floor(row.lastKnownX) .. "," .. math.floor(row.lastKnownY) .. ","
         .. math.floor(row.lastKnownZ or 0))
 end
@@ -1670,6 +1682,14 @@ function FleetWindow:onAdminRelease()
     self:confirm("IGUI_MVM_ConfirmAdminRelease", row.owner or getText("IGUI_MVM_Admin_NoOwner"), function(w)
         w:adminSend("adminRecover", { expectedOid = row.oid, op = "RELEASE" })
     end, { ok = "IGUI_MVM_Btn_AdminRelease", danger = true })
+end
+
+-- 管理員刪車：伺服器自己找已載入的車，沒載入回 NOT_LOADED。不依載入狀態停用：客戶端認不出隔離中（沒見證）的車
+function FleetWindow:onAdminDelete()
+    local row = self.current; if not row or row.kind == "PLAYER" then return end
+    self:confirm("IGUI_MVM_ConfirmAdminDelete", { row.owner or getText("IGUI_MVM_Admin_NoOwner"), F.displayName(row) }, function(w)
+        w:adminSend("adminDeleteVehicle", { expectedOid = row.oid }, nil)
+    end, { ok = "IGUI_MVM_Btn_AdminDelete", danger = true })
 end
 
 -- 名額欄的整數；超出範圍或不是整數回 nil

@@ -768,11 +768,12 @@ do
     cmd(B, "adminList", {}, false)
     check(lastOf(ADM, "adminSnapshot").override == true and lastOf(B, "adminSnapshot").override == false,
         "adminSnapshot 回報自己的越權狀態")
-    rec(ack.oid).lastKnownZ = 2
+    rec(ack.oid).lastKnownZ, car.z = 2, 2
     cmd(ADM, "adminList", {}, false)
     local arow = nil
     for _, r in ipairs(lastOf(ADM, "adminSnapshot").rows or {}) do if r.oid == ack.oid then arow = r end end
-    check(arow and arow.lastKnownZ == 2, "管理頁的車輛列帶樓層（傳送過去要用）")
+    car.z = 0
+    check(arow and arow.lastKnownZ == 2, "管理頁的車輛列帶樓層（傳送過去要用；已載入的車是車現在的樓層）")
     n0 = #logLines
     ok, why = O.canUse(ADM, car, "DRIVE")
     check(ok and why == "ADMIN" and logged("ADMIN_BYPASS", n0), "越權中：放行並寫 ADMIN_BYPASS")
@@ -2252,9 +2253,11 @@ do
     -- 不分段的同一份資料作為比對基準
     local per0 = S.ADMIN_PART_ITEMS
     S.ADMIN_PART_ITEMS = 1e9
+    local t0 = nowMs -- 已載入的車帶掃描時間：每次比對前把時鐘撥回同一刻，才能逐欄比
     cmd(ADMC, "adminList", {}, false)
     local whole = parts(ADMC)[1]
     S.ADMIN_PART_ITEMS = per0
+    nowMs = t0
     cmd(ADMC, "adminList", {}, false)
     local ps = parts(ADMC)
     local maxSize, shape = 0, #ps >= 3
@@ -2271,6 +2274,7 @@ do
     local b = CB.admin
     check(sameList(b.admin, whole.rows, "oid") and sameList(b.adminPlayers, whole.players, "user") and #b.adminPlayers == 5000
         and b.adminDefaultQuota == 3 and b.adminPending == nil, "client 收齊後重組的列與玩家和不分段時完全相同")
+    nowMs = t0
     cmd(ADMC, "adminList", {}, false)
     local rev = parts(ADMC)
     CB.admin = nil
@@ -7605,6 +7609,198 @@ check(#sent == n, "單人：不巡查")
 serverMode = true
 RVHooks, sendClientCommand = keepHooks, keepSend
 G.R.wrapped["RVHooks.preEnter"], G.R.wrapped["RVHooks.postEnter"] = nil, nil
+end)();
+
+(function()
+out("情境 AD：管理員刪車、管理頁即時座標與傳送權限（issue #17）")
+boot()
+local ADM, OW, ST = player("adm", 1, 1, { admin = true }), player("adow", 1, 1), player("adst", 1, 1)
+cmd(ADM, "adminSetQuota", { usernames = { "adow" }, amount = 20 })
+local function claimed(v) return rec(claim(OW, v).oid) end
+local function del(p, oid, rid) return cmd(p, "adminDeleteVehicle", { expectedOid = oid }, rid) end
+local function notes(key) local n = 0; for _, m in ipairs(outbox.adow) do if m.command == "notice" and m.payload.key == key then n = n + 1 end end; return n end
+local car = vehicle(201, 2201, 9201, "Base.CarNormal", 1, 1)
+local r = claimed(car)
+check(del(OW, r.oid).reason == "NOT_ADMIN" and not car.removed and r.recordState == "ACTIVE", "一般玩家送刪車：NOT_ADMIN，車與紀錄不動")
+car.seats[0] = ST; ST.vehicle = car
+check(del(ADM, r.oid).reason == "VEHICLE_OCCUPIED" and not car.removed and r.recordState == "ACTIVE", "車上有人：VEHICLE_OCCUPIED，車還在、紀錄不動")
+car.seats[0] = nil; ST.vehicle = nil
+O.noteRoom(car, { x = 24360, y = 12060, z = 0 }, OW)
+ST.x, ST.y = 24361, 12061
+check(r.roomX == 24360 and del(ADM, r.oid).reason == "VEHICLE_OCCUPIED" and not car.removed, "有人在這台車的車內房間（RV Interior）：VEHICLE_OCCUPIED")
+ST.x, ST.y = 1, 1
+check(cmd(ADM, "adminDeleteVehicle", { expectedOid = r.oid, vehicleId = 201 }).reason == "BAD_ARGS" and not car.removed,
+    "夾帶車輛 id：BAD_ARGS（指令只收紀錄編號）")
+-- 同 sqlId、不同 keyId 的別台車：不是這筆紀錄的車
+local car2 = vehicle(202, 2202, 9202, "Base.CarNormal", 1, 1)
+local r2 = claimed(car2)
+car2.keyId = 7777
+check(del(ADM, r2.oid).reason == "NOT_LOADED" and not car2.removed and r2.recordState == "ACTIVE", "同 sqlId、keyId 不同的車：NOT_LOADED，那台車沒被刪")
+-- 被移出世界的紀錄（例：裝上拖車）：沒有車可刪
+local car3 = vehicle(203, 2203, 9203, "Base.CarNormal", 1, 1)
+local r3 = claimed(car3)
+car3:permanentlyRemove()
+check(r3.removedAtMs ~= nil and del(ADM, r3.oid).reason == "NOT_LOADED" and r3.recordState == "ACTIVE", "已移出世界的紀錄：NOT_LOADED")
+-- 載著受保護車的拖車
+local trailer = vehicle(204, 2204, 9204, "Base.CarNormal", 1, 1)
+local rt = claimed(trailer)
+r3.carrierSqlId = rt.sqlIdHint
+check(del(ADM, rt.oid).reason == "CARRIER_NOT_EMPTY" and not trailer.removed and rt.recordState == "ACTIVE", "載著受保護車的拖車：CARRIER_NOT_EMPTY")
+r3.carrierSqlId = nil
+-- 拖車 MOD 自己記的載貨（沒經防火牆、或沒綁定的車）：Autotsar 兩型吊車（裝車放零件物品＋scriptName；卸車拿掉物品，第一型留著 scriptName）、MSW 多槽
+local tow = vehicle(208, 2208, 9208, "Base.CarNormal", 1, 1, { "Engine", "ATAVehicleWrecker" })
+local rTow = claimed(tow)
+tow.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
+tow.parts.ATAVehicleWrecker.item = instanceItem("ATA.ATAVehicleWrecker")
+check(del(ADM, rTow.oid).reason == "CARRIER_NOT_EMPTY" and not tow.removed, "Autotsar 第一型吊車載著車：CARRIER_NOT_EMPTY")
+tow.parts.ATAVehicleWrecker.item = nil
+check(del(ADM, rTow.oid).ok and tow.removed, "Autotsar 第一型卸空（物品拿掉、scriptName 留著）：可以刪")
+local tow2 = vehicle(212, 2212, 9212, "Base.CarNormal", 1, 1, { "Engine", "ATA2VehicleWrecker" })
+local rTow2 = claimed(tow2)
+tow2.parts.ATA2VehicleWrecker.md.scriptName = "Base.CarNormal"
+tow2.parts.ATA2VehicleWrecker.item = instanceItem("ATA.ATA2VehicleWrecker")
+check(del(ADM, rTow2.oid).reason == "CARRIER_NOT_EMPTY" and not tow2.removed, "Autotsar 第二型吊車載著車：CARRIER_NOT_EMPTY")
+tow2.parts.ATA2VehicleWrecker.item, tow2.parts.ATA2VehicleWrecker.md.scriptName = nil, nil
+check(del(ADM, rTow2.oid).ok and tow2.removed, "Autotsar 第二型卸空：可以刪")
+local msw = vehicle(209, 2209, 9209, "Base.CarNormal", 1, 1, { "Engine", "ATAMultiSlotWrecker" })
+local rMsw = claimed(msw)
+msw.parts.ATAMultiSlotWrecker.md.msw = { slots = { [2] = { storageId = "s" } } }
+check(del(ADM, rMsw.oid).reason == "CARRIER_NOT_EMPTY" and not msw.removed, "MSW 多槽拖車有一槽載著車：CARRIER_NOT_EMPTY")
+msw.parts.ATAMultiSlotWrecker.md.msw.slots[2] = nil
+check(del(ADM, rMsw.oid).ok and msw.removed, "MSW 槽都空了：可以刪")
+-- RV Interior 自己記的房內玩家（綁定前就進房、已准許還沒傳到、在房裡下線）：本 MOD 沒記房間也擋
+local rv = vehicle(210, 2210, 9210, "Base.CarNormal", 1, 1)
+local rRv = claimed(rv)
+rv:getModData().projectRV_uniqueId = "555"
+local rvmd = ModData.getOrCreate("modPROJECTRVInterior")
+rvmd.Players = { p1 = { ActualRoom = { x = 1, y = 1, z = 0 }, VehicleId = "555" }, p2 = { VehicleId = "556", ActualRoom = { x = 2, y = 2, z = 0 } } }
+check(rRv.roomX == nil and del(ADM, rRv.oid).reason == "VEHICLE_OCCUPIED" and not rv.removed, "RV Interior 記著有人在這台車的房間：VEHICLE_OCCUPIED")
+rvmd.Players.p1.ActualRoom = nil
+check(del(ADM, rRv.oid).ok and rv.removed, "那人離房（ActualRoom 清掉）、別台車的房客不算：可以刪")
+-- 車身編號沒帶回（拖車裝卸）：RV 記的房間對上紀錄記的房間也擋，房客不在線也一樣
+local rv2 = vehicle(213, 2213, 9213, "Base.CarNormal", 1, 1)
+local rRv2 = claimed(rv2)
+O.noteRoom(rv2, { x = 24600, y = 12060, z = 0 }, OW)
+rvmd.Players = { p3 = { ActualRoom = { x = 24600, y = 12060, z = 0 }, VehicleId = "old" } }
+check(rRv2.roomX == 24600 and del(ADM, rRv2.oid).reason == "VEHICLE_OCCUPIED" and not rv2.removed,
+    "車身沒有 RV 編號、RV 記的房間是這筆紀錄的房間（房客離線）：VEHICLE_OCCUPIED")
+rvmd.Players.p3.ActualRoom = { x = 24720, y = 12060, z = 0 }
+check(del(ADM, rRv2.oid).ok and rv2.removed, "RV 記的是別的房間：可以刪")
+ModData.remove("modPROJECTRVInterior")
+-- 刪不掉（別的 MOD 包住不放行、或原函式中途出錯）：撤回移出標記，紀錄照舊保護這台車，可以重試
+local carF = vehicle(211, 2211, 9211, "Base.CarNormal", 1, 1)
+local rF = claimed(carF)
+local usedF, lF, rmF = O.quotaUsed("adow"), #logLines, carF.permanentlyRemove
+carF.permanentlyRemove = function(self) O.onPermanentlyRemove(self); error("refused") end
+check(del(ADM, rF.oid).reason == "INVALID_STATE" and not carF.removed and rF.recordState == "ACTIVE" and rF.removedAtMs == nil
+    and O.findLoaded(rF) == carF and O.lookup(carF) == "AUTHORIZED" and O.quotaUsed("adow") == usedF and GH.logged(lF, "REMOVE_UNDONE", rF.oid),
+    "刪不掉：INVALID_STATE、撤回移出標記，車仍受保護、名額不變")
+carF.permanentlyRemove = rmF
+check(del(ADM, rF.oid).ok and carF.removed and rF.recordState == "DESTROYED", "撤回之後重試可以刪")
+-- 別的 MOD 包住、原函式刪掉之後才出錯：車已經不在，照刪除結束紀錄
+local carW = vehicle(214, 2214, 9214, "Base.CarNormal", 1, 1)
+local rW = claimed(carW)
+local usedW, rmW = O.quotaUsed("adow"), carW.permanentlyRemove
+carW.permanentlyRemove = function(self) rmW(self); error("after") end
+check(del(ADM, rW.oid).ok and carW.removed and rW.recordState == "DESTROYED" and O.quotaUsed("adow") == usedW - 1,
+    "刪掉之後包裝才出錯：車不在了，紀錄照刪除結束、名額釋出")
+-- 刪除成功
+local w = deepcopy(rawget(car.parts.Engine.md, "MinidoracatVehicleManager"))
+car.x, car.y, car.z = 321, 654, 0
+local used0, n0, l0 = O.quotaUsed("adow"), notes("IGUI_MVM_Notice_AdminDeleted"), #logLines
+local ok1 = del(ADM, r.oid, "req-del-1")
+check(ok1.ok and car.removed and r.recordState == "DESTROYED" and r.endReason == "ADMIN_DELETE" and O.quotaUsed("adow") == used0 - 1,
+    "刪除：車移出世界、紀錄 DESTROYED／ADMIN_DELETE、名額立刻釋出")
+check(notes("IGUI_MVM_Notice_AdminDeleted") == n0 + 1 and lastOf(OW, "notice").oid == r.oid and lastOf(OW, "notice").who == nil
+    and GH.logged(l0, "STATE", "ADMIN_DELETE", r.oid) and GH.logged(l0, "ADMIN_BYPASS", "DELETE", r.oid, "321,654,0"),
+    "刪除：通知車主（不寫管理員帳號）、稽核 STATE ADMIN_DELETE 與帶位置的 ADMIN_BYPASS DELETE")
+check(del(ADM, r.oid, "req-del-1").duplicate == true and notes("IGUI_MVM_Notice_AdminDeleted") == n0 + 1, "同 requestId 重送：回快取的 ACK，不再刪、不再通知")
+check(del(ADM, r.oid).reason == "INVALID_STATE", "已結束的紀錄：INVALID_STATE")
+-- 帶同一份見證的車回到世界（拖車 MOD 卸車）：不被接回
+local back = vehicle(205, 2299, 9201, "Base.CarNormal", 1, 1)
+rawset(back.parts.Engine.md, "MinidoracatVehicleManager", w)
+local verdict = O.lookup(back)
+check(verdict ~= "AUTHORIZED" and r.recordState == "DESTROYED" and O.quotaUsed("adow") == used0 - 1, "刪除後帶同一份見證的車出現：不被接回、名額不回來")
+-- 同一台車有兩筆紀錄：房間記在另一筆也擋；之後一起結束
+local carD = vehicle(206, 2206, 9206, "Base.CarNormal", 1, 1)
+local rD1 = claimed(carD)
+local rD2 = O.createRecord("adst", carD, O.hostPart(carD, nil))
+table.insert(O.R.bySqlId[carD.sqlId], rD1)
+rD2.roomX, rD2.roomY = 24480, 12060
+O.R.rooms[rD2.oid] = rD2
+ST.x, ST.y = 24481, 12061
+check(del(ADM, rD1.oid).reason == "VEHICLE_OCCUPIED" and not carD.removed, "重複紀錄：房間記在另一筆、裡面有人也擋")
+ST.x, ST.y = 1, 1
+check(del(ADM, rD1.oid).ok and rD1.recordState == "DESTROYED" and rD2.recordState == "DESTROYED" and rD2.endReason == "ADMIN_DELETE",
+    "同一台車的重複紀錄：一起結束")
+-- 同車主的兩筆紀錄：全部結束後才重算名額，每位車主一次、通知一次
+local carE = vehicle(215, 2215, 9215, "Base.CarNormal", 1, 1)
+local rE1 = claimed(carE)
+local rE2 = O.createRecord("adow", carE, O.hostPart(carE, nil))
+table.insert(O.R.bySqlId[carE.sqlId], rE1)
+local evals, keepEval, nE = {}, MVM.RentLock.evaluate, notes("IGUI_MVM_Notice_AdminDeleted")
+MVM.RentLock.evaluate = function(owner, ...) evals[#evals + 1] = owner .. ":" .. rE1.recordState .. "/" .. rE2.recordState; return keepEval(owner, ...) end
+local okE = del(ADM, rE1.oid).ok
+MVM.RentLock.evaluate = keepEval
+check(okE and #evals == 1 and evals[1] == "adow:DESTROYED/DESTROYED" and notes("IGUI_MVM_Notice_AdminDeleted") == nE + 1,
+    "同車主的重複紀錄：兩筆都結束後才重算名額一次、只通知一次")
+-- 同 sqlId、keyId 不同的別台車的紀錄：不跟著結束、那位車主不收通知
+local carI = vehicle(216, 2216, 9216, "Base.CarNormal", 1, 1)
+local rI = claimed(carI)
+local rIso = O.createRecord("adst", carI, O.hostPart(carI, nil))
+table.insert(O.R.bySqlId[carI.sqlId], rI)
+rIso.keyIdHint = 4242
+local stIso = rIso.recordState
+local function stNotes() local n = 0; for _, m in ipairs(outbox.adst or {}) do if m.command == "notice" and m.payload.key == "IGUI_MVM_Notice_AdminDeleted" then n = n + 1 end end; return n end
+local nIso = stNotes()
+check(del(ADM, rI.oid).ok and rI.recordState == "DESTROYED" and rIso.recordState == stIso and O.AUTHORIZABLE[stIso] and stNotes() == nIso,
+    "同 sqlId、keyId 不同的紀錄：不跟著結束，那位車主不收刪除通知")
+-- 管理頁：已載入的車給現在的位置，不寫帳本
+local carS = vehicle(207, 2207, 9207, "Base.CarNormal", 1, 1)
+local rS = claimed(carS)
+carS.x, carS.y, carS.z, car2.x = 50, 60, 1, 99
+-- 已解除、車還在場的歷史列：不給即時座標
+local carH = vehicle(217, 2217, 9217, "Base.CarNormal", 1, 1)
+local rH = claimed(carH)
+O.setState(rH, "RELEASED", "UNCLAIM", { actor = "adow" })
+carH.x = 88
+nowMs = nowMs + 600000 -- 帳本上次記位置是 10 分鐘前
+local revS, lastS, lastZ = rS.revision, rS.lastKnownX, rS.lastKnownZ
+S.adminSnapshot(ADM)
+local rows = {}
+for _, m in ipairs(outbox.adm) do if m.command == "adminSnapshot" then for _, row in ipairs(m.payload.rows or {}) do rows[row.oid] = row end end end
+check(rows[rS.oid].lastKnownX == 50 and rows[rS.oid].lastKnownY == 60 and rows[rS.oid].lastKnownZ == 1 and rows[rS.oid].lastKnownAtMs == nowMs
+    and rS.lastKnownX == lastS and rS.lastKnownZ == lastZ and rS.revision == revS,
+    "管理頁：已載入的車給這次掃描的位置（含樓層）與時間；帳本不變")
+check(rows[r2.oid].lastKnownX ~= 99 and rows[r3.oid].lastKnownX == r3.lastKnownX and rows[r3.oid].lastKnownZ == r3.lastKnownZ
+    and rows[r3.oid].lastKnownAtMs == r3.lastKnownAtMs and rows[r.oid].endReason == "ADMIN_DELETE",
+    "管理頁：keyId 不符的車不採用、移出世界的照舊用帳本的位置與時間；刪除的列帶 endReason")
+check(rows[rH.oid] ~= nil and rows[rH.oid].lastKnownX ~= 88, "管理頁：已解除、車還在場的列不給即時座標")
+-- 車隊視窗：狀態字、傳送權限
+local F = MVM.FleetUI
+check(F.stateText({ state = "DESTROYED", endReason = "ADMIN_DELETE" }, nowMs) == "IGUI_MVM_State_DESTROYED_ADMIN_DELETE"
+    and F.stateText({ state = "DESTROYED" }, nowMs) == "IGUI_MVM_State_DESTROYED", "狀態：管理員刪除另有說法，燒毀照舊")
+local savedIsClient, savedTp = isClient, Capability.TeleportToCoordinates
+isClient = function() return true end
+Capability.TeleportToCoordinates = "TeleportToCoordinates"
+local caps = {}
+function ADM:getRole() return { hasCapability = function(_, cap) return caps[cap] == true end } end
+caps.ManipulateVehicle = true
+local no = MVM.clientCanTeleport(ADM)
+caps.TeleportToCoordinates = true
+check(no == false and MVM.clientCanTeleport(ADM) == true, "傳送權限看 TeleportToCoordinates，不看 ManipulateVehicle")
+isClient, Capability.TeleportToCoordinates = savedIsClient, savedTp
+local missing = {}
+for _, lang in ipairs({ "CH", "CN", "EN", "JP" }) do
+    local fh = io.open(MEDIA .. "/shared/Translate/" .. lang .. "/IG_UI.json")
+    local json = fh and fh:read("*a") or ""
+    if fh then fh:close() end
+    for _, k in ipairs({ "IGUI_MVM_Btn_AdminDelete", "IGUI_MVM_ConfirmAdminDelete", "IGUI_MVM_Notice_AdminDeleted",
+        "IGUI_MVM_State_DESTROYED_ADMIN_DELETE", "IGUI_MVM_Teleport_NoPerm_Tip", "IGUI_MVM_Reason_CARRIER_NOT_EMPTY" }) do
+        if not json:find('"' .. k .. '"', 1, true) then missing[#missing + 1] = lang .. ":" .. k end
+    end
+end
+check(#missing == 0, "刪車與傳送提示四語都有譯文" .. (#missing > 0 and (" 缺 " .. table.concat(missing, " ")) or ""))
 end)();
 out("")
 if failures > 0 then

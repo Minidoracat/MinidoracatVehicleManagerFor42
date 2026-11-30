@@ -51,26 +51,12 @@ function T.allowedOf(rec)
     return #list > 0 and table.concat(list, ",") or nil
 end
 
--- 已載入、三欄位一致的那台車（移出世界的紀錄沒有車）
-function T.findLoaded(rec)
-    if rec.removedAtMs then return nil end
-    local it = getCell():getVehicles():iterator()
-    while it:hasNext() do
-        local v = it:next()
-        if v:getSqlId() == rec.sqlIdHint and v:getKeyId() == rec.keyIdHint and v:getScriptName() == rec.vehicleScript
-            and not v:isRemovedFromWorld() then
-            return v
-        end
-    end
-    return nil
-end
-
 -- rec＝nil 或已結束：清掉本 MOD 寫的鍵。只有內容不同才寫入並 transmitModData（讓玩家端副本一致：
 -- 玩家端送回整份車身 modData 時不會把鍵洗掉，MSW 玩家端的拖掛檢查也讀得到）
 function T.sync(rec, vehicle)
     if not T.enabled() then return end
     if vehicle == nil then
-        vehicle = rec and T.findLoaded(rec)
+        vehicle = rec and O.findLoaded(rec)
         if vehicle == nil then return end
     end
     local owner, allowed = nil, nil

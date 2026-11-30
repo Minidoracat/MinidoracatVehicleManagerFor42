@@ -55,6 +55,7 @@
         "Actions.lua ISRefuelFromLiqudTanker adapter",
         "ISOpenTent complete 回送 atatuning2.usePart（防火牆判定）",
         "MVM.isCarrier（ATAVehicleWrecker 零件）",
+        "Server.lua 管理員刪車 carriesVehicle（ATAVehicleWrecker／ATA2VehicleWrecker 零件有物品且 modData 有 scriptName；ATAISLoadVehicle 裝車時放、ATAISLaunchVehicle 卸車拿掉物品）",
         "OwnershipSystem permanentlyRemove hook／拖車 keyId 延續（ATAISLoadVehicle）"
       ],
       "recheck": "42.22 載入 common＋42.17：核對 CommonCommands.lua 的 commonlib 處理器（loadVehicle 讀 vehicle／trailer、launchVehicle 讀 trailer／x／y、installTuning／uninstallTuning／bulbSmash／cabinlightsOn 讀 vehicle、usePortableMicrowave）與 ATATuning2Commands.lua 的 atatuning2 處理器（installTuning／uninstallTuning／usePart）的指令名、欄位與 CG.RULES 註解行號；adapter 讀的 TimedAction 欄位（ATAISLoadVehicle 的 vehicle／trailer、ATAISLaunchVehicle 的 trailer／square、調校零件與動畫門的 part、ISPaintBus 的 vehicle、油罐車的 part／tank）與 complete 是否仍在伺服器執行、仍先 sendClientCommand 再 permanentlyRemove；ISCommonMenu.lua 的 bulbSmash 呼叫者與拖車選單；ATA_ISVehicleMenu.lua 的 ATAVehicleWrecker 判定；ATA_RepairGuard.lua 的 ATARepairGuard 處理器（repair／repairPart）是否仍要 UseMechanicsCheat（管理員）。出現新的改車伺服器指令或新的伺服器端改車 TimedAction → CG.RULES 加一列（附出處檔:行號）＋ harness 情境 F1 加正反例，或在 Actions.lua BUILTIN 加 adapter。新增高於 42.17 的版本目錄（例如 42.21/）＝載入的檔案搬家，watch_files 與 CG.RULES 出處跟著改。",
@@ -89,6 +90,7 @@
         "ClientGuards MSW_ISLaunchVehicle",
         "ClaimTags（SDVCOwner／SDVCAllowedEnter，canPlayerLoadVehicleByClaims）",
         "MVM.isCarrier（ATAMultiSlotWrecker 零件）",
+        "Server.lua 管理員刪車 carriesVehicle（ATAMultiSlotWrecker 零件 modData 的 msw.slots，launchVehicle 卸車時清掉該槽）",
         "OwnershipSystem permanentlyRemove hook／OnSpawnVehicleEnd 接回（MSW 裝卸車）"
       ],
       "recheck": "42.22 載入 common＋42.20：核對 MSW_Common_Commands.lua 的 msw 處理器（loadVehicle／loadContainer 讀 trailer＋vehicle／container、launchVehicle 讀 trailer／x／y、unloadContainer 讀 trailer／x／y／z）、canPlayerLoadVehicleByClaims 讀的 SDVCOwner／SDVCAllowedEnter 與逗號切段、裝車 permanentlyRemove 與卸車 addVehicleDebug 後還原的欄位；W900Commands.lua 的 W900 處理器（applyArmorRepair 讀 vehicle／part／condition，以及 setTrailerPhysicsDisabled、toggleFreezer、toggleFridge；moveVehicleImpulse 若加回伺服器處理器要重看）；rLib.Commands.lua 的 Server_<cmd> 分派與 vehicleId 欄位；rLib.Vehicles.Armor.lua／ArmorSync.lua 送的耐久值（armor.logic、armor.condition）；rSemiTruck.lua 拖掛同步與防撞桿；MSW_ISLoadVehicle／MSW_ISLaunchVehicle 的類別名、vehicle／trailer 欄位與 perform 送的指令；MSW_ISVehicleMenu.lua 的 ATAMultiSlotWrecker 判定；mod.info 的 id 仍是 rSemiTruck（ClaimTags 依它啟用）。出現新的改車伺服器指令 → CG.RULES 加一列（附出處檔:行號）＋ harness 情境 F1 加正反例。新增高於 42.20 的版本目錄（例如 42.21/）＝載入的檔案搬家，watch_files 跟著改。",
@@ -140,9 +142,10 @@
       "affects": [
         "CG.RULES.RVServer.enterRV（進車內房間，CARGO）",
         "ActionGuards G.hookRV（單人模式的 RVHooks preEnter，CARGO；多人伺服器的 RVHooks postEnter：記下綁定車的房間）",
-        "ActionGuards 室內巡查 roomCheck（RVServer.exitRV 指令、OwnershipSystem 的 ROOM_HALF 範圍）"
+        "ActionGuards 室內巡查 roomCheck（RVServer.exitRV 指令、OwnershipSystem 的 ROOM_HALF 範圍）",
+        "Server.lua 管理員刪車 rvOccupied（全域 ModData modPROJECTRVInterior 的 Players[*].ActualRoom／VehicleId、車身 modData projectRV_uniqueId；離房時清 ActualRoom）"
       ],
-      "recheck": "核對 server/RVServerMP_V3.lua 的 RVServer.enterRV：指令名、找車的方式（送指令的人所在或身旁的車、vehicleId 欄位）、收到清空的參數是否仍安靜結束，以及 CG.RULES 註解行號；有沒有新增其他進車內房間的指令或入口 → CG.RULES 加一列（附出處檔:行號）＋ harness 情境 F1 加正反例；exitRV／UpdateVehPos 有沒有開始帶車輛參數。單人模式（client/RVClientSP.lua）進房間前是否仍觸發 RVHooks 的 preEnter、回 false 是否仍取消，RVHooks.register 的簽名（harness 情境 RV）。多人伺服器（harness 情境 RVP）：進房間之後是否仍觸發 RVHooks 的 postEnter、ctx 是否仍有 vehicle 與 room.x／room.y、回呼回 false 的後果；exitRV 是否仍不帶參數、仍由伺服器把人帶回車的位置或原座位；client/RVClientMP_V3.lua 收到離開指令時是否仍用 getPlayer() 決定移動誰（分割畫面的連線整條不查的理由）、進出是否仍是客戶端瞬間移動（AntiCheatSpeed 不是 3 或 4 時不請出的理由）；shared/RVVehicleTypes.lua 的房間排列與單間大小是否仍符合 OwnershipSystem 的 ROOM_HALF（見該常數的註解）；已配給車的房間是否開始收回重配。mod.info 的 versionMin 變了、或新增高於 42/ 的版本目錄＝載入的檔案搬家，watch_files 與出處跟著改。",
+      "recheck": "核對 server/RVServerMP_V3.lua 的 RVServer.enterRV：指令名、找車的方式（送指令的人所在或身旁的車、vehicleId 欄位）、收到清空的參數是否仍安靜結束，以及 CG.RULES 註解行號；有沒有新增其他進車內房間的指令或入口 → CG.RULES 加一列（附出處檔:行號）＋ harness 情境 F1 加正反例；exitRV／UpdateVehPos 有沒有開始帶車輛參數。單人模式（client/RVClientSP.lua）進房間前是否仍觸發 RVHooks 的 preEnter、回 false 是否仍取消，RVHooks.register 的簽名（harness 情境 RV）。多人伺服器（harness 情境 RVP）：進房間之後是否仍觸發 RVHooks 的 postEnter、ctx 是否仍有 vehicle 與 room.x／room.y、回呼回 false 的後果；exitRV 是否仍不帶參數、仍由伺服器把人帶回車的位置或原座位；client/RVClientMP_V3.lua 收到離開指令時是否仍用 getPlayer() 決定移動誰（分割畫面的連線整條不查的理由）、進出是否仍是客戶端瞬間移動（AntiCheatSpeed 不是 3 或 4 時不請出的理由）；shared/RVVehicleTypes.lua 的房間排列與單間大小是否仍符合 OwnershipSystem 的 ROOM_HALF（見該常數的註解）；已配給車的房間是否開始收回重配。管理員刪車的 rvOccupied：全域 ModData 鍵 modPROJECTRVInterior、Players[*] 的 ActualRoom／VehicleId 欄位名、車身 projectRV_uniqueId，進房時是否仍在送出傳送前寫好、離房時是否仍清 ActualRoom（harness 情境 AD、E2E admin-delete-mp 的 rvRoom）。mod.info 的 versionMin 變了、或新增高於 42/ 的版本目錄＝載入的檔案搬家，watch_files 與出處跟著改。",
       "watch_files": [
         "mods/modPROJECTRVInterior/42/mod.info",
         "mods/modPROJECTRVInterior/42/media/lua/server/RVServerMP_V3.lua",
