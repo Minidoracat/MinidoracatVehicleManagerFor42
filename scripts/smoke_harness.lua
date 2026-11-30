@@ -205,8 +205,11 @@ local function player(name, x, y, opts)
     function p:getPrimaryHandItem() return self.hand end
     function p:sendObjectChange(kind) self.objectChanges = (self.objectChanges or 0) + 1; self.lastChange = kind end
     function p:isDead() return self.dead == true end
+    function p:getCurrentSquare() if self.noSquare or self.dead then return nil end return { x = self.x, y = self.y } end -- noSquare：剛登入、格子還沒載入；死亡時角色移出格子（IsoDeadBody.java:394-395）
     function p:isAsleep() return self.asleep == true end
     function p:getInventory() return { haveThisKeyId = function() return self.hasKey == true end } end
+    p.md = {}
+    function p:getModData() return self.md end
     outbox[name] = outbox[name] or {}
     online[#online + 1] = p
     return p
@@ -800,7 +803,21 @@ check(cmd(ADM, "adminSetQuota", { usernames = { "bob" }, amount = 10 }).ok and O
 serverMode = false
 check(O.isAdmin(ADM) == false, "SP 不把 checkPermissions 當 admin")
 serverMode = true
-check(cmd(ADM, "adminRecover", { expectedOid = ack.oid, op = "RELEASE" }).ok and rec(ack.oid).recordState == "RELEASED", "admin RELEASE")
+do
+    local owner = rec(ack.oid).ownerUser
+    local function released()
+        local n, last = 0, nil
+        for _, m in ipairs(outbox[owner] or {}) do
+            if m.command == "notice" and m.payload.key == "IGUI_MVM_Notice_AdminReleased" then n, last = n + 1, m.payload end
+        end
+        return n, last
+    end
+    local n0 = released()
+    check(cmd(ADM, "adminRecover", { expectedOid = ack.oid, op = "RELEASE" }).ok and rec(ack.oid).recordState == "RELEASED", "admin RELEASE")
+    local n1, note = released()
+    check(owner ~= nil and n1 == n0 + 1 and note.oid == ack.oid and note.who == nil and note.bad == true,
+        "admin RELEASE：通知車主一次（不寫管理員帳號）")
+end
 
 out("情境 13b：全服預設名額（沙盒同步）與批次個人名額")
 do
@@ -1309,7 +1326,7 @@ do -- 伺服器會回給玩家的每個原因碼，四語都有 IGUI_MVM_Reason_
     add(readAll(MEDIA .. "/server/MinidoracatVehicleManager_Migration.lua"), 'return false, "([A-Z_]+)"')
     -- 帳本：只有載入判定與綁定前置條件的回傳會進 mutationAck（其他是 enforcement 或 lookup 結果）
     local os = readAll(MEDIA .. "/server/MinidoracatVehicleManager_OwnershipSystem.lua")
-    for _, fn in ipairs({ "O%.ready%(%)", "O%.claimBlocked%(owner%)" }) do
+    for _, fn in ipairs({ "O%.ready%(%)", "O%.claimBlocked%(owner%)", "O%.roomHolder%(vehicle, recs%)" }) do
         local body = assert(os:match("function " .. fn .. "(.-)\nend\n"), fn)
         add(body, 'return false, "([A-Z_]+)"')
         add(body, 'return "([A-Z_]+)"')
@@ -7394,8 +7411,8 @@ G.R.wrapped["RVHooks.preEnter"], G.R.wrapped["RVHooks.postEnter"] = nil, nil
 local fake = { register = function(flag, fn) hooks[#hooks + 1] = { flag = flag, fn = fn }; return true end }
 RVHooks = fake
 G.install("recheck")
-check(#hooks == 1 and hooks[1].flag == "postEnter" and G.R.wrapped["RVHooks.preEnter"] == nil,
-    "多人伺服器：只掛 postEnter（進入由指令防火牆判）")
+check(#hooks == 2 and hooks[1].flag == "postEnter" and hooks[2].flag == "preExit" and G.R.wrapped["RVHooks.preEnter"] == nil,
+    "多人伺服器：只掛 postEnter 與 preExit（進入由指令防火牆判）")
 hooks = {}
 serverMode = false
 RVHooks = nil
@@ -7440,7 +7457,7 @@ RVHooks = { register = function(flag, fn) hooks[#hooks + 1] = { flag = flag, fn 
 sendClientCommand = function(p, module, command) sent[#sent + 1] = { p = p, module = module, command = command } end
 G.install("recheck")
 G.install("recheck")
-check(#hooks == 1 and hooks[1].flag == "postEnter", "多人伺服器：只掛一個 postEnter，重複 install 不重掛")
+check(#hooks == 2 and hooks[1].flag == "postEnter" and hooks[2].flag == "preExit", "多人伺服器：postEnter、preExit 各掛一個，重複 install 不重掛")
 
 -- 記房間
 local ROOM = { x = 24360, y = 12060, z = 0 }
@@ -7627,7 +7644,9 @@ check(del(ADM, r.oid).reason == "VEHICLE_OCCUPIED" and not car.removed and r.rec
 car.seats[0] = nil; ST.vehicle = nil
 O.noteRoom(car, { x = 24360, y = 12060, z = 0 }, OW)
 ST.x, ST.y = 24361, 12061
-check(r.roomX == 24360 and del(ADM, r.oid).reason == "VEHICLE_OCCUPIED" and not car.removed, "有人在這台車的車內房間（RV Interior）：VEHICLE_OCCUPIED")
+local dr = del(ADM, r.oid)
+check(r.roomX == 24360 and dr.reason == "ROOM_OCCUPIED" and dr.occupant == ST:getUsername() and not car.removed,
+    "有人站在這台車的車內房間（RV Interior）：ROOM_OCCUPIED，ack 帶他的帳號")
 ST.x, ST.y = 1, 1
 check(cmd(ADM, "adminDeleteVehicle", { expectedOid = r.oid, vehicleId = 201 }).reason == "BAD_ARGS" and not car.removed,
     "夾帶車輛 id：BAD_ARGS（指令只收紀錄編號）")
@@ -7674,7 +7693,7 @@ local rRv = claimed(rv)
 rv:getModData().projectRV_uniqueId = "555"
 local rvmd = ModData.getOrCreate("modPROJECTRVInterior")
 rvmd.Players = { p1 = { ActualRoom = { x = 1, y = 1, z = 0 }, VehicleId = "555" }, p2 = { VehicleId = "556", ActualRoom = { x = 2, y = 2, z = 0 } } }
-check(rRv.roomX == nil and del(ADM, rRv.oid).reason == "VEHICLE_OCCUPIED" and not rv.removed, "RV Interior 記著有人在這台車的房間：VEHICLE_OCCUPIED")
+check(rRv.roomX == nil and del(ADM, rRv.oid).reason == "ROOM_UNCONFIRMED" and not rv.removed, "RV Interior 記著有人在這台車的房間、不是本 MOD 看著進去的：ROOM_UNCONFIRMED")
 rvmd.Players.p1.ActualRoom = nil
 check(del(ADM, rRv.oid).ok and rv.removed, "那人離房（ActualRoom 清掉）、別台車的房客不算：可以刪")
 -- 車身編號沒帶回（拖車裝卸）：RV 記的房間對上紀錄記的房間也擋，房客不在線也一樣
@@ -7682,8 +7701,8 @@ local rv2 = vehicle(213, 2213, 9213, "Base.CarNormal", 1, 1)
 local rRv2 = claimed(rv2)
 O.noteRoom(rv2, { x = 24600, y = 12060, z = 0 }, OW)
 rvmd.Players = { p3 = { ActualRoom = { x = 24600, y = 12060, z = 0 }, VehicleId = "old" } }
-check(rRv2.roomX == 24600 and del(ADM, rRv2.oid).reason == "VEHICLE_OCCUPIED" and not rv2.removed,
-    "車身沒有 RV 編號、RV 記的房間是這筆紀錄的房間（房客離線）：VEHICLE_OCCUPIED")
+check(rRv2.roomX == 24600 and del(ADM, rRv2.oid).reason == "ROOM_UNCONFIRMED" and not rv2.removed,
+    "車身沒有 RV 編號、RV 記的房間是這筆紀錄的房間（房客離線、沒蓋章）：ROOM_UNCONFIRMED")
 rvmd.Players.p3.ActualRoom = { x = 24720, y = 12060, z = 0 }
 check(del(ADM, rRv2.oid).ok and rv2.removed, "RV 記的是別的房間：可以刪")
 ModData.remove("modPROJECTRVInterior")
@@ -7729,7 +7748,7 @@ table.insert(O.R.bySqlId[carD.sqlId], rD1)
 rD2.roomX, rD2.roomY = 24480, 12060
 O.R.rooms[rD2.oid] = rD2
 ST.x, ST.y = 24481, 12061
-check(del(ADM, rD1.oid).reason == "VEHICLE_OCCUPIED" and not carD.removed, "重複紀錄：房間記在另一筆、裡面有人也擋")
+check(del(ADM, rD1.oid).reason == "ROOM_OCCUPIED" and not carD.removed, "重複紀錄：房間記在另一筆、裡面有人也擋")
 ST.x, ST.y = 1, 1
 check(del(ADM, rD1.oid).ok and rD1.recordState == "DESTROYED" and rD2.recordState == "DESTROYED" and rD2.endReason == "ADMIN_DELETE",
     "同一台車的重複紀錄：一起結束")
@@ -7796,11 +7815,282 @@ for _, lang in ipairs({ "CH", "CN", "EN", "JP" }) do
     local json = fh and fh:read("*a") or ""
     if fh then fh:close() end
     for _, k in ipairs({ "IGUI_MVM_Btn_AdminDelete", "IGUI_MVM_ConfirmAdminDelete", "IGUI_MVM_Notice_AdminDeleted",
-        "IGUI_MVM_State_DESTROYED_ADMIN_DELETE", "IGUI_MVM_Teleport_NoPerm_Tip", "IGUI_MVM_Reason_CARRIER_NOT_EMPTY" }) do
+        "IGUI_MVM_State_DESTROYED_ADMIN_DELETE", "IGUI_MVM_Teleport_NoPerm_Tip", "IGUI_MVM_Reason_CARRIER_NOT_EMPTY",
+        "IGUI_MVM_Notice_AdminReleased" }) do
         if not json:find('"' .. k .. '"', 1, true) then missing[#missing + 1] = lang .. ":" .. k end
     end
 end
 check(#missing == 0, "刪車與傳送提示四語都有譯文" .. (#missing > 0 and (" 缺 " .. table.concat(missing, " ")) or ""))
+end)();
+(function()
+out("情境 RVS：Project RV Interior 房客帳（刪車分辨房裡的人與上游留下的舊紀錄）")
+boot()
+local G = MVM.Guards
+local ADM, OW = player("rsadm", 1, 1, { admin = true }), player("rsow", 1, 1)
+local B, C, D, E, F, H, K, NO = player("rsb", 1, 1), player("rsc", 1, 1), player("rsd", 1, 1), player("rse", 1, 1),
+    player("rsf", 1, 1), player("rsh", 1, 1), player("rsk", 1, 1), player("", 1, 1)
+cmd(ADM, "adminSetQuota", { usernames = { "rsow" }, amount = 20 })
+local hooks, keepHooks = {}, RVHooks
+G.R.wrapped["RVHooks.preEnter"], G.R.wrapped["RVHooks.postEnter"] = nil, nil
+RVHooks = { register = function(flag, fn) hooks[#hooks + 1] = { flag = flag, fn = fn }; return true end }
+G.install("recheck")
+check(#hooks == 2 and hooks[1].flag == "postEnter" and hooks[2].flag == "preExit", "伺服器只掛 postEnter 與 preExit（preEnter 之後還可能被別的回呼取消）")
+local rvmd = ModData.getOrCreate("modPROJECTRVInterior")
+rvmd.Players = {}
+local st = O.state()
+local function del(oid) return cmd(ADM, "adminDeleteVehicle", { expectedOid = oid }) end
+local function dog() nowMs = nowMs + 1000; G.watchdog() end
+local function car(i)
+    local v = vehicle(300 + i, 2300 + i, 9300 + i, "Base.CarNormal", 1, 1)
+    v:getModData().projectRV_uniqueId = "rv" .. i
+    return v, rec(claim(OW, v).oid), { x = 24000 + 60 * i, y = 12060, z = 0 }
+end
+-- 上游進房（RVServerMP_V3.lua:93-147）：preEnter → 寫 Players[key]（每次新表、ActualRoom 就是 ctx.room）→ 傳送 → postEnter
+local function rvEnter(p, v, room)
+    p.md.projectRV_playerId = p.md.projectRV_playerId or ("k" .. p.name)
+    rvmd.Players[p.md.projectRV_playerId] = { ActualRoom = room, VehicleId = v:getModData().projectRV_uniqueId, Seat = -1 }
+    return hooks[1].fn({ player = p, vehicle = v, room = room, side = "server" })
+end
+local function entry(p) return rvmd.Players[p.md.projectRV_playerId] end
+local function offline(p) for i, q in ipairs(online) do if q == p then table.remove(online, i); return end end end
+local function inside(p, room) p.x, p.y = room.x + 1, room.y + 1 end
+
+-- 換 key（客戶端整表覆寫 modData 抹掉 projectRV_playerId，離房走 recover 換新 key）：舊項目留著房間，要靠本 MOD 記離開
+local function rvKeyLost()
+    local c14, r14, room14 = car(14)
+    local S = player("rss", 1, 1)
+    rvEnter(S, c14, room14)
+    inside(S, room14)
+    O.seeStay(S)
+    local old = entry(S)
+    S.md.projectRV_playerId = "krss2"
+    S.x, S.y = 1, 1
+    rvEnter(S, c14, room14)
+    check(old.mvmLeft == true and st.rvStays.rss.key == "krss2", "換過 key 離房、巡查還沒看到就再進房：進房前先結上一次的帳，舊項目記離開")
+    inside(S, room14)
+    O.seeStay(S)
+    S.x, S.y = 1, 1
+    O.seeStay(S)
+    check(del(r14.oid).ok and c14.removed, "換 key 前後兩筆都記了離開：刪得掉")
+    local c15, r15, room15 = car(15)
+    local U = player("rsu", 1, 1)
+    rvEnter(U, c15, room15)
+    inside(U, room15)
+    local old15 = entry(U)
+    U.md.projectRV_playerId = "krsu2"
+    rvmd.Players.krsu2 = { ActualRoom = room15, VehicleId = "rv15", Seat = -1 } -- recover 換新 key（:362-364）
+    check(hooks[2].fn({ player = U, room = room15, side = "server" }) == nil and st.rvStays.rsu.at == nil,
+        "離房（preExit，人還在房裡）：先看一次，巡查還沒輪到也算到過房內；回呼不回傳值")
+    rvmd.Players.krsu2.ActualRoom = nil
+    U.x, U.y = 1, 1
+    O.seeStay(U)
+    check(old15.mvmLeft == true and del(r15.oid).ok and c15.removed, "一個巡查週期內進出、又換了 key：舊項目記離開，刪得掉")
+end
+rvKeyLost()
+
+-- 進房、在路上、到房間、在房裡下線、之後在房外上線（被傳送救出）、又被傳回房裡
+local c1, r1, room1 = car(1)
+local leak = false
+check(rvEnter(B, c1, room1) == nil and st.rvStays.rsb ~= nil and st.rvStays.rsb.sql == c1:getSqlId() and st.rvStays.rsb.at == nowMs
+    and st.rvStays.rsb.key == "krsb" and entry(B).mvmTok ~= nil and entry(B).mvmTok == st.rvStays.rsb.tok and r1.roomX == room1.x,
+    "進房：postEnter 記房客帳與房間，上游這次的項目蓋上同一個代號（回呼不回傳值）")
+for _, v in pairs(entry(B)) do if type(v) == "string" and v:find("rsb", 1, true) then leak = true end end
+check(not leak, "上游項目（客戶端讀得到）不放帳號")
+local d = del(r1.oid)
+check(d.reason == "ROOM_OCCUPIED" and d.occupant == "rsb" and not c1.removed, "已准許、還沒傳到房間：ROOM_OCCUPIED，ack 帶房客帳號")
+inside(B, room1)
+dog()
+d = del(r1.oid)
+check(st.rvStays.rsb.at == nil and d.reason == "ROOM_OCCUPIED" and d.occupant == "rsb", "傳到房間：巡查清掉准許時間；人站在房裡也回帳號")
+offline(B)
+d = del(r1.oid)
+check(d.reason == "ROOM_OCCUPIED" and d.occupant == "rsb" and not c1.removed, "在房裡下線：ROOM_OCCUPIED")
+online[#online + 1] = B
+B.x, B.y, B.noSquare = 1, 1, true
+dog()
+check(st.rvStays.rsb ~= nil and entry(B).mvmLeft == nil, "剛上線、所在格子還沒載入：位置不算看到，房客帳不動")
+B.noSquare = nil
+dog()
+check(st.rvStays.rsb == nil and entry(B).mvmLeft == true, "在房外上線（被傳送救出）：巡查清掉房客帳，在上游這次的項目記已離開")
+inside(B, room1)
+d = del(r1.oid)
+check(d.reason == "ROOM_OCCUPIED" and d.occupant == "rsb" and st.rvStays.rsb ~= nil, "被傳回房裡（不經上游進房）：刪車前當場補記，回帳號")
+check(entry(B).mvmLeft == nil and st.rvStays.rsb.tok == nil, "補記：他自己的上游項目在這個房間，那次記的離開作廢；代號不接（key 客戶端改得到）")
+offline(B)
+check(del(r1.oid).reason == "ROOM_OCCUPIED" and not c1.removed, "補記後沒等巡查就在房裡下線：照擋")
+local keepStay = st.rvStays.rsb
+O.mapSet("rvStays", "rsb", nil)
+check(del(r1.oid).reason == "ROOM_UNCONFIRMED" and not c1.removed, "補記後帳不見了（分片沒寫成）：之前記的離開已作廢，ROOM_UNCONFIRMED")
+O.mapSet("rvStays", "rsb", keepStay)
+online[#online + 1] = B
+B.x, B.y = 1, 1
+check(del(r1.oid).reason == "ROOM_UNCONFIRMED" and st.rvStays.rsb == nil and entry(B).mvmLeft == nil and not c1.removed,
+    "被傳回房裡又離開：補記的帳清掉、不替上游項目記離開，ROOM_UNCONFIRMED（走退路）")
+
+-- 刪車前就刷新：在房外上線、巡查還沒跑也放行記了離開的舊紀錄；刪除失敗不記 ROOM_STALE
+local c12, r12, room12 = car(12)
+local Q = player("rsq", 1, 1)
+rvEnter(Q, c12, room12)
+inside(Q, room12)
+dog()
+offline(Q)
+online[#online + 1] = Q
+Q.x, Q.y = 1, 1
+local l0 = #logLines
+local keepRemove = c12.permanentlyRemove
+c12.permanentlyRemove = function() error("e2e remove failed") end
+check(del(r12.oid).reason == "INVALID_STATE" and not c12.removed and st.rvStays.rsq == nil and entry(Q).mvmLeft == true
+    and not GH.logged(l0, "ROOM_STALE"), "在房外上線、巡查還沒跑：刪車前就刷新房客帳、記離開；刪除失敗不記 ROOM_STALE")
+c12.permanentlyRemove = keepRemove
+check(del(r12.oid).ok and c12.removed and GH.logged(l0, "ROOM_STALE", r12.oid, "krsq"), "記了離開的上游舊紀錄放行，刪成後記 ROOM_STALE")
+
+-- 在房裡死亡（換新角色）：房客帳清掉、不補記，舊紀錄放行
+local c2, r2, room2 = car(2)
+rvEnter(C, c2, room2)
+inside(C, room2)
+O.seeStay(C)
+C.dead = true
+O.seeStay(C)
+check(st.rvStays.rsc == nil and entry(C).mvmLeft == true, "死在房裡（角色移出格子）：房客帳清掉、站在房間範圍裡也不補記，上游項目記已離開")
+check(del(r2.oid).ok and c2.removed, "死在房裡、還在線上（死亡畫面）：死者的座標不擋，可以刪")
+offline(C)
+
+-- 沒有離開的紀錄就照擋：上游換成沒蓋章的新表、房客帳不見了（分片沒寫成）
+local c3, r3, room3 = car(3)
+rvEnter(D, c3, room3)
+inside(D, room3)
+O.seeStay(D)
+D.x, D.y = 1, 1
+O.seeStay(D)
+check(st.rvStays.rsd == nil and entry(D).mvmLeft == true, "傳到之後走出房間：房客帳清掉、上游項目記已離開")
+rvmd.Players.krsd = { ActualRoom = room3, VehicleId = "rv3", Seat = -1 }
+check(del(r3.oid).reason == "ROOM_UNCONFIRMED" and not c3.removed, "上游項目是沒蓋章的新表（同 key 再進、本 MOD 的回呼沒跑）：ROOM_UNCONFIRMED")
+rvEnter(D, c3, room3)
+inside(D, room3)
+O.seeStay(D)
+offline(D)
+O.mapSet("rvStays", "rsd", nil)
+check(del(r3.oid).reason == "ROOM_UNCONFIRMED" and not c3.removed, "蓋了章、房客帳卻不見了：沒有離開的紀錄，ROOM_UNCONFIRMED")
+online[#online + 1] = D
+D.x, D.y = 1, 1
+check(del(r3.oid).reason == "ROOM_UNCONFIRMED" and entry(D).mvmLeft == nil, "帳不見了之後看到他在房外：沒有那次進房的帳，不記離開、照擋")
+
+-- 不蓋章或不記：key 不是字串或太長、沒有身分、帳本 RECOVERY
+local c4, _, room4 = car(4)
+E.md.projectRV_playerId = 12345
+rvEnter(E, c4, room4)
+local long = string.rep("x", 17)
+F.md.projectRV_playerId = long
+rvEnter(F, c4, room4)
+check(st.rvStays.rse ~= nil and st.rvStays.rse.tok == nil and rvmd.Players[12345].mvmTok == nil and rvmd.Players[long].mvmTok == nil,
+    "key 不是字串或超過 16 字：記房客帳、不蓋章")
+rvEnter(NO, c4, room4)
+local stays = 0
+for _ in pairs(st.rvStays) do stays = stays + 1 end
+O.R.status = "RECOVERY_REQUIRED"
+rvEnter(H, c4, room4)
+O.R.status = "READY"
+check(st.rvStays.rsh == nil and stays == 2, "沒有身分、帳本 RECOVERY：不記房客帳")
+for _, p in ipairs({ E, F }) do p.x, p.y = 1, 1 end
+nowMs = nowMs + 3600000
+O.seeStay(E)
+check(st.rvStays.rse ~= nil, "准許後一直沒看到人到房內、這次沒蓋章（key 不合規）：不看經過多久，房客帳留著")
+E.md.projectRV_playerId, F.md.projectRV_playerId = nil, nil
+rvmd.Players[12345], rvmd.Players[long] = nil, nil
+O.seeStay(F)
+
+-- 准許後一直沒看到人到房內（傳送沒生效）：不看經過多久都留帳；上游記他已走出口、或看到他站在另一間記了的房間才清（不記離開）
+local c9, r9, room9 = car(9)
+rvEnter(K, c9, room9)
+nowMs = nowMs + 3600000
+d = del(r9.oid)
+check(st.rvStays.rsk ~= nil and d.reason == "ROOM_OCCUPIED" and d.occupant == "rsk" and not c9.removed,
+    "准許後一小時還沒看到人到房內、上游項目還記著房間：留帳，ROOM_OCCUPIED（上游已送出的傳送不會撤回）")
+entry(K).ActualRoom = nil -- 上游出口只清 ActualRoom／RoomType（RVServerMP_V3.lua:290）
+d = del(r9.oid)
+check(st.rvStays.rsk == nil and entry(K).mvmLeft == nil and d.ok and c9.removed,
+    "上游記他已走出口（快進快出、巡查沒看到在房內）：清帳、不記離開，刪得掉")
+local c11, r11, room11 = car(11)
+rvEnter(K, c11, room11)
+rvmd.Players.krsk = { ActualRoom = { x = 99960, y = 12060, z = 0 }, VehicleId = "rvX", Seat = -1 }
+d = del(r11.oid)
+check(st.rvStays.rsk ~= nil and d.reason == "ROOM_OCCUPIED" and d.occupant == "rsk" and not c11.removed,
+    "准許後還沒到房內、上游項目已被換掉：留著帳，刪車回 ROOM_OCCUPIED")
+local c13, r13, room13 = car(13)
+O.noteRoom(c13, room13, OW)
+inside(K, room13)
+O.seeStay(K)
+check(st.rvStays.rsk ~= nil and st.rvStays.rsk.x == room13.x and st.rvStays.rsk.at == nil,
+    "准許後沒到房內、被看到站在另一間記了的房間：改記那一間（人就在那裡）")
+offline(K)
+d = del(r13.oid)
+check(d.reason == "ROOM_OCCUPIED" and d.occupant == "rsk" and not c13.removed, "改記的那一間：他在房裡下線，ROOM_OCCUPIED")
+
+-- 車上有人先拒絕：房裡沒記帳的人也要先補記，乘客下車、他下線後重試照擋
+local c10, r10, room10 = car(10)
+O.noteRoom(c10, room10, OW)
+local P2 = player("rsp", 1, 1)
+inside(P2, room10)
+c10.seats[0] = OW
+check(del(r10.oid).reason == "VEHICLE_OCCUPIED" and st.rvStays.rsp ~= nil, "車上有人：先補記房裡沒記帳的人，再回 VEHICLE_OCCUPIED")
+offline(P2)
+c10.seats[0] = nil
+d = del(r10.oid)
+check(d.reason == "ROOM_OCCUPIED" and d.occupant == "rsp" and not c10.removed, "乘客下車、房客已下線後重試：剛才補記的房客照擋")
+
+-- 別人把自己的 key 改成房客的 key 再進別台車：蓋掉上游項目，房客帳照樣擋；房客之後在房外出現也不替別人的項目記離開
+local c5, r5, room5 = car(5)
+local c6, _, room6 = car(6)
+rvEnter(B, c5, room5)
+inside(B, room5)
+O.seeStay(B)
+offline(B)
+F.md.projectRV_playerId = "krsb"
+rvEnter(F, c6, room6)
+d = del(r5.oid)
+check(rvmd.Players.krsb.mvmTok == st.rvStays.rsf.tok and d.reason == "ROOM_OCCUPIED" and d.occupant == "rsb" and not c5.removed,
+    "上游項目被同 key 的別人蓋掉：房客還在房裡下線，ROOM_OCCUPIED")
+
+-- 補記：升級前就進房的人站在紀錄記的房間範圍裡；沒有身分的不補，刪車由站位檢查擋
+local c7, r7, room7 = car(7)
+O.noteRoom(c7, room7, OW)
+inside(NO, room7)
+O.seeStay(NO)
+check(st.rvStays[""] == nil and del(r7.oid).reason == "VEHICLE_OCCUPIED" and not c7.removed, "沒有身分的人站在房裡：不補記，刪車照舊 VEHICLE_OCCUPIED")
+inside(H, room7)
+O.seeStay(H)
+check(st.rvStays.rsh ~= nil and st.rvStays.rsh.x == room7.x and st.rvStays.rsh.sql == nil, "站在紀錄記的房間裡、帳上沒有：補記（沒有車號）")
+NO.x, NO.y = 1, 1
+offline(H)
+d = del(r7.oid)
+check(d.reason == "ROOM_OCCUPIED" and d.occupant == "rsh", "補記的房客在房裡下線：ROOM_OCCUPIED")
+
+-- 車號換了（拖車裝卸重生）、紀錄沒記房間：上游項目以車身 RV 編號對上，代號對得上房客帳就擋
+local c8, r8, room8 = car(8)
+rvEnter(D, c8, room8)
+offline(D)
+st.rvStays.rsd.sql = -5
+r8.roomX, r8.roomY, O.R.rooms[r8.oid] = nil, nil, nil
+for i = 1, 50 do rvmd.Players["old" .. i] = { ActualRoom = room8, VehicleId = "rv8", Seat = -1 } end -- 筆數多，pairs 先走到房客那筆的機率才小
+d = del(r8.oid)
+check(d.reason == "ROOM_OCCUPIED" and d.occupant == "rsd" and not c8.removed,
+    "車號變了、紀錄沒記房間、同車還有沒蓋章的舊項目：找到代號對得上房客帳的那筆，ROOM_OCCUPIED")
+for i = 1, 50 do rvmd.Players["old" .. i] = nil end
+
+-- 重啟：房客帳在帳本分片、章在上游的 ModData，都載得回來
+GOS.save()
+local disk, saved = deepcopy(O.R.meta), deepcopy(gmd)
+boot(disk, true, true); gmd = saved
+local st2 = O.state()
+check(O.ready() == true and st2.rvStays.rsb ~= nil and st2.rvStays.rsb.sql == c5:getSqlId() and st2.rvStays.rsh ~= nil
+    and ModData.get("modPROJECTRVInterior").Players.krsb.mvmTok == st2.rvStays.rsf.tok, "重啟：房客帳與上游的章都載回")
+online[#online + 1] = B
+B.x, B.y = 1, 1
+O.seeStay(B)
+check(st2.rvStays.rsb == nil and ModData.get("modPROJECTRVInterior").Players.krsb.mvmLeft == nil, "房客在房外出現：同 key 被別人蓋掉的項目不記離開")
+RVHooks = keepHooks
+G.R.wrapped["RVHooks.preEnter"], G.R.wrapped["RVHooks.postEnter"] = nil, nil
+ModData.remove("modPROJECTRVInterior")
 end)();
 out("")
 if failures > 0 then

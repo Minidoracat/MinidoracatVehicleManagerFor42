@@ -1043,10 +1043,13 @@ H.adminRecover = function(player, who, a)
         if MVM.Parked then MVM.Parked.discover(v) end
     end
     O.audit("WARN", "ADMIN_BYPASS", { actor = who, role = "ADMIN", oid = rec.oid, owner = rec.ownerUser, reason = a.op })
+    if a.op == "RELEASE" and rec.ownerUser then -- 同刪車：不寫是哪位管理員
+        S.notify(rec.ownerUser, { key = "IGUI_MVM_Notice_AdminReleased", oid = rec.oid, bad = true })
+    end
     return { ok = true }
 end
 
--- 有線上玩家站在這些紀錄記的車內房間（Project RV Interior）裡
+-- 有線上的活人站在這些紀錄記的車內房間（Project RV Interior）裡（死者的座標停在死亡處，由房客帳處理）
 local function roomOccupied(recs)
     local mine, any = {}, false
     for _, r in ipairs(recs) do if r.roomX ~= nil then mine[r], any = true, true end end
@@ -1054,28 +1057,8 @@ local function roomOccupied(recs)
     local list = S.players()
     for i = 0, list:size() - 1 do
         local p = list:get(i)
-        for _, r in ipairs(O.roomClaims(p:getX(), p:getY()) or {}) do
+        for _, r in ipairs(not p:isDead() and O.roomClaims(p:getX(), p:getY()) or {}) do
             if mine[r] then return true end
-        end
-    end
-    return false
-end
-
--- Project RV Interior 自己記的房內玩家（RVServerMP_V3.lua:99-104 進房時記 ActualRoom（房間表）與 VehicleId，早於送出傳送；
--- 離房清 ActualRoom :290）：含綁定前就進房、已准許還沒傳到、在房裡下線的人。比對車身 projectRV_uniqueId（:49-54），
--- 也比對伺服器記在紀錄上的房間（車身 modData 經拖車裝卸不一定帶回）
-local function rvOccupied(v, recs)
-    if not ModData.exists("modPROJECTRVInterior") then return false end
-    local players = rawget(ModData.get("modPROJECTRVInterior"), "Players")
-    if type(players) ~= "table" then return false end
-    local id = v:hasModData() and rawget(v:getModData(), "projectRV_uniqueId") or nil
-    for _, e in pairs(players) do
-        local room = type(e) == "table" and rawget(e, "ActualRoom") or nil
-        if room ~= nil then
-            if id ~= nil and tostring(rawget(e, "VehicleId")) == tostring(id) then return true end
-            for _, r in ipairs(type(room) == "table" and recs or {}) do
-                if r.roomX ~= nil and rawget(room, "x") == r.roomX and rawget(room, "y") == r.roomY then return true end
-            end
         end
     end
     return false
@@ -1107,6 +1090,10 @@ H.adminDeleteVehicle = function(player, who, a)
     if O.TOMBSTONE[rec.recordState] then return fail("INVALID_STATE") end
     local v = O.findLoaded(rec)
     if v == nil then return fail("NOT_LOADED") end
+    -- Project RV Interior 的房客（含已准許還沒傳到、在房裡下線的人）：不管後面因為什麼拒絕，先替線上玩家刷新房客帳，
+    -- 剛離開的人不必等下一輪巡查、站在房裡的人當場補記（下線後照樣擋）
+    local list = S.players()
+    for i = 0, list:size() - 1 do O.seeStay(list:get(i)) end
     -- setState 結束紀錄時會解除索引：先收齊再轉
     local ended = { rec }
     for _, r in ipairs(O.R.bySqlId[rec.sqlIdHint] or {}) do
@@ -1115,7 +1102,15 @@ H.adminDeleteVehicle = function(player, who, a)
         end
     end
     if O.hasCargo(rec) or carriesVehicle(v) then return fail("CARRIER_NOT_EMPTY") end
-    if v:hasPassenger() or roomOccupied(ended) or rvOccupied(v, ended) then return fail("VEHICLE_OCCUPIED") end
+    if v:hasPassenger() then return fail("VEHICLE_OCCUPIED") end
+    -- 認得出的房客回帳號；沒有身分、站在房裡的人由 roomOccupied 擋
+    local why, occupant, stale = O.roomHolder(v, ended)
+    if why ~= nil then
+        local r = fail(why)
+        r.occupant = occupant
+        return r
+    end
+    if roomOccupied(ended) then return fail("VEHICLE_OCCUPIED") end
     local x, y, z = v:getX(), v:getY(), v:getZ()
     local ok, err = pcall(function() v:permanentlyRemove() end)
     if not ok then MVM.log("adminDeleteVehicle: permanentlyRemove raised oid=" .. rec.oid .. " err=" .. tostring(err)) end
@@ -1133,6 +1128,9 @@ H.adminDeleteVehicle = function(player, who, a)
     end
     O.audit("WARN", "ADMIN_BYPASS", { actor = who, role = "ADMIN", oid = rec.oid, owner = rec.ownerUser, vehicle = rec.sqlIdHint,
         x = x, y = y, z = z, reason = "DELETE" })
+    for _, key in ipairs(stale) do -- 放行的 RV Interior 殘留房客項目（伺服器看過房客離開的）
+        O.audit("WARN", "ROOM_STALE", { actor = who, role = "ADMIN", oid = rec.oid, owner = rec.ownerUser, reason = key })
+    end
     for owner, r in pairs(owners) do
         S.notify(owner, { key = "IGUI_MVM_Notice_AdminDeleted", oid = r.oid, bad = true })
         if MVM.RentLock then MVM.RentLock.evaluate(owner) end

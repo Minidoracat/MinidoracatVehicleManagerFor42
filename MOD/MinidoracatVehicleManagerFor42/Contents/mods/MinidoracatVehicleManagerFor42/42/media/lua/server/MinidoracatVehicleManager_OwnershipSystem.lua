@@ -23,7 +23,7 @@ local SCHEMA_VERSION = 1
 -- （CGlobalObjects.java:105），超過 127 所有 MOD 的客戶端 GOS 都會壞：開新分片前總數必須低於 systemBudget（留空間給別的 MOD）。
 -- 本 MOD 自己最多 60 片（約 12 萬筆）。
 O.SHARDED_MAPS = { "recordsByOid", "ownerActivity", "knownUsers", "quotaOverrides", "pendingRebindByLegacyKey", "migratedLegacyIds",
-    "identityBindings", "guardOverrides" }
+    "identityBindings", "guardOverrides", "rvStays" }
 O.SHARD_LIMITS = { records = 2000, entries = 20000, shards = 60, systemBudget = 100 }
 local DAY_MS, HOUR_MS = 86400000, 3600000
 -- 授權裝車後拖車改 keyId 的認領期限（裝車命令與 keyId 改變在同一次處理，下一個 tick 就觀測；給重啟以外的延遲留餘裕）
@@ -1101,6 +1101,118 @@ function O.roomClaims(x, y)
         end
     end
     return out
+end
+
+-- Project RV Interior 的房客帳（刪車用）。上游 Players[key] 進房時記、只有經它的出口離房才清（RVServerMP_V3.lua:99-104、:290），
+-- 死亡、換角、被傳送救出、recover 換新 key 都會留下 ActualRoom；上游的 key 也不能拿來認人，身分與離開只看本 MOD 自己記的。
+-- rvStays[principal]＝{ x, y＝房間錨點, sql＝進房時的車, key, tok＝這次進房的上游 key 與代號, at＝准許時間，看到人到房內就清 }。
+-- 進房成功時記帳，並在上游這次的項目蓋上同一個 tok（不放帳號）；伺服器看到到過房裡的人在房外或死亡才清帳，並在那個項目記 mvmLeft。
+-- 刪車只把有 mvmLeft 的上游項目當殘留：沒章（升級前、沒身分的人）、帳掉了、准許後一直沒看到人到房內，都照擋
+local RV_MD = "modPROJECTRVInterior"
+
+local function rvPlayers()
+    if not ModData.exists(RV_MD) then return nil end
+    local players = rawget(ModData.get(RV_MD), "Players")
+    return type(players) == "table" and players or nil
+end
+local function hasAny(t) for _ in pairs(t) do return true end return false end
+local function setStay(who, s) O.mapSet("rvStays", who, s); O.bump(nil) end
+
+-- postEnter（上游已寫好這次的項目 Players[key]＝{ ActualRoom＝room …}、送出傳送）：記房客帳，同一張項目才蓋章
+function O.noteStay(player, vehicle, room)
+    if vehicle == nil or type(room) ~= "table" or not MVM.isInt(room.x) or not MVM.isInt(room.y) or not O.ready() then return end
+    local who = O.principal(player)
+    if who == nil then return end
+    local key, players = player:getModData().projectRV_playerId, rvPlayers()
+    local e = type(key) == "string" and #key <= 16 and players and rawget(players, key) or nil
+    local tok = nil
+    if type(e) == "table" and rawget(e, "ActualRoom") == room then
+        tok = tostring(O.state().ledgerRevision) .. ":" .. tostring(now())
+        e.mvmTok = tok
+    end
+    setStay(who, { x = room.x, y = room.y, sql = vehicle:getSqlId(), key = tok and key, tok = tok, at = now() })
+end
+
+-- 巡查與刪車前：伺服器看到的位置才清房客帳；站在記了房間的範圍裡、帳上沒有的人補記（升級前就進房、被傳送進去的人）
+function O.seeStay(player)
+    local st = O.state()
+    if st == nil then return end
+    local x, y = player:getX(), player:getY()
+    local claims = O.roomClaims(x, y)
+    if claims == nil and not hasAny(st.rvStays) then return end
+    if not O.ready() then return end
+    -- 活人所在的格子還沒載入（剛登入）：位置不算看到。死亡時引擎把角色移出格子（IsoDeadBody 建構時 removeFromSquare），死亡本身就算看到
+    local dead = player:isDead()
+    if not dead and player:getCurrentSquare() == nil then return end
+    local who = O.principal(player)
+    if who == nil then return end
+    local s = st.rvStays[who]
+    if s ~= nil then
+        local dx, dy = x - s.x, y - s.y
+        if not dead and dx >= -ROOM_HALF and dx < ROOM_HALF and dy >= -ROOM_HALF and dy < ROOM_HALF then
+            if s.at ~= nil then s.at = nil; O.bump(nil) end
+            return
+        end
+        local players = s.tok ~= nil and rvPlayers() or nil
+        local e = players and rawget(players, s.key) or nil
+        local ours = type(e) == "table" and rawget(e, "mvmTok") == s.tok
+        if not dead and s.at ~= nil then
+            -- 准許後還沒看到人到房內：上游這次的項目記他已走出口（房間清掉了），或伺服器看到他站在另一間記了的房間，才清帳、不記離開；
+            -- 否則留著（上游已送出的傳送不會撤回，不看經過多久）
+            if claims == nil and not (ours and rawget(e, "ActualRoom") == nil) then return end
+        elseif ours then
+            e.mvmLeft = true
+        end
+        setStay(who, nil)
+    end
+    if claims ~= nil and not dead then
+        -- 補記：他自己的上游項目也在這個房間（被傳回房裡）就把那筆記的離開作廢。代號不接（key 客戶端改得到，接了會讓他離開時
+        -- 替別人的項目記離開）；作廢後那筆沒人再記離開，刪車回 ROOM_UNCONFIRMED（多擋，走退路）
+        local c, key = claims[1], player:getModData().projectRV_playerId
+        local players = type(key) == "string" and rvPlayers() or nil
+        local e = players and rawget(players, key) or nil
+        local room = type(e) == "table" and rawget(e, "ActualRoom") or nil
+        if type(room) == "table" and rawget(room, "x") == c.roomX and rawget(room, "y") == c.roomY then e.mvmLeft = nil end
+        setStay(who, { x = c.roomX, y = c.roomY })
+    end
+end
+
+-- 刪車：這台車的房間裡有沒有人。"ROOM_OCCUPIED", 帳號；"ROOM_UNCONFIRMED"＝上游記著人、沒看到他離開；
+-- 沒有人時回 nil, nil, 放行的殘留項目 key 清單（刪成了才記稽核）
+function O.roomHolder(vehicle, recs)
+    local st, sql = O.state(), vehicle:getSqlId()
+    local function forCar(s) -- 房客帳記的是這台車（車號，或紀錄記的房間）
+        if s.sql == sql then return true end
+        for _, r in ipairs(recs) do if r.roomX == s.x and r.roomY == s.y then return true end end
+        return false
+    end
+    for who, s in pairs(st.rvStays) do
+        if forCar(s) then return "ROOM_OCCUPIED", who end
+    end
+    local players = rvPlayers()
+    if players == nil then return nil, nil, {} end
+    local id = vehicle:hasModData() and rawget(vehicle:getModData(), "projectRV_uniqueId") or nil
+    local stale = {}
+    local unconfirmed = false
+    for key, e in pairs(players) do
+        local room = type(e) == "table" and rawget(e, "ActualRoom") or nil
+        if room ~= nil then
+            local mine = id ~= nil and tostring(rawget(e, "VehicleId")) == tostring(id)
+            for _, r in ipairs(type(room) == "table" and recs or {}) do
+                if r.roomX ~= nil and rawget(room, "x") == r.roomX and rawget(room, "y") == r.roomY then mine = true end
+            end
+            if mine and rawget(e, "mvmLeft") ~= true then
+                local tok = rawget(e, "mvmTok")
+                for who, s in pairs(tok ~= nil and st.rvStays or {}) do
+                    if s.tok == tok then return "ROOM_OCCUPIED", who end
+                end
+                unconfirmed = true -- 繼續找：後面可能有認得出的房客
+            end
+            if mine then stale[#stale + 1] = tostring(key) end
+        end
+    end
+    if unconfirmed then return "ROOM_UNCONFIRMED" end
+    return nil, nil, stale
 end
 
 -- 用車鑰匙編號（keyId）問 TRACK，不需要車子載入（其他 MOD 對沒載入的車輪詢最後位置用，例 Tesla 手機 App 每 2 秒）：

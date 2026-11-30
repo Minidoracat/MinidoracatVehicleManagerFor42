@@ -387,13 +387,20 @@ end
 -- 單人進房間不經伺服器指令（client/RVClientSP.lua:118-141）：掛它的 preEnter（shared/RVHooks.lua:14-29），規則同多人的
 -- CG.RULES.RVServer.enterRV，回 false＝取消。回呼出錯時它照常讓人進去（RVHooks.lua:47-49）：不會把單人玩家鎖在自己車外。
 -- 多人伺服器掛 postEnter（server/RVServerMP_V3.lua:147，這時已過進入規則、ctx.vehicle 是伺服器找到的車）：記下綁定車的房間
--- 給室內巡查（roomCheck）用。這個回呼不回傳值：回 false 會讓上游跳過進房間之後的收尾
+-- 給室內巡查（roomCheck）用，並記房客帳給刪車用（O.noteStay）。preEnter 之後還可能被別的回呼取消，所以不在那裡記。
+-- 另掛 preExit（:245，清 ActualRoom 之前、人還在房裡）看一次房客帳。回呼不回傳值：回 false 會取消進出房，或讓上游跳過收尾
 function G.hookRV()
     if type(RVHooks) ~= "table" or type(RVHooks.register) ~= "function" then return end
     if isServer() then
         if R.wrapped["RVHooks.postEnter"] then return end
         R.wrapped["RVHooks.postEnter"] = true
-        RVHooks.register("postEnter", function(ctx) O.noteRoom(ctx.vehicle, ctx.room, ctx.player) end)
+        RVHooks.register("postEnter", function(ctx)
+            O.noteRoom(ctx.vehicle, ctx.room, ctx.player)
+            O.seeStay(ctx.player) -- 伺服器剛看到他在車旁才准進房：上一次的帳先結（換過 key 的舊項目才記得到離開）
+            O.noteStay(ctx.player, ctx.vehicle, ctx.room)
+        end)
+        -- 一個巡查週期內就離開的人也算到過房內，之後才記得到離開
+        RVHooks.register("preExit", function(ctx) O.seeStay(ctx.player) end)
         if not rvExitSafe() then MVM.log("room patrol off: AntiCheatSpeed is not 3 or 4 (it would kick or ban players moved out of a room)") end
         return
     end
@@ -414,7 +421,7 @@ Events.EveryOneMinute.Add(function() G.install("recheck") end)
 
 -- ------------------------------------------------------------------ watchdog ---
 -- 每位在線玩家各自到期（不用全域 tick 取模，Phase 0 gate 11），每 tick 最多查 WATCHDOG_BATCH 人。
--- 到期表以 IsoPlayer 物件為鍵：每次只走訪引擎的在線清單，principal 只替到期且在車上、或站在記了房間範圍裡的人解
+-- 到期表以 IsoPlayer 物件為鍵：每次只走訪引擎的在線清單，principal 只替到期且在車上、站在記了房間範圍裡，或房客帳不是空的時候解
 -- （舊做法每 0.1 秒對全部在線玩家各解一次）。佔座檢查不查沒有身分的玩家；室內巡查（roomCheck）照查，只跳過分割畫面的
 -- 連線。召喚者另外每秒重驗（summonCheck）
 
@@ -465,6 +472,7 @@ local function roomCheck(player, t)
 end
 
 local function occupantCheck(player, t)
+    O.seeStay(player)
     local v = player:getVehicle()
     if v == nil then return roomCheck(player, t) end
     if O.principal(player) == nil then return end

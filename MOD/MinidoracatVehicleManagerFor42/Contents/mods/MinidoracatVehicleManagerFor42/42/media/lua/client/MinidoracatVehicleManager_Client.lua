@@ -103,14 +103,16 @@ local function resync(who)
     if p and principal(0) == who then C.request(p, "fleetResync", {}) end
 end
 
--- 失敗原因：有譯文用譯文；沒有就用不帶代碼的通用說明（含下一步），代碼寫進客戶端 log 供回報。通知與車隊視窗共用
-function MVM.reasonText(reason)
+-- 失敗原因：有譯文用譯文；沒有就用不帶代碼的通用說明（含下一步），代碼寫進客戶端 log 供回報。通知與車隊視窗共用。
+-- reasonTextFor 另把 arg 填進譯文的 %1（例：刪車被擋時房裡那位玩家的帳號），沒有就傳 nil
+function MVM.reasonTextFor(reason, arg)
     local key = "IGUI_MVM_Reason_" .. tostring(reason)
-    local t = getText(key)
+    local t = arg ~= nil and getText(key, tostring(arg)) or getText(key)
     if t ~= key then return t end
     MVM.log("no translation for reason " .. tostring(reason))
     return getText("IGUI_MVM_Failed")
 end
+function MVM.reasonText(reason) return MVM.reasonTextFor(reason, nil) end
 
 -- 年月日時分（玩家電腦的時區）：PZCalendar＝Java Calendar.getInstance()（PZCalendar.java:14-15，LuaManager 有 expose）；
 -- Kahlua 的 os.date 固定 UTC（OsLib.java:331），只在沒有 PZCalendar 的離線環境退回
@@ -236,7 +238,7 @@ function MVM.clientReceive(command, payload)
         local p = getSpecificPlayer(0)
         local mine = p ~= nil and principal(0) == payload.to
         if mine and not payload.ok then
-            MVM.notify(p, MVM.reasonText(payload.reason), true)
+            MVM.notify(p, MVM.reasonTextFor(payload.reason, payload.occupant), true)
         end
         if payload.requestKind == "setAdminOverride" and payload.ok then
             b.adminOverride = payload.enabled == true

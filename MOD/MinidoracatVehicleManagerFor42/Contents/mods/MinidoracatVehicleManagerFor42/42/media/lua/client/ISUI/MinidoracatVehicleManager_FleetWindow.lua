@@ -1429,14 +1429,19 @@ function FleetWindow:draw(el)
     end
     if quota then text(el, quota, PAD, fy + 6, "text") end
     text(el, self.disclosure, self.detailX, fy + 6, "textMuted")
+    local msg, color = nil, "text"
     if self.pending then
-        text(el, getText("IGUI_MVM_Pending"), PAD, fy + 8 + fh, "textMuted")
+        msg, color = getText("IGUI_MVM_Pending"), "textMuted"
     elseif b and b.status == "RECOVERY_REQUIRED" then
-        text(el, getText("IGUI_MVM_Recovery"), PAD, fy + 8 + fh, "errorText")
+        msg, color = getText("IGUI_MVM_Recovery"), "errorText"
     elseif self.message then
-        text(el, self.message, PAD, fy + 8 + fh, self.messageBad and "errorText" or "text")
+        msg, color = self.message, self.messageBad and "errorText" or "text"
     end
-    if MVM.clientOverride(0) then text(el, self.overrideActive, self.detailX, fy + 8 + fh, "errorText") end
+    if msg then text(el, msg, PAD, fy + 8 + fh, color) end
+    -- 越權指示和訊息同一行：訊息長到會碰到它就不畫（管理頁的越權開關與工具列圖示仍看得到）
+    if MVM.clientOverride(0) and (msg == nil or getTextManager():MeasureStringX(FS, msg) <= self.detailX - PAD * 2) then
+        text(el, self.overrideActive, self.detailX, fy + 8 + fh, "errorText")
+    end
 end
 
 -- ------------------------------------------------------------------ 操作 ---
@@ -1452,7 +1457,7 @@ function FleetWindow:send(command, args, okText)
     self:updateEnabled(false)
     if not C.request(getSpecificPlayer(0), command, args, function(ack)
         self.pending = nil
-        self.message = ack.ok and (okText and okText(ack) or getText("IGUI_MVM_Done")) or MVM.reasonText(ack.reason)
+        self.message = ack.ok and (okText and okText(ack) or getText("IGUI_MVM_Done")) or MVM.reasonTextFor(ack.reason, ack.occupant)
         self.messageBad = not ack.ok
         self.dirty = true
     end) then
