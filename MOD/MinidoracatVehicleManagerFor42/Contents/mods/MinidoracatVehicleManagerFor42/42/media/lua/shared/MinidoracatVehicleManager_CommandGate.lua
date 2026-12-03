@@ -140,10 +140,25 @@ local function lightbar(_, a)
     return { { vehicle = veh(a.vehicle), action = tonumber(a.mode) == 0 and "REPAIR" or "DRIVE" } }
 end
 
+-- damnlib 補預設零件：載入那台車的客戶端在零件 Init 時自動送，送完就記車身旗標、不再送（shared/DAMN_Parts.lua:349-408），
+-- 擋下的那一件不會再補。目前的處理器就是 ServerPatch 的 damnlib 零件指令驗證時交給它判斷（不看本 MOD 的權限與距離）；
+-- 沒裝或被換掉時要 REPAIR＋附近（使用者裁定 2026-12-04）。不讓停車保全重記整台，只請它下一次檢查就跑補回（換上的件改認、拉高）
+local function partInstall(_, a)
+    local v = veh(a._vehicleId)
+    local G, H = MSP_DamnPartCommandGuard, type(DAMN) == "table" and DAMN.ServerHandlers or nil
+    if v ~= BAD and type(G) == "table" and type(G.wrapper) == "table" and type(H) == "table"
+        and type(H.silentPartInstall) == "function" and H.silentPartInstall == G.wrapper.silentPartInstall then
+        if v and MVM.Parked then MVM.Parked.soon(v) end
+        return nil
+    end
+    return { { vehicle = v, action = "REPAIR" } }
+end
+
 -- 規則：(player, args) → 目標清單 { vehicle＝活車 或 rec＝帳本紀錄, action＝動作碼或清單 }, 放行後要做的事, 一律拒絕的原因。
 -- 目標清單可帶 anchor／loaded／spawn（距離錨點）、check（權限、距離都通過後的額外條件，回拒絕原因或 nil）
 -- 與 quiet（權限不足時不提示送指令的人；照樣拒絕、照樣記 DENY，其他拒絕原因照常提示）
--- 目標清單 nil＝放行（不看權限、距離，也不通知停車保全）：只用在送指令的人已自證的情況（例：坐在這台車上開自己座位的門）
+-- 目標清單 nil＝放行（不看權限、距離，也不 touch 停車保全）：只用在送指令的人已自證、或另有伺服器驗證接手的情況（例：坐在這台車上開自己座位的門）；
+-- 可能換件的規則自己呼叫 MVM.Parked.soon（例 partInstall）
 local RULES = {
     -- 原版 server/Vehicles/VehicleCommands.lua（行號是 42.22.2）。用玩家目前座位的指令由座位防護涵蓋；UseMechanicsCheat 系列只有管理員能用。
     -- fixPart／setTirePressure／setDoorOpen 是 42.21 以前的原版處理器（42.22 刪除；versionMin 涵蓋的舊版伺服器仍有，規則留著）
@@ -216,9 +231,7 @@ local RULES = {
     that_damn_lib = {
         -- DAMN_Data.lua:45-64：改零件 modData（含本 MOD 見證、MSW 倉儲參照），沒有正常客戶端呼叫者 → 一律拒絕
         setPartModData = function() return nil, nil, "REFUSED" end,
-        silentPartInstall = function(_, a) -- DAMN_Parts.lua:14-63：把零件換成指定的新物品（_vehicle 由 _vehicleId 解析，DAMN_Server.lua:24-34）
-            return { { vehicle = veh(a._vehicleId), action = "REPAIR" } }
-        end,
+        silentPartInstall = partInstall, -- _vehicle 由 _vehicleId 解析（DAMN_Server.lua:24-34）
         updatePartConditions = armorSync, -- DAMN_Armor.lua:52-74：設定零件耐久
         savePartsCondition = armorSync, -- DAMN_Armor.lua:14-50
     },

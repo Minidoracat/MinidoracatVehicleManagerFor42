@@ -2,13 +2,14 @@
 -- 所以對「停著、沒有授權者在車上、沒被拖、不在 AutoDrive 召喚中」的受保全車：
 --   1. 布防：記下每個零件的基準（耐久、原件 id、型別、是否車窗、durability），durability > 0 的零件拉到 BIG
 --      （武器傷害＝damage*50*(doorDamage/10)/durability 取整 → 0；durability <= 0 的 setDurability 不收，照原樣）
---   2. 每 RESTORE_MS 復原：同一原件（或兩次都沒有原件的零件，例：引擎、暖氣；槍擊從車頭會打到）耐久補回基準、
+--   2. 每 RESTORE_MS（soon 之後的下一次檢查）復原：同一原件（或兩次都沒有原件的零件，例：引擎、暖氣；槍擊從車頭會打到）耐久補回基準、
 --      車窗原件不見了換一片同型新玻璃（清掉布防後才出現的碎玻璃）、
 --      其他換件改認目前的為基準；durability 被重設（車重新載入、換件）就再拉高。油、電、貨物一律不補
 --   3. 解除（有授權者上車、被拖、AutoDrive 召喚中、紀錄結束、模式不保全）：把拉高的 durability 寫回原值
 -- 模式（沙盒 ParkedGuard）每次檢查重讀：OFF 不保全、ALL 所有綁定車、SLOTS 依保全名額：車主沒關掉的車（rec.guard ~= false）
 -- 依順序前 limit 台生效（ON），其餘 OVER。limit＝基本（guardOverrides 或沙盒）＋付費；順序見 ranked。
--- 追蹤：生車、綁定成功、每 SCAN_MS 掃已載入車（O.R.bySqlId 先篩）→ discover；授權突變後 touch → 下次檢查重記基準。
+-- 追蹤：生車、綁定成功、每 SCAN_MS 掃已載入車（O.R.bySqlId 先篩）→ discover；授權突變後 touch → 下次檢查重記基準；
+-- 不看權限放行、可能換件的指令之前 soon → 下次檢查就復原（換上的件改認）。
 -- 實機 API 驗證：E2E weapon-mp（vm-weapon-1005b，scenarios/weapon-mp/E2EScenarioServer.lua 的 snapshot／wpBoost／wpRestore）
 if isClient() then return end
 require "MinidoracatVehicleManager_API"
@@ -283,6 +284,13 @@ end
 function P.touch(vehicle)
     local e = vehicle and R.tracked[vehicle:getId()]
     if e and e.v == vehicle then e.touched = true end
+end
+
+-- 不看權限放行、可能換件的指令之前呼叫（damnlib 補預設零件）：下一次檢查就跑補回，換上的件早點改認基準、拉高 durability，
+-- 不等 RESTORE_MS。補回不重記沒換的件，誰叫都洗不掉損傷。O(1)，沒布防的車無事
+function P.soon(vehicle)
+    local e = vehicle and R.tracked[vehicle:getId()]
+    if e and e.v == vehicle and e.base ~= nil then e.nextRestore = 0 end
 end
 
 -- 開始追蹤一台已綁定（AUTHORIZED）的車；是否布防由每秒檢查決定

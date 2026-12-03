@@ -4783,6 +4783,44 @@ check(armorOut == nil and a2 == a0 + 1 and armorSaveOut == nil and a3 == a0 + 2 
     "不在這台車上的人送帶耐久值的同步、存耐久，坐在別台車上的人存耐久：拒絕並照常提示")
 check(armorFar == nil and farDeny and a5 == a4 + 1 and armorFrac == nil and fracDeny and a6 == a5 + 1,
     "空的同步離車太遠（TOO_FAR）、id 不是整數（BAD_ID）：拒絕並照常提示")
+-- damnlib 補預設零件：目前的處理器就是 ServerPatch 的零件指令驗證時不看權限與距離（擋下的那件會永久缺），不讓停車保全
+-- 重記整台、只請它提早補回（換了件由補回改認那個槽）；id 不是整數照樣拒絕。
+-- 表在但沒包 silentPartInstall、或處理器已被換掉（包裝沒在用）時照舊要 REPAIR＋附近（上面 CASES 是沒有 ServerPatch 的情況）
+;(function()
+    local L = "CMD:that_damn_lib.silentPartInstall"
+    local function si(p, id)
+        for key in pairs(O.R.denyAgg) do O.R.denyAgg[key] = nil end
+        nowMs = nowMs + 3000
+        local t0 = toasts(p)
+        local hit = send(p, "that_damn_lib", "silentPartInstall", { _vehicleId = id, part = "Engine", item = "Base.X" }).hit
+        return hit, denied(L), toasts(p) - t0
+    end
+    local touch, touched, soon, soonN = MVM.Parked.touch, {}, MVM.Parked.soon, 0
+    MVM.Parked.touch = function(v) touched[#touched + 1] = v; return touch(v) end
+    MVM.Parked.soon = function(v) soonN = soonN + (v == pv and 1 or 100); return soon(v) end
+    rp.grants = {}
+    local wrapper = function() end
+    MSP_DamnPartCommandGuard = { wrapper = { silentPartInstall = wrapper } }
+    DAMN = { ServerHandlers = { silentPartInstall = wrapper } }
+    local nearHit, nearDeny, nearToast = si(ST, pv.id)
+    local stX = ST.x
+    ST.x = 40
+    local farHit, farDeny, farToast = si(ST, pv.id)
+    ST.x = stX
+    local fracHit, fracDeny = si(ST, pv.id + 0.5)
+    check(nearHit == pv and not nearDeny and nearToast == 0 and farHit == pv and not farDeny and farToast == 0
+        and #touched == 0 and soonN == 2 and fracHit == nil and fracDeny and denied(L, "BAD_ID"),
+        "ServerPatch 驗證在用：陌生人在近處與 10 格外補綁定車的預設零件都放行、不記 DENY、不提示、不 touch 只提早補回；id 不是整數照樣拒絕")
+    DAMN.ServerHandlers.silentPartInstall = function() end
+    local staleHit, staleDeny = si(ST, pv.id)
+    check(staleHit == nil and staleDeny and denied(L, "NOT_AUTHORIZED"),
+        "ServerPatch 記著包裝、但目前的處理器被換掉：陌生人照舊被擋（NOT_AUTHORIZED）")
+    MSP_DamnPartCommandGuard = { wrapper = {} }
+    local noWrapHit, noWrapDeny = si(ST, pv.id)
+    MSP_DamnPartCommandGuard, DAMN, MVM.Parked.touch, MVM.Parked.soon = nil, nil, touch, soon
+    check(noWrapHit == nil and noWrapDeny and denied(L, "NOT_AUTHORIZED") and soonN == 2,
+        "ServerPatch 在但沒包 silentPartInstall：陌生人照舊被擋（NOT_AUTHORIZED）")
+end)();
 local savedOwn = MVM.Own
 MVM.Own = nil
 prints = 0
@@ -5511,6 +5549,15 @@ l0 = #logLines
 GH.tick(P.RESTORE_MS)
 check(pt.DoorFrontLeft.cond == 60 and GH.logged(l0, "GUARD_RESTORE", "DoorFrontLeft:45->60") and GH.count(OW, "notice") == n0 + 1,
     "換件後再被打：補回新基準；稽核照記，車主通知 60 秒內不重送")
+-- P.soon（不看權限放行的換件，例 damnlib 補預設零件）：防火牆在處理器換件之前呼叫，下一次檢查就跑補回、不等 RESTORE_MS：
+-- 換上的件改認、拉高，其他受損件照樣補回（不重記整台）
+P.soon(gv)
+local door3 = instanceItem("Base.FrontCarDoor3", 6)
+pt.DoorFrontLeft:setInventoryItem(door3)
+pt.Engine.cond = 50
+GH.tick()
+check(pt.DoorFrontLeft.item == door3 and pt.DoorFrontLeft.dur == BIG and pt.Engine.cond == 90,
+    "P.soon：下一次檢查就補回：換上的件改認並拉高 durability，其他受損件照樣補回（不重記整台）")
 pt.Engine:setDurability(5) -- 車重新載入：doInventoryItemStats 把 durability 重設
 GH.tick(P.RESTORE_MS)
 check(pt.Engine.dur == BIG, "durability 被重設：下次復原再拉高")
