@@ -1,27 +1,20 @@
-[h1]Minidoracat Vehicle Manager for B42 42.22.2-0.17.0[/h1]
-[i]2026-11-30[/i]
+[h1]Minidoracat Vehicle Manager for B42 42.22.2-0.17.1[/h1]
+[i]2026-12-04[/i]
 
 [b]English summary[/b]
 [list]
-[*] With Pack & Throw (42.22.2-0.5.11 or later), a claimed vehicle sold in a capsule through the Economy Center now passes its claim to the buyer, with all shares cleared.
-[*] Only the owner can list it. If the buyer has no free claim slot, the claim is released and the buyer can claim it after unpacking.
-[*] A trailer still carrying claimed vehicles can't be listed; unload it first.
-[*] A trailer packed into a capsule and dropped again still knows it's carrying vehicles, and a failed load no longer marks a car as carried.
-[/list]
-
-[h3]✨ 新增[/h3]
-[list]
-[*] [b]和 Pack & Throw 一起裝時，收進膠囊的綁定車可以連同綁定一起賣[/b]（要搭配 Pack & Throw 42.22.2-0.5.11 起）：在經濟中心賣出或拍賣得標後，綁定轉到買家名下、算買家的綁定名額，原本的分享全部清空。
-[list]
-[*] 只有車主能上架，被分享的人和管理員都不行。
-[*] 買家能綁的車已經滿了（還在寬限期的租用名額不算），或伺服器不讓綁新車：綁定解除，買家展開後自己綁。
-[*] 上面還載著已綁定車輛的拖車不能上架，要先卸下。
-[*] 一時查不到買家的付費名額時先不轉，稍後再試；一直這樣請通知管理員。
-[/list]
+[*] With Minidoracat Server Patch (42.22.2-0.6.1 or later) on the server, claimed KI5 vehicles now get their default parts when first loaded, even if someone else sees the car first or the owner is far away.
+[*] No more denial message for these automatic default part installs. KI5 replacing old parts with new versions also works; the new part's condition is set by KI5.
+[*] Vehicles already missing parts are not fixed automatically; ask an admin to install them.
+[*] Without Server Patch nothing changes: only the owner or someone with a Repair share standing next to the car can fill them in.
 [/list]
 
 [h3]🔧 修正[/h3]
 [list]
-[*] [b]載著車的拖車收進膠囊再放出來後，仍記得上面載著車[/b]：之前放出來的拖車會被當成空的，還載著車就能解除綁定。從第一版就有。
-[*] [b]裝車沒成功的車，不再被記成載在那台拖車上[/b]：之前沒裝上的車之後收進膠囊時，那台拖車會被當成還載著它，不能解除綁定。從第一版就有。
+[*] [b]綁定的 KI5 車有零件一直缺[/b]（伺服器要裝 Minidoracat Server Patch 42.22.2-0.6.1 起）：車第一次載入時會自動補上預設零件，別人先看到你的車、或你在約 10 格外看到它時會被擋掉，那件就一直缺，看到的人還會跳出拒絕提示。現在會正常補上、不跳提示。從第一版就有。
+[list]
+[*] KI5 自動把舊版零件換成新版時也換得上，換上的件車況由 KI5 重新給（和沒綁定的車相同）。
+[*] 已經缺件的車不會自動補回，請管理員幫忙裝上。
+[*] 沒裝 Server Patch 的伺服器照舊：只有車主或分享了「安裝與修理零件」的人在車旁時才補得上。
+[/list]
 [/list]
