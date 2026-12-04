@@ -240,6 +240,24 @@ end
 function Shard:isValidIsoObject() return false end
 function Shard:OnChunkLoaded() end
 
+-- 磁碟上有沒有這個系統的 GOS 檔（不註冊：註冊了就佔全服 GOS 名額，存檔時還會寫出檔）。nil＝這一版查不了
+local function fileFound(name)
+    -- compat-4222: 42.23 成為穩定版後刪這行（42.23 不准 MOD 查存檔裡的檔名，被擋的呼叫回 nil：LuaManager.java:5653-5658）
+    if getModStorage == nil then return checkSaveFileExists("gos_" .. name .. ".bin") end
+    -- 只讀不註冊：加進全服清單的是 SGlobalObjects.newSystem，不是建構子（SGlobalObjects.java:31-48）。
+    -- 讀出任何存檔鍵（分片是 data、主檔是 state）或讀完整個 GOS 檔才算在：零位元組、檔頭錯的檔和沒有檔分不出來
+    local cls = zombie and zombie.globalObjects and zombie.globalObjects.SGlobalObjectSystem
+    if cls == nil or cls.new == nil then return nil end
+    local peek = cls.new(name)
+    peek:load()
+    -- 之後的版本若擋了這兩個（被擋的呼叫回 nil、不報錯）也算查不了
+    local md, ver = peek:getModData(), peek:loadedWorldVersion()
+    if type(md) ~= "table" or type(ver) ~= "number" then return nil end
+    for _ in pairs(md) do return true end -- Kahlua 沒有 next
+    return ver >= 0
+end
+local function shardFound(k) return fileFound(SYSTEM_NAME .. "_" .. k) end
+
 local function openShard(k)
     local system = SGlobalObjects.registerSystem(SYSTEM_NAME .. "_" .. k) -- 已存在的分片檔在這裡載入
     system:setModDataKeys({ "data" })
@@ -250,9 +268,11 @@ local function openShard(k)
     -- 讀檔有沒有成功：我們存的分片一定有 data（空的也有）；截空或寫壞的檔讀不進來，引擎接住例外，data 就不在
     -- （0 bytes 在 bb.limit 就丟；巢狀表整張讀完才掛回外層：SGlobalObjectSystem.java:240-270、KahluaTableImpl.java:319-333）
     local read = type(md.data) == "table"
+    -- 有檔的證據：讀到 data，或整個 GOS 檔讀完（loadedWorldVersion 最後才設，SGlobalObjectSystem.java:192-207）
+    local found = read or system:loadedWorldVersion() >= 0
     if not read then md.data = {} end
     for _, m in ipairs(O.SHARDED_MAPS) do if type(md.data[m]) ~= "table" then md.data[m] = {} end end
-    local sh = { k = k, data = md.data, read = read, records = 0, entries = 0 }
+    local sh = { k = k, data = md.data, read = read, found = found, records = 0, entries = 0 }
     R.shards[k] = sh
     R.meta.sizes[k] = { 0, 0 }
     return sh
@@ -273,17 +293,32 @@ local function pickShard(map)
             return k
         end
     end
-    if #R.shards < lim.shards and SGlobalObjects.getSystemCount() < lim.systemBudget then
+    if R.status == "RECOVERY_REQUIRED" then
+        -- 已經在 RECOVERY（例：同一筆操作剛撞到下面那種片）：不再開新片，照下面放
+    elseif #R.shards < lim.shards and SGlobalObjects.getSystemCount() < lim.systemBudget then
         local k = #R.shards + 1
-        openShard(k)
-        R.meta.shardCount = k
-        O.audit("WARN", "LEDGER_SHARD", { reason = "opened shard " .. k })
-        return k
+        if not shardFound(k) then
+            local sh = openShard(k)
+            if not sh.found then
+                R.meta.shardCount = k
+                O.audit("WARN", "LEDGER_SHARD", { reason = "opened shard " .. k })
+                return k
+            end
+            -- 只讀說沒有、註冊時卻讀到檔（那一刻剛好打得開了）：同下面的撞檔。已註冊的這片照原樣存回，不放新項目
+            R.shards[k], R.meta.sizes[k] = nil, nil
+        end
+        -- 磁碟上已有開服時沒讀到的第 k 片（42.23 開服只讀不註冊，那時檔可能剛好打不開）：不用它、原檔不動，帳本進 RECOVERY，
+        -- 之後的變更都被擋。這一筆操作照下面放進最空的分片做完：中途拒絕會留下半筆（轉讓已解除舊紀錄才建新紀錄）；
+        -- 它和開服以來每一筆一樣是在缺片的帳本上做的，只有換回備份才乾淨（2026-12-05 裁決）
+        O.audit("ERROR", "LEDGER_SHARD", { reason = "shard " .. k .. " is on disk but was not loaded at startup" })
+        R.meta.recovery, R.status = R.meta.recovery or "LEDGER_SHARD_MISSING", "INIT"
+        O.ready()
+    else
+        O.audit("ERROR", "LEDGER_SHARD", { reason = "all shards full" })
     end
     -- ponytail: 分片數或全伺服器 GOS 系統數已達上限；只記錄錯誤，放進最空的分片（真的逼近 10 MiB 時要改成拒絕新綁定）
     local best = 1
     for k, sh in ipairs(R.shards) do if sh.records + sh.entries < R.shards[best].records + R.shards[best].entries then best = k end end
-    O.audit("ERROR", "LEDGER_SHARD", { reason = "all shards full" })
     return best
 end
 
@@ -309,7 +344,10 @@ end
 local function shardLost(onDisk)
     for k, sh in pairs(R.shards) do if onDisk[k] and not sh.read then return true end end
     for k, z in pairs(R.expect) do
-        if type(z) == "table" and (z[1] or 0) + (z[2] or 0) > 0 and not onDisk[k] then return true end
+        -- 查不了檔時，沒開的片（GOS 上限）不知道在不在：不判
+        if type(z) == "table" and (z[1] or 0) + (z[2] or 0) > 0 and not onDisk[k] and (R.shards[k] ~= nil or not R.peekBroken) then
+            return true
+        end
     end
     return false
 end
@@ -324,6 +362,15 @@ local function loadLedger(saved)
         if type(saved.recordsByOid) == "table" then legacy = saved end
     end
     local fresh = meta == nil
+    -- 對照：主檔剛由引擎讀進來，同一個查法卻說沒有，或拿不到查法＝這一版查不了哪些帳本檔在（例：之後的版本連 load 也擋，
+    -- 被擋的呼叫回 nil、不報錯；照常載入會把每片都當成沒有檔）。新世界就不建帳本（建了會寫出主檔與第 1 片，蓋掉「主檔不在而分片在」
+    -- 的證據）；舊世界照開主檔記的片（註冊時的讀檔不受影響，車照樣受保護），這一場 RECOVERY、不記進存檔
+    local seen = fileFound(SYSTEM_NAME)
+    R.peekBroken = seen == nil or (not fresh and not seen)
+    if R.peekBroken then
+        O.audit("ERROR", "LEDGER_SHARD", { reason = "cannot check which ledger files exist (file locked, or blocked by this game version)" })
+        if fresh then return nil end
+    end
     meta = meta or freshMeta()
     R.meta = meta
     -- 主檔上次存的每片筆數（升級前的主檔沒有＝不比），之後換成這次實際載入的
@@ -335,17 +382,12 @@ local function loadLedger(saved)
     R.st = st
     -- 每個系統檔各自寫入，主檔可能比分片檔舊（那次沒寫成）：磁碟上有的分片檔都要開，主檔記的片數只當下限
     local count = math.min(O.SHARD_LIMITS.shards, math.max(1, MVM.isInt(meta.shardCount) and meta.shardCount or 1))
-    local onDisk, top, missing, hole = {}, 0, false, false
-    for k = 1, O.SHARD_LIMITS.shards do
-        if checkSaveFileExists("gos_" .. SYSTEM_NAME .. "_" .. k .. ".bin") then
-            onDisk[k], top, hole = true, k, hole or missing
-        else
-            missing = true
+    local onDisk, top = {}, 0
+    if not R.peekBroken then
+        for k = 1, O.SHARD_LIMITS.shards do
+            if shardFound(k) then onDisk[k], top = true, k end
         end
     end
-    -- 每次存檔每一片都會寫：中間少一個檔、或主檔不在而分片檔在，都是掉了資料，O.ready 會擋下。
-    -- 只少主檔也沒記到的最後幾片＝剛開的片還沒存到，照常；主檔記了筆數的由 shardLost 判
-    R.loadFault = (hole and "LEDGER_SHARD_MISSING") or (fresh and top > 0 and "LEDGER_MAIN_MISSING") or nil
     R.gosLimit = false
     if top > count then
         -- 主檔那次沒寫成，或還原備份時沒刪掉之後才開的分片檔：兩者在檔案上分不出來，留紀錄給管理員
@@ -361,6 +403,8 @@ local function loadLedger(saved)
             break
         end
         local sh = openShard(k)
+        -- 正式讀到也算在：42.23 前面只讀不註冊那一次可能剛好打不開，不能讓它蓋過這一次
+        if sh.found then onDisk[k] = true end
         for _, m in ipairs(O.SHARDED_MAPS) do
             local t, where, dup = sh.data[m], R.where[m], nil
             for key, value in pairs(t) do
@@ -386,7 +430,16 @@ local function loadLedger(saved)
         -- 磁碟上有的分片都要開（不開就查不到那些紀錄）；超過預算只能記錄，請管理員減少其他 MOD 的 GOS 系統
         O.audit("ERROR", "LEDGER_SHARD", { reason = "GOS systems " .. SGlobalObjects.getSystemCount() .. " over budget" })
     end
-    if legacy and R.loadFault == nil and not R.gosLimit then
+    -- 每次存檔每一片都會寫：主檔不在而分片檔在、主檔記有資料的片沒讀回來、中間少一個檔，都是掉了資料，O.ready 會擋下。
+    -- 只少主檔也沒記到的最後幾片＝剛開的片還沒存到，照常。載入當下就判、就記進主檔：meta.sizes 已換成這次讀到的筆數，
+    -- 晚一點才判的話中間存過一次檔就比不出來了
+    top = 0
+    for k in pairs(onDisk) do top = math.max(top, k) end
+    local hole = false
+    for k = 1, top - 1 do hole = hole or not onDisk[k] end
+    R.loadFault = (fresh and top > 0 and "LEDGER_MAIN_MISSING") or (shardLost(onDisk) and "LEDGER_RECORDS_MISSING")
+        or (hole and "LEDGER_SHARD_MISSING") or nil
+    if legacy and R.loadFault == nil and not R.gosLimit and not R.peekBroken then
         for _, m in ipairs(O.SHARDED_MAPS) do
             local t = legacy[m]
             legacy[m] = nil
@@ -394,8 +447,6 @@ local function loadLedger(saved)
         end
     end
     meta.schemaVersion = meta.schemaVersion or SCHEMA_VERSION
-    -- 載入當下就判、就記進主檔：meta.sizes 已換成這次讀到的筆數，晚一點才判的話中間存過一次檔就比不出來了
-    if R.loadFault == nil and shardLost(onDisk) then R.loadFault = "LEDGER_RECORDS_MISSING" end
     meta.recovery = meta.recovery or R.loadFault
     return fresh
 end
@@ -407,6 +458,14 @@ function Ledger:initSystem()
     self.system:setObjectModDataKeys({})
     self.system:setObjectSyncKeys({})
     local fresh = loadLedger(self.state)
+    if fresh == nil then
+        -- 新世界又查不了哪些帳本檔在（loadLedger）：不建帳本、主檔不寫 state，O.state() 是 nil、所有變更都被拒。
+        -- 不用 error：initSystem 中斷的話原版不設 instance，它的物件事件之後每次都解參考 nil（SGlobalObjectSystem.lua:226-246）
+        R.st, R.status = nil, "INIT"
+        O.audit("ERROR", "LEDGER_SHARD", { reason = "ledger NOT LOADED: no main file and no way to check for shard files;"
+            .. " all ownership changes are refused until that is fixed and the server restarted" })
+        return
+    end
     self.state = R.meta
     R.loaded = fresh and "fresh" or "disk"
     R.status = "INIT"
@@ -459,7 +518,8 @@ function O.ready()
     local sn = sentinel()
     -- 進過 RECOVERY 就記在主檔與 sentinel：之後的存檔會把缺的片寫成空檔，不記的話下次開服就看不出來了。
     -- 兩個檔都記，一個沒寫成還有另一個；只有換回同一份備份的主檔與 global_mod_data.bin 才會清掉
-    local bad = R.meta.recovery or sn.recovery or R.loadFault or (R.gosLimit and "LEDGER_GOS_LIMIT") or nil
+    local bad = R.meta.recovery or sn.recovery or R.loadFault or (R.gosLimit and "LEDGER_GOS_LIMIT")
+        or (R.peekBroken and "LEDGER_CHECK_UNAVAILABLE") or nil
     if bad == nil and sn.installed then
         if R.loaded == "fresh" then bad = "SENTINEL_WITHOUT_LEDGER"
         elseif sn.ledgerId ~= st.ledgerId then bad = "LEDGER_ID_MISMATCH"
@@ -470,11 +530,16 @@ function O.ready()
     -- 主檔的判定（R.loadFault）載入時已記進 meta.recovery
     if bad then
         R.status = "RECOVERY_REQUIRED"
-        if bad ~= "LEDGER_GOS_LIMIT" then R.meta.recovery, sn.recovery = bad, bad end
+        -- 環境條件（全服 GOS 上限、這一版查不了檔）不記進存檔：條件解除後重開就好，磁碟上的檔沒動
+        if bad ~= "LEDGER_GOS_LIMIT" and bad ~= "LEDGER_CHECK_UNAVAILABLE" then R.meta.recovery, sn.recovery = bad, bad end
         O.audit("ERROR", "RECOVERY_REQUIRED", { reason = bad })
         MVM.log("RECOVERY REQUIRED (" .. bad .. "): all ownership changes are refused. " .. (bad == "LEDGER_GOS_LIMIT"
             and "Too many GOS systems on this server (mods share a limit of 127): remove some GOS-using mods and restart. No data was changed,"
             .. " but vehicles recorded in the shards that were not opened are unprotected until then."
+            or bad == "LEDGER_CHECK_UNAVAILABLE"
+            and "Cannot check which ledger files exist: if another program (backup, antivirus) is holding the save files, stop it and restart;"
+            .. " if this game version blocks the check, update this mod. No data was changed, but vehicles recorded in shards the main file"
+            .. " did not list are unprotected until then."
             or "Stop the server, delete every gos_" .. SYSTEM_NAME .. "*.bin in the save folder, then restore the whole world save, vehicles.db, gos_*.bin and global_mod_data.bin from one backup."))
         return false, "RECOVERY_REQUIRED"
     end

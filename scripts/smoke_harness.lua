@@ -62,7 +62,7 @@ SGlobalObjectSystem = { new = function(cls, name)
 end, initSystem = function() end, RegisterSystemClass = function(cls) SGlobalObjectSystem.registered = cls end }
 -- 分片系統：registerSystem(name) 回傳帶 modData 的系統；gosDisk＝上次存檔（每系統只存白名單鍵）
 -- （主 chunk 區域變數已近 200 上限：分片 mock 收在單一表 GOS）
-local GOS = { disk = {}, live = {} }
+local GOS = { disk = {}, live = {}, validEmpty = {} } -- validEmpty[name]：引擎讀得完、沒有存檔鍵的合法 GOS 檔（版本有效）
 function GOS.copy(t)
     if type(t) ~= "table" then return t end
     local c = {}
@@ -75,11 +75,13 @@ SGlobalObjects = { others = 5, getSystemCount = function()
     return n
 end, registerSystem = function(name)
     if GOS.live[name] then return GOS.live[name] end
-    local sys = { md = GOS.copy(GOS.disk[name] or {}), keys = nil }
+    local disk = GOS.disk[name]
+    local sys = { md = GOS.copy(disk or {}), keys = nil, ver = disk and (next(disk) or GOS.validEmpty[name]) and 253 or -1 }
     function sys:setModDataKeys(k) self.keys = k end
     function sys:setObjectModDataKeys() end
     function sys:setObjectSyncKeys() end
     function sys:getModData() return self.md end
+    function sys:loadedWorldVersion() return self.ver end -- 沒檔、讀壞（{}）＝-1
     GOS.live[name] = sys
     return sys
 end }
@@ -98,8 +100,32 @@ function GOS.why(s) -- 這一場的 log 有沒有這個原因
     for _, l in ipairs(logLines) do if l:find(s, 1, true) then return true end end
     return false
 end
--- 引擎：存檔資料夾裡有沒有這個檔（LuaManager.java:5537）；分片檔名是 gos_<系統名>.bin
-function checkSaveFileExists(f) return GOS.disk[f:match("^gos_(.+)%.bin$")] ~= nil end
+-- 引擎：42.22 查存檔資料夾裡有沒有這個檔（LuaManager.java:5537；分片檔名 gos_<系統名>.bin）。
+-- 42.23（有 getModStorage）不准 MOD 呼叫：被擋的呼叫只記錯誤、回 nil（LuaManager.java:5653-5658、MethodCaller.java:34-50）；
+-- VM 改成只讀不註冊的 GOS（zombie.globalObjects.SGlobalObjectSystem.new(name):load()）。peekFail＝那一次剛好打不開。
+-- 主檔（boot 的 diskState）不在 GOS.disk：GOS.file 把它當成 { state = diskState } 的檔
+function GOS.file(name)
+    if name == "MinidoracatVehicleManagerOwnership" then return pendingDisk and { state = pendingDisk } end
+    return GOS.disk[name]
+end
+function GOS.mode(v)
+    GOS.forbidden, GOS.peekFail = 0, {}
+    getModStorage = v == "4223" and function() end or nil
+    checkSaveFileExists = v == "4223" and function() GOS.forbidden = GOS.forbidden + 1 end
+        or function(f) return GOS.file(f:match("^gos_(.+)%.bin$")) ~= nil end
+end
+GOS.mode("4222")
+zombie = { globalObjects = { SGlobalObjectSystem = { new = function(name)
+    local peek = { md = {}, ver = -1 }
+    function peek:load()
+        local cut = GOS.peekFail[name] -- true＝這一次打不開；"tail"＝存檔鍵讀到了、檔尾的物件段壞掉（版本沒設）
+        local disk = cut ~= true and GOS.file(name) or nil
+        self.md, self.ver = GOS.copy(disk or {}), disk and (next(disk) or GOS.validEmpty[name]) and not cut and 253 or -1
+    end
+    function peek:getModData() return self.md end
+    function peek:loadedWorldVersion() return self.ver end
+    return peek
+end } } }
 
 function SGlobalObjectSystem:derive(name)
     local cls = setmetatable({ Type = name }, { __index = self })
@@ -1044,8 +1070,9 @@ SGlobalObjects.others = 5
 O.SHARD_LIMITS.records = lim
 end
 
-(function()
-out("情境 16b：各檔新舊不一——主檔比分片檔舊、分片檔少一個、分片檔被截空")
+for _, mode in ipairs({ "4222", "4223" }) do (function()
+out("情境 16b（引擎 " .. mode .. "）：各檔新舊不一——主檔比分片檔舊、分片檔少一個、分片檔被截空")
+GOS.mode(mode)
 local logged = GOS.why
 boot()
 local lim, NAME = O.SHARD_LIMITS.records, "MinidoracatVehicleManagerOwnership_"
@@ -1080,6 +1107,11 @@ check(#O.R.shards == 2 and records() == 40 and O.ready() == true, "只少主檔�
 -- 主檔已記第 3 片有資料、第 3 片的檔卻不在（第一次寫出就失敗）：掉了資料。sentinel 用較舊的那份，只靠主檔記的筆數判
 boot(deepcopy(newMeta), true, true); gmd = deepcopy(oldGmd)
 check(O.ready() == false and logged("LEDGER_RECORDS_MISSING"), "主檔記有資料的最後一片檔不在：RECOVERY_REQUIRED")
+-- 主檔沒記到的最後一片被截空：42.22 看得到檔在；42.23 只讀得到內容，零位元組和沒有檔分不出來（已知差別，同上一條照常）
+GOS.disk = deepcopy(files); GOS.disk[NAME .. "3"] = {}
+boot(deepcopy(oldMeta), true, true); gmd = deepcopy(oldGmd)
+if mode == "4222" then check(O.ready() == false and logged("LEDGER_RECORDS_MISSING"), "主檔沒記到的最後一片被截空：42.22 認得出來")
+else check(O.ready() == true and records() == 40, "主檔沒記到的最後一片被截空：42.23 和沒有檔分不出來，照常 READY") end
 -- 主檔與 sentinel 都不在、分片檔還在：不把它們當成新世界的帳本
 GOS.disk = deepcopy(files)
 boot(nil, false, true)
@@ -1226,6 +1258,117 @@ GOS.disk[NAME .. "1"] = {}
 boot(deepcopy(rolled), true, true); gmd = deepcopy(newGmd)
 check(O.ready() == false and logged("LEDGER_RECORDS_MISSING"), "對照：同一片的檔讀不進來（截空）：RECOVERY_REQUIRED")
 O.SHARD_LIMITS.records = lim
+if mode == "4223" then check(GOS.forbidden == 0, "42.23：整段沒有呼叫被擋的 checkSaveFileExists") end
+end)() end
+GOS.mode("4222");
+
+(function()
+out("情境 16c：42.23 不准查存檔檔名——只讀不註冊、暫讀剛好打不開、擴片撞到開服沒讀到的片")
+GOS.mode("4223")
+local NAME, lim = "MinidoracatVehicleManagerOwnership_", O.SHARD_LIMITS.entries
+O.SHARD_LIMITS.entries = 1
+boot()
+check(O.ready() == true, "16c 前置：新世界 READY")
+O.mapSet("quotaOverrides", "user1", 9); O.bump(nil)
+GOS.save()
+local meta1, gmd1 = deepcopy(O.R.meta), deepcopy(gmd) -- 只有第 1 片時的主檔與 sentinel
+for i = 2, 3 do O.mapSet("quotaOverrides", "user" .. i, 9) end
+O.bump(nil)
+GOS.save()
+local meta3, gmd3, files = deepcopy(O.R.meta), deepcopy(gmd), deepcopy(GOS.disk)
+-- 舊版在 42.23：第一場存過資料，下一場就判成掉資料
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == true and #O.R.shards == 3 and GOS.forbidden == 0, "存過資料再重開：3 片、READY，沒有呼叫被擋的 checkSaveFileExists")
+check(GOS.live[NAME .. "4"] == nil and SGlobalObjects.getSystemCount() == SGlobalObjects.others + 4, "沒有檔的第 4 片只讀不註冊：不佔全服 GOS 名額")
+-- 主檔記有資料的片：只讀那一次剛好打不開、正式開時讀得到，不能被那一次蓋過
+GOS.peekFail[NAME .. "2"] = true
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == true and O.R.meta.recovery == nil and O.state().quotaOverrides.user2 == 9, "暫讀打不開、正式開讀得到：READY、資料在")
+-- 主檔較舊（只記 1 片）、第 2、3 片開服時剛好打不開：只開第 1 片；之後要開第 2 片時檔在，不能當新片用
+GOS.disk = deepcopy(files)
+GOS.peekFail = { [NAME .. "2"] = true, [NAME .. "3"] = true }
+boot(deepcopy(meta1), true, true); gmd = deepcopy(gmd1)
+check(O.ready() == true and #O.R.shards == 1, "16c 前置：開服只開得到第 1 片")
+GOS.peekFail = {}
+O.mapSet("quotaOverrides", "user4", 9)
+O.mapSet("quotaOverrides", "user5", 9)
+local nRec = 0
+for _, l in ipairs(logLines) do if l:find("\tRECOVERY_REQUIRED\t", 1, true) then nRec = nRec + 1 end end
+check(O.ready() == false and O.R.meta.recovery == "LEDGER_SHARD_MISSING" and nRec == 1
+    and gmd.MinidoracatVehicleManagerSentinel.recovery == "LEDGER_SHARD_MISSING",
+    "擴片撞到開服沒讀到的第 2 片：RECOVERY_REQUIRED，主檔與 sentinel 都記下；同一筆操作再寫不重記")
+GOS.save()
+check(GOS.live[NAME .. "2"] == nil and GOS.disk[NAME .. "2"].data.quotaOverrides.user2 == 9 and O.R.shards[1].data.quotaOverrides.user4 == 9
+    and O.R.shards[1].data.quotaOverrides.user5 == 9, "第 2 片沒被註冊、原內容不動；這筆操作照樣做完，放進第 1 片（中途拒絕會留下半筆）")
+-- 擴片那一刻只讀還是打不開、註冊時卻讀到第 2 片：同樣當撞檔，已註冊的第 2 片照原樣存回、不放新項目
+GOS.disk = deepcopy(files)
+GOS.peekFail = { [NAME .. "2"] = true, [NAME .. "3"] = true }
+boot(deepcopy(meta1), true, true); gmd = deepcopy(gmd1)
+O.mapSet("quotaOverrides", "user4", 9)
+check(O.ready() == false and O.R.meta.recovery == "LEDGER_SHARD_MISSING" and O.R.shards[2] == nil and O.R.meta.sizes[2] == nil,
+    "擴片時只讀打不開、註冊卻讀到第 2 片：RECOVERY_REQUIRED，帳本不用這片")
+GOS.peekFail = {}
+GOS.save()
+check(GOS.disk[NAME .. "2"].data.quotaOverrides.user2 == 9 and GOS.disk[NAME .. "2"].data.quotaOverrides.user4 == nil
+    and O.R.shards[1].data.quotaOverrides.user4 == 9, "已註冊的第 2 片照原樣存回；這一筆放進第 1 片")
+-- 這一版查不了檔（拿掉只讀不註冊的建構子，或連 load 也擋：被擋的呼叫回 nil、不報錯），或主檔那一刻被鎖住：不能當成每片都沒有。
+-- 舊世界照開主檔記的片（車照樣受保護），這一場 RECOVERY、不記進存檔；新世界不建帳本（不寫主檔與第 1 片，留著「主檔不在」的證據）
+local ctor = zombie.globalObjects.SGlobalObjectSystem.new
+zombie.globalObjects.SGlobalObjectSystem.new = nil
+GOS.disk = deepcopy(files)
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == false and GOS.why("LEDGER_CHECK_UNAVAILABLE") and #O.R.shards == 3 and O.state().quotaOverrides.user3 == 9
+    and O.R.meta.recovery == nil and gmd.MinidoracatVehicleManagerSentinel.recovery == nil,
+    "拿不到暫讀的建構子：主檔記的 3 片照開，RECOVERY_REQUIRED、不記進主檔與 sentinel")
+GOS.disk = { [NAME .. "2"] = deepcopy(files[NAME .. "2"]) }
+boot(nil, false, true)
+check(O.state() == nil and next(GOS.live) == nil and O.Ledger.instance.state == nil and GOS.why("ledger NOT LOADED"),
+    "拿不到建構子、沒有主檔：不建帳本、不開第 1 片、主檔不寫 state")
+zombie.globalObjects.SGlobalObjectSystem.new = ctor
+boot(nil, false, true)
+check(O.ready() == false and O.R.loadFault == "LEDGER_MAIN_MISSING", "查得了之後重開：照樣認出主檔不在而分片在")
+GOS.disk = deepcopy(files)
+GOS.peekFail = { MinidoracatVehicleManagerOwnership = true, [NAME .. "1"] = true, [NAME .. "2"] = true, [NAME .. "3"] = true }
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == false and GOS.why("LEDGER_CHECK_UNAVAILABLE") and #O.R.shards == 3 and O.R.meta.recovery == nil
+    and gmd.MinidoracatVehicleManagerSentinel.recovery == nil, "暫讀一個檔都看不到（含引擎剛讀進來的主檔）：主檔記的片照開，這一場 RECOVERY、不記進存檔")
+-- 查不了檔又撞到 GOS 上限：沒開的片不知道在不在，不能判成掉資料記進存檔
+local others = SGlobalObjects.others
+SGlobalObjects.others = 125
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == false and #O.R.shards == 1 and O.R.loadFault == nil and O.R.meta.recovery == nil
+    and gmd.MinidoracatVehicleManagerSentinel.recovery == nil, "查不了檔＋GOS 上限只開得了第 1 片：這一場 RECOVERY，不記進存檔")
+SGlobalObjects.others = others
+GOS.save()
+GOS.peekFail = {}
+boot(deepcopy(O.R.meta), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == true and #O.R.shards == 3 and O.state().quotaOverrides.user3 == 9, "查得了、GOS 夠之後重開：READY、資料都在")
+-- 合法但沒有存檔鍵的 GOS 檔（引擎讀完、版本有效）：算有檔，讀不到 data＝掉資料
+GOS.disk = deepcopy(files)
+GOS.disk[NAME .. "2"], GOS.validEmpty[NAME .. "2"] = {}, true
+local meta3z = deepcopy(meta3)
+meta3z.sizes[2] = { 0, 0 }
+GOS.peekFail = { [NAME .. "2"] = true }
+boot(deepcopy(meta3z), true, true); gmd = deepcopy(gmd3)
+check(O.R.loadFault == "LEDGER_RECORDS_MISSING", "第 2 片只讀打不開、註冊讀完卻沒有 data：檔在（看版本）、判掉資料，不是缺檔")
+GOS.peekFail = {}
+GOS.disk[NAME .. "3"] = nil
+boot(deepcopy(meta1), true, true); gmd = deepcopy(gmd1)
+check(O.R.loadFault == "LEDGER_RECORDS_MISSING", "主檔沒記到的第 2 片讀完卻沒有 data：只讀看版本也算有檔、判掉資料")
+GOS.validEmpty = {}
+-- 主檔不在、分片中間又缺一片：先報主檔不在
+GOS.disk = { [NAME .. "1"] = deepcopy(files[NAME .. "1"]), [NAME .. "3"] = deepcopy(files[NAME .. "3"]) }
+boot(nil, false, true)
+check(O.R.loadFault == "LEDGER_MAIN_MISSING", "主檔不在＋中間缺片：LEDGER_MAIN_MISSING 優先")
+GOS.disk = deepcopy(files)
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == true and #O.R.shards == 3 and O.state().quotaOverrides.user3 == 9, "查得了之後重開：READY、資料都在")
+GOS.peekFail.MinidoracatVehicleManagerOwnership = "tail"
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == true, "主檔讀得出 state、檔尾壞掉（loadedWorldVersion 是 -1）：照樣算在、READY")
+GOS.peekFail = {}
+O.SHARD_LIMITS.entries = lim
+GOS.mode("4222")
 end)();
 
 out("情境 18／20／26：per-recipient stream、隱私、撤權 delta")
