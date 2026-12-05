@@ -82,14 +82,15 @@ end
 
 -- 拖車 MOD 自己記的載貨（防火牆上線前裝的、沒綁定的車也在內），伺服器送到客戶端的零件資料就看得到：Autotsar 吊車裝車時放
 -- 零件物品並記 scriptName（ATAISLoadVehicle.lua:354-355、:395-396，transmitPartModData :502），卸車拿掉物品
--- （ATAISLaunchVehicle.lua:96；只有第二型另清 scriptName :550）；MSW 多槽的 msw.slots（MSW_Common_Commands.lua:1325-1329，
--- 卸車 :2427 清掉該槽）。管理頁刪車與 VRO 整車拆解共用
+-- （ATAISLaunchVehicle.lua:96）。第二型卸車另清 scriptName（:550），還原只讀 scriptName 與零件資料（:54-66、:92），所以只看
+-- scriptName：物品不見了，車還在上面；第一型卸車留著 scriptName，只能看物品。MSW 多槽的 msw.slots（MSW_Common_Commands.lua:1325-1329，
+-- 卸車 :2427 清掉該槽）。管理頁刪車、移除整台車與 VRO 整車拆解共用
 function MVM.carriesVehicle(v)
-    for _, id in ipairs({ "ATAVehicleWrecker", "ATA2VehicleWrecker" }) do
-        local part = v:getPartById(id)
-        if part and part:getInventoryItem() ~= nil and part:hasModData() and rawget(part:getModData(), "scriptName") ~= nil then return true end
-    end
-    local part = v:getPartById("ATAMultiSlotWrecker")
+    local part = v:getPartById("ATAVehicleWrecker")
+    if part and part:getInventoryItem() ~= nil and part:hasModData() and rawget(part:getModData(), "scriptName") ~= nil then return true end
+    part = v:getPartById("ATA2VehicleWrecker")
+    if part and part:hasModData() and rawget(part:getModData(), "scriptName") ~= nil then return true end
+    part = v:getPartById("ATAMultiSlotWrecker")
     local msw = part and part:hasModData() and rawget(part:getModData(), "msw") or nil
     local slots = type(msw) == "table" and rawget(msw, "slots") or nil
     if type(slots) == "table" then

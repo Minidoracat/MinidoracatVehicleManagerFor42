@@ -1135,23 +1135,25 @@ function O.moveCargo(from, to)
     end
 end
 
--- 貨記下的拖車紀錄（carrierOid）自己也移出世界了（例：載著車收進膠囊），眼前這台又不是它（三欄位不同：重啟後拿到回收的舊編號）
--- 就不算它的貨。同一台以原編號回來、還沒接回（帳本不能寫時不接）照算
-local function elsewhere(r, sqlId, keyId, script)
+-- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上。live：伺服器認得的這台的紀錄（沒有就 nil）。
+-- 貨記下的拖車紀錄（carrierOid）還在世界上（就是 live）、已結束或沒記（舊版只記編號）照算。那筆紀錄自己也移出世界了（例：
+-- 載著車收進膠囊）：這台有自己的紀錄就是別台（兩台拖車載過同一台車時 keyId 會一樣，三欄位分不出）；沒有紀錄時三欄位相同
+-- 才算同一台（以原編號回來、帳本不能寫時不接回），不同就是重啟後拿到回收舊編號的別台
+local function aboard(r, live, sqlId, keyId, script)
     local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
-    return carrier ~= nil and carrier.removedAtMs ~= nil
-        and not (carrier.removedSqlId == sqlId and carrier.keyIdHint == keyId and carrier.vehicleScript == script)
+    if carrier == nil or carrier.removedAtMs == nil then return true end
+    return live == nil and carrier.removedSqlId == sqlId and carrier.keyIdHint == keyId and carrier.vehicleScript == script
 end
 
 -- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）
 function O.carriedBy(trailer)
     local out = {}
     if trailer == nil then return out end
-    local st = O.state()
-    if st ~= nil then O.lookup(trailer) end
+    local st, verdict, live = O.state(), nil, nil
+    if st ~= nil then verdict, live = O.lookup(trailer) end
     local sqlId, keyId, script = native(trailer)
     for _, rec in pairs(R.outOfWorld) do
-        if rec.carrierSqlId == sqlId and not (st and elsewhere(rec, sqlId, keyId, script)) then out[#out + 1] = rec end
+        if rec.carrierSqlId == sqlId and (st == nil or aboard(rec, live, sqlId, keyId, script)) then out[#out + 1] = rec end
     end
     return out
 end
@@ -1175,7 +1177,7 @@ end
 function O.hasCargo(rec)
     if rec.removedAtMs then return false end
     for _, r in pairs(R.outOfWorld) do
-        if r.carrierSqlId == rec.sqlIdHint and not elsewhere(r, rec.sqlIdHint, rec.keyIdHint, rec.vehicleScript) then return true end
+        if r.carrierSqlId == rec.sqlIdHint and aboard(r, rec, rec.sqlIdHint, rec.keyIdHint, rec.vehicleScript) then return true end
     end
     return false
 end
