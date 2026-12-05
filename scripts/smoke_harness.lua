@@ -9054,14 +9054,16 @@ for pid, md in pairs(sET.parts) do backF.parts[pid].md = deepcopy(md) end
 O.lookup(backF)
 check(rCF.carrierSqlId == 7664 and onF == 0 and packedF == rOT.oid and rCF.carrierOid == rOT.oid and rET.sqlIdHint == backF.sqlId,
     "貨記下的拖車紀錄缺鑰匙、同號空拖吊車收起又換號放回：不算載著，貨不接過去、編號不跟著搬")
--- 舊版的貨（只記 sqlId）紀錄缺鑰匙（開服重建索引時隔離）：真正載著車的拖吊車收起又換號放回，貨照樣跟著、照算載著
+end
+do
+-- 舊版的貨（只記 sqlId）鑰匙壞了（不是整數，開服重建索引時隔離）：真正載著車的拖吊車收起又換號放回，貨照樣跟著、照算載著
 local trlG = vehicle(268, 7668, 76068, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
 trlG.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
 trlG.parts.ATAVehicleWrecker.md.scriptName, trlG.parts.ATAVehicleWrecker.md.keyId = "Base.CarNormal", 76069
 local rTG = rec(claim(SE, trlG).oid)
 local cargoG, rCG = claimed(SE, 269, 7669, 76069)
 pack(cargoG)
-rCG.carrierSqlId, rCG.keyIdHint, rCG.recordState = 7668, nil, "QUARANTINED"
+rCG.carrierSqlId, rCG.keyIdHint, rCG.recordState = 7668, "76069", "QUARANTINED"
 local sTG = pack(trlG)
 local packedG = rCG.carrierOid
 nextSql = nextSql + 1
@@ -9073,6 +9075,39 @@ local onG = #O.carriedBy(backG)
 rCG.keyIdHint, rCG.recordState = 76069, "ACTIVE"
 check(packedG == rTG.oid and rTG.sqlIdHint == backG.sqlId and rCG.carrierSqlId == backG.sqlId and onG == 1,
     "舊版的貨紀錄缺鑰匙（隔離）：真正的拖吊車收起又換號放回，貨照樣跟著、照算載著")
+end
+do
+-- 舊版的貨鑰匙壞了（隔離）時不接的三種：空拖吊車（只留著舊鑰匙）、載著別種車型、這一格已有確認的貨
+O.mapSet("quotaOverrides", "pseller", 60)
+local function wrecker(id, sqlId, keyId, cargoKey, cargoScript) -- 第一型拖吊車；cargoScript nil＝空的（卸過，只留鑰匙）
+    local t = vehicle(id, sqlId, keyId, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
+    if cargoScript then t.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker")) end
+    t.parts.ATAVehicleWrecker.md.scriptName, t.parts.ATAVehicleWrecker.md.keyId = cargoScript, cargoKey
+    return t, rec(claim(SE, t).oid)
+end
+local function weak(id, sqlId, keyId, carrierSqlId)
+    local c, r = claimed(SE, id, sqlId, keyId)
+    pack(c)
+    r.carrierSqlId, r.keyIdHint, r.recordState = carrierSqlId, nil, "QUARANTINED"
+    return r
+end
+local trH, rTH = wrecker(271, 7671, 76071, 76072)
+local wH = weak(272, 7672, 76072, 7671)
+local trI, rTI = wrecker(273, 7673, 76073, 76078, "Van")
+local wI = weak(274, 7674, 76074, 7673)
+local trJ, rTJ = wrecker(275, 7675, 76075, 76076, "CarNormal")
+local cJ, rCJ = claimed(SE, 276, 7676, 76076)
+O.noteLoad(trJ, cJ)
+O.onPermanentlyRemove(cJ)
+cJ.removed = true
+local wJ = weak(277, 7677, 76077, 7675)
+pack(trH)
+pack(trI)
+pack(trJ)
+check(wH.carrierOid == nil and wI.carrierOid == nil and wJ.carrierOid == nil and rCJ.carrierOid == rTJ.oid,
+    "舊版的貨鑰匙壞了（隔離）：空拖吊車、載著別種車型、這一格已有確認的貨，收起來時都不接")
+for _, r in ipairs({ wH, wI, wJ, rTH, rTI, rTJ, rCJ }) do O.setState(r, "RELEASED", "TEST") end -- 不佔後面案例的名額
+O.mapSet("quotaOverrides", "pseller", 30)
 end
 
 -- 重啟（rebuildIndex）後：轉出的紀錄照樣接得回、舊見證的重問照樣認得

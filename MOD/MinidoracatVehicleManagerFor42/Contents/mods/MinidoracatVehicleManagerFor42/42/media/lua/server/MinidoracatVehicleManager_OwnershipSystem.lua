@@ -713,20 +713,32 @@ end
 
 -- 拖車 tr 自己記著的貨是不是 r：拖吊零件記的 keyId 與車型對得上（裝車時寫，ATAISLoadVehicle.lua:354-358、:395-402）。第一型卸車
 -- 只拿掉物品、其他照留（ATAISLaunchVehicle.lua:96），分不出卸過還是物品被拆，記著就照算；第二型卸車清掉 keyId 與車型（:550-556）。
--- 記著別台的貨就不算；都沒記 keyId（舊版 tsarslib）或貨的紀錄缺 keyId（隔離的壞紀錄）時看載貨記號。不是 Autotsar 或找不到車照算
+-- 記著別台的貨就不算；都沒記 keyId（舊版 tsarslib）時看載貨記號。貨的紀錄鑰匙壞了（隔離的壞紀錄，同 rebuildIndex 的判斷）比不了
+-- 鑰匙：零件記的車型不同、或那把鑰匙是別筆移出世界的貨（這一格已有確認的貨）就不算，其餘看載貨記號。不是 Autotsar 或找不到車照算
 local WRECKERS = { "ATAVehicleWrecker", "ATA2VehicleWrecker" }
+local function keyTaken(k, r)
+    for _, o in pairs(R.outOfWorld) do
+        if o ~= r and o.keyIdHint == k then return true end
+    end
+    return false
+end
 local function holds(tr, r)
     if tr == nil then return true end
-    local seen, other = false, false
+    local seen, other, known = false, false, MVM.isInt(r.keyIdHint)
     for _, id in ipairs(WRECKERS) do
         local w = tr:getPartById(id)
         if w ~= nil then
             seen = true
             local md = w:hasModData() and w:getModData() or nil
             local k = md and rawget(md, "keyId")
-            if k ~= nil and r.keyIdHint ~= nil then
-                if k == r.keyIdHint and sameScript(rawget(md, "scriptName"), r.vehicleScript) then return true end
-                other = true
+            if k ~= nil then
+                local sameType = sameScript(rawget(md, "scriptName"), r.vehicleScript)
+                if known then
+                    if k == r.keyIdHint and sameType then return true end
+                    other = true
+                elseif not sameType or keyTaken(k, r) then
+                    other = true
+                end
             end
         end
     end
