@@ -9057,12 +9057,13 @@ check(rCF.carrierSqlId == 7664 and onF == 0 and packedF == rOT.oid and rCF.carri
 end
 do
 -- 舊版的貨（只記 sqlId）鑰匙壞了（不是整數，開服重建索引時隔離）：真正載著車的拖吊車收起又換號放回，貨照樣跟著、照算載著。
--- 照 Autotsar 的做法，裝車後拖車自己也換成被載車的鑰匙（KEYID_TOW），收起時拖車紀錄先進移出清單、不能被當成這一格的貨
+-- 照 Autotsar 的做法，裝車後拖車自己也換成被載車的鑰匙（KEYID_TOW）；載的是同型拖吊車，拖車自己的紀錄鑰匙、車型都對得上，
+-- 收起時它先進移出清單，不能被當成這一格的貨
 local trlG = vehicle(268, 7668, 76068, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
 trlG.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
-trlG.parts.ATAVehicleWrecker.md.scriptName, trlG.parts.ATAVehicleWrecker.md.keyId = "Base.CarNormal", 76069
+trlG.parts.ATAVehicleWrecker.md.scriptName, trlG.parts.ATAVehicleWrecker.md.keyId = "Base.TestWrecker", 76069
 local rTG = rec(claim(SE, trlG).oid)
-local cargoG, rCG = claimed(SE, 269, 7669, 76069)
+local cargoG, rCG = claimed(SE, 269, 7669, 76069, "Base.TestWrecker")
 O.noteLoad(trlG, cargoG)
 O.onPermanentlyRemove(cargoG)
 cargoG.removed = true
@@ -9114,7 +9115,16 @@ pack(trI)
 pack(trJ)
 check(wH.carrierOid == nil and wI.carrierOid == nil and wJ.carrierOid == nil and rCJ.carrierOid == rTJ.oid and rTJ.keyIdHint == 76076,
     "舊版的貨鑰匙壞了（隔離）：空拖吊車、載著別種車型、這一格已有確認的貨，收起來時都不接")
-for _, r in ipairs({ wH, wI, wJ, rTH, rTI, rTJ, rCJ }) do O.setState(r, "RELEASED", "TEST") end -- 不佔後面案例的名額
+-- 同一台拖車上另一筆鑰匙相同、車型不同的舊紀錄（拖吊零件記的是轎車）：不算這一格已有貨，車型對得上的貨照接；那筆自己也不接
+local trK, rTK = wrecker(278, 7678, 76079, 76081, "CarNormal")
+local vK, rVK = claimed(SE, 279, 7679, 76081, "Base.Van")
+pack(vK)
+rVK.carrierSqlId = 7678
+local wK = weak(280, 7680, 76080, 7678)
+pack(trK)
+check(wK.carrierOid == rTK.oid and rVK.carrierOid == nil,
+    "舊版的貨鑰匙壞了（隔離）：同一台拖車上鑰匙相同、車型不同的別筆不算佔用這一格，車型對得上的貨照接")
+for _, r in ipairs({ wH, wI, wJ, rTH, rTI, rTJ, rCJ, wK, rVK, rTK }) do O.setState(r, "RELEASED", "TEST") end -- 不佔後面案例的名額
 O.mapSet("quotaOverrides", "pseller", 30)
 end
 
