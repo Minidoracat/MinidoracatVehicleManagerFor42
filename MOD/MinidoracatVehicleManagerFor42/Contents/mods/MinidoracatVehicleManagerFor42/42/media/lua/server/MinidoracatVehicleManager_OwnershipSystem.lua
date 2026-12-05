@@ -694,7 +694,7 @@ local function verdictOf(rec) return rec.recordState == "QUARANTINED" and "QUARA
 -- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上：true 算、false 不算、nil 要看拖車自己記的貨（holds）。貨記下的拖車紀錄
 -- （carrierOid）沒記（舊版只記編號）、還在世界上或在世界上結束照算。那筆紀錄自己也移出世界了（例：載著車收進膠囊）：三欄位不同
 -- 就是重啟後拿到回收舊編號的別台；相同時多半是同一台（以原編號回來，帳本不能寫或紀錄已結束時不接回、可能又被重新綁定），但
--- Autotsar 裝車會把被載車的 keyId 寫到拖車上，卸過同一台車的另一台拖車三欄位也一樣。欄位缺（舊資料、隔離的紀錄）不算不同
+-- Autotsar 裝車會把被載車的 keyId 寫到拖車上，卸過同一台車的另一台拖車三欄位也一樣。欄位缺（壞資料、隔離的紀錄）不算不同
 local function differs(a, b) return a ~= nil and b ~= nil and a ~= b end
 local function aboard(r, sqlId, keyId, script)
     local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
@@ -705,17 +705,46 @@ local function aboard(r, sqlId, keyId, script)
     return nil
 end
 
+-- 拖吊零件記的車型是短名（VehicleScript:getName），帳本記完整名稱。任一邊不是字串（零件沒記、隔離的壞紀錄）比不了，不當成別台
+local function sameScript(short, full)
+    if type(short) ~= "string" or type(full) ~= "string" then return true end
+    return short == full or full:sub(-#short - 1) == "." .. short
+end
+
+-- 拖車 tr 自己記著的貨是不是 r：拖吊零件記的 keyId 與車型對得上（裝車時寫，ATAISLoadVehicle.lua:354-358、:395-402）。第一型卸車
+-- 只拿掉物品、其他照留（ATAISLaunchVehicle.lua:96），分不出卸過還是物品被拆，記著就照算；第二型卸車清掉 keyId 與車型（:550-556）。
+-- 記著別台的貨就不算；都沒記 keyId（舊版 tsarslib）時看載貨記號。不是 Autotsar 或找不到車照算
+local WRECKERS = { "ATAVehicleWrecker", "ATA2VehicleWrecker" }
+local function holds(tr, r)
+    if tr == nil then return true end
+    local seen, other = false, false
+    for _, id in ipairs(WRECKERS) do
+        local w = tr:getPartById(id)
+        if w ~= nil then
+            seen = true
+            local md = w:hasModData() and w:getModData() or nil
+            local k = md and rawget(md, "keyId")
+            if k ~= nil then
+                if k == r.keyIdHint and sameScript(rawget(md, "scriptName"), r.vehicleScript) then return true end
+                other = true
+            end
+        end
+    end
+    return not seen or not other and MVM.carriesVehicle(tr)
+end
+
 -- 只能比 sqlId 的貨（舊版 0.16.1 以前只記 carrierSqlId，或裝車時的拖車紀錄已結束）：拖車移出世界的這一刻編號還認得出來，
 -- 接上它的紀錄（carrierOid），之後拖車換號（adopt）、換手（carrying）才跟得上。
--- 同號還有別筆移出的紀錄（重啟後回收的編號）就分不出是哪台，維持只比 sqlId；那筆拖車紀錄移出世界後才結束、三欄位對不上（aboard）的不接
-local function attachLegacyCargo(rec, sqlId)
+-- 同號還有別筆移出的紀錄（重啟後回收的編號）就分不出是哪台，維持只比 sqlId；那筆拖車紀錄移出世界後才結束、三欄位對不上（aboard）
+-- 或這台拖車自己記著別的貨、是空的（holds）就不接：接上會寫進帳本，之後換號時貨跟著搬走
+local function attachLegacyCargo(rec, sqlId, vehicle)
     local byOid, cargo = O.state().recordsByOid, {}
     for _, r in pairs(R.outOfWorld) do
         if r ~= rec then
             if r.removedSqlId == sqlId then return end
             local carrier = r.carrierOid and byOid[r.carrierOid]
             if r.carrierSqlId == sqlId and not (carrier and O.AUTHORIZABLE[carrier.recordState])
-                and aboard(r, sqlId, rec.keyIdHint, rec.vehicleScript) ~= false then
+                and aboard(r, sqlId, rec.keyIdHint, rec.vehicleScript) ~= false and holds(vehicle, r) then
                 cargo[#cargo + 1] = r
             end
         end
@@ -752,7 +781,7 @@ function O.onPermanentlyRemove(vehicle)
         else
             rec.carrierSqlId, rec.carrierOid = nil, nil
         end
-        attachLegacyCargo(rec, sqlId)
+        attachLegacyCargo(rec, sqlId, vehicle)
         rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = vehicle:getX(), vehicle:getY(), vehicle:getZ(), t
         O.bump(rec)
         O.audit("INFO", "REMOVED_FROM_WORLD", { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser, vehicle = sqlId,
@@ -790,7 +819,7 @@ local function adopt(vehicle, host, w, sqlId, keyId, script)
     rec.storedFrom, rec.storedFromEpoch = nil, nil -- 車放出來了：收著時換手的那份舊見證不能再重問（O.transferStored）
     R.outOfWorld[rec.oid] = nil
     -- 收起來時沒接上的貨（升級前就收著，或那時同號還有別筆）在這裡再接一次；世界上有綁定車用著舊號就不接
-    if from ~= nil and R.bySqlId[from] == nil then attachLegacyCargo(rec, from) end
+    if from ~= nil and R.bySqlId[from] == nil then attachLegacyCargo(rec, from, vehicle) end
     rec.sqlIdHint, rec.witnessPartId = sqlId, host:getId()
     R.bySqlId[sqlId] = { rec }
     R.byKeyId[keyId] = sqlId
@@ -1150,34 +1179,6 @@ function O.moveCargo(from, to)
             O.bump(r)
         end
     end
-end
-
--- 拖吊零件記的車型是短名（VehicleScript:getName），帳本記完整名稱。任一邊不是字串（零件沒記、隔離的壞紀錄）比不了，不當成別台
-local function sameScript(short, full)
-    if type(short) ~= "string" or type(full) ~= "string" then return true end
-    return short == full or full:sub(-#short - 1) == "." .. short
-end
-
--- 拖車 tr 自己記著的貨是不是 r：拖吊零件記的 keyId 與車型對得上（裝車時寫，ATAISLoadVehicle.lua:354-358、:395-402）。第一型卸車
--- 只拿掉物品、其他照留（ATAISLaunchVehicle.lua:96），分不出卸過還是物品被拆，記著就照算；第二型卸車清掉 keyId 與車型（:550-556）。
--- 記著別台的貨就不算；都沒記 keyId（舊版 tsarslib）時看載貨記號。不是 Autotsar 或找不到車照算
-local WRECKERS = { "ATAVehicleWrecker", "ATA2VehicleWrecker" }
-local function holds(tr, r)
-    if tr == nil then return true end
-    local seen, other = false, false
-    for _, id in ipairs(WRECKERS) do
-        local w = tr:getPartById(id)
-        if w ~= nil then
-            seen = true
-            local md = w:hasModData() and w:getModData() or nil
-            local k = md and rawget(md, "keyId")
-            if k ~= nil then
-                if k == r.keyIdHint and sameScript(rawget(md, "scriptName"), r.vehicleScript) then return true end
-                other = true
-            end
-        end
-    end
-    return not seen or not other and MVM.carriesVehicle(tr)
 end
 
 -- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）

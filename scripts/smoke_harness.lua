@@ -5399,6 +5399,7 @@ do
     local rO1 = aO1 and aO1.ok and rec(aO1.oid)
     local cargoO1 = rO1 and O.hasCargo(rO1)
     local lostO1 = rO1 and cmd(PK, "reportLost", { expectedOid = rO1.oid })
+    O.setState(rO1, "RELEASED", "TEST") -- 同號只剩原本那台：下一台收起來時真的走到接舊貨的比對，下面原本那台再收起來時也接得上
     local oth2 = vehicle(5919, 59015, 79015, "Base.CarNormal", 1, 1)
     local aO2 = claim(PK, oth2)
     oth2:permanentlyRemove()
@@ -5407,7 +5408,6 @@ do
     check(rO1 and rO1.removedSqlId == 59015 and rO2 and rO2.removedSqlId == 59015 and cargoO1 == false
         and lostO1 and lostO1.ok and relO2 and relO2.ok,
         "舊編號給了車型不同、也收起來的別台：不算載著，回報遺失與管理員釋出照常")
-    O.setState(rO1, "RELEASED", "TEST") -- 同號只剩原本那台，下面它再收起來時才接得上舊貨
     local rbBack = vehicle(5916, 59015, 79015, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
     rbBack.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
     rbBack.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
@@ -5425,13 +5425,14 @@ do
     local qN, qP = #O.carriedBy(rbBack), cp(PK, "commonlib", "uninstallTuning", { vehicle = rbBack.id, part = "wrecker_Engine" })
     rCRb.vehicleScript, rCRb.recordState = "Base.CarNormal", "ACTIVE"
     check(qN == 1 and qP == "CARRIER_PART", "被載車紀錄缺車型（隔離）：比不了車型照算載著，載貨零件照擋（不是 GATE_ERROR）")
-    -- 原拖車紀錄缺車型（舊資料）：其餘欄位相同，不當成別台。重新綁定的拖車再收起來時接上舊貨，回報遺失照擋
+    -- 原拖車紀錄缺車型（壞資料）：其餘欄位相同，不當成別台。重新綁定的拖車再收起來時接上舊貨，回報遺失照擋
     rTo.vehicleScript = nil
     local nilN = #O.carriedBy(rbBack)
     rbBack:permanentlyRemove()
     local lostRb = cmd(PK, "reportLost", { expectedOid = rRb.oid })
     check(nilN == 1 and rCRb.carrierOid == rRb.oid and lostRb.reason == "CARRIER_HAS_CARGO" and O.hasCargo(rRb),
         "原拖車紀錄缺車型、其餘相同：照算載著；重新綁定的拖車再收起來時接上舊貨，回報遺失照擋")
+    rTo.vehicleScript = "Base.TestWrecker"
     -- 載的是沒綁定的車（拖車 MOD 記號在、帳本沒記）：照原版移除
     local loose = vehicle(5913, 59013, 79013, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
     loose.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
@@ -9032,6 +9033,26 @@ local onE = #O.carriedBy(backE)
 local okE, whyE = API.canTransferStored(SE, pack(backE))
 check(onE == 1 and rCE.carrierOid == rTE.oid and rCE.carrierSqlId == backE.sqlId and not okE and whyE == "CARRIER_HAS_CARGO",
     "升級前就收著的載貨拖車：放出來時接上貨，換號後照樣算載著，再收起來不能換手")
+-- 貨記下的拖車紀錄已結束、缺鑰匙（比不出是不是同一台）；同號的空拖吊車收起、換號放回：不算載著，貨不接過去、編號不跟著搬
+local oldT, rOT = claimed(SE, 264, 7664, 76064, "Base.TestWrecker")
+local cargoF, rCF = claimed(SE, 265, 7665, 76065)
+O.noteLoad(oldT, cargoF)
+O.onPermanentlyRemove(cargoF)
+cargoF.removed = true
+pack(oldT)
+O.setState(rOT, "RELEASED", "TEST")
+rOT.keyIdHint = nil
+local emptyT = vehicle(266, 7664, 76066, "Base.TestWrecker", 1, 1, { "Engine", "ATA2VehicleWrecker" })
+local rET = rec(claim(SE, emptyT).oid)
+local onF = #O.carriedBy(emptyT)
+local sET = pack(emptyT)
+local packedF = rCF.carrierOid
+nextSql = nextSql + 1
+local backF = vehicle(267, nextSql, 76066, "Base.TestWrecker", 1, 1, { "Engine", "ATA2VehicleWrecker" })
+for pid, md in pairs(sET.parts) do backF.parts[pid].md = deepcopy(md) end
+O.lookup(backF)
+check(rCF.carrierSqlId == 7664 and onF == 0 and packedF == rOT.oid and rCF.carrierOid == rOT.oid and rET.sqlIdHint == backF.sqlId,
+    "貨記下的拖車紀錄缺鑰匙、同號空拖吊車收起又換號放回：不算載著，貨不接過去、編號不跟著搬")
 
 -- 重啟（rebuildIndex）後：轉出的紀錄照樣接得回、舊見證的重問照樣認得
 local c5, r5 = claimed(SE, 217, 7617, 76017)
