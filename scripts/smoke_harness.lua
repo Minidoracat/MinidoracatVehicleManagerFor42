@@ -4408,6 +4408,26 @@ do -- Vehicle Repair Overhaul：整車拆解要 MANAGE、車主要先解除綁�
     local slotR = not salvage(slot) and told == "IGUI_MVM_Reason_CARRIER_NOT_EMPTY"
     check(fullR and slotR and salvage(empty) and told == nil,
         "VRO 整車拆解：載著車的拖車（Autotsar、MSW）開始前就提示先卸下，空拖車照常")
+    -- 開拆時是空拖車、拆到一半才裝上車：每 tick 重看，停下並提示（外層權限判定只做一次）
+    local mid = setmetatable({ character = me, vehicle = empty }, { __index = ISVehicleSalvage })
+    local before = mid:isValid()
+    empty.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
+    empty.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
+    told = nil
+    check(before and not mid:isValid() and told == "IGUI_MVM_Reason_CARRIER_NOT_EMPTY", "VRO 整車拆解：拆到一半才裝上車，停下並提示先卸下")
+    -- 車主拆自己綁定、載著車的拖車：先提示卸下（解除綁定會被伺服器以載著車拒絕）；別人綁定、載著車的拖車照舊只說受保護
+    local function loadedTr(id, oid)
+        local t = carry(vehicle(id, 840 + id, 9840 + id, "Base.X", 1, 1, { "Engine", "ATAMultiSlotWrecker" }), { oid = oid })
+        t.parts.ATAMultiSlotWrecker.md.msw = { slots = { [1] = { storageId = "s" } } }
+        return t
+    end
+    local mineL, theirsL = loadedTr(77, "kMyLoaded"), loadedTr(78, "kTheirLoaded")
+    MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt", seq = 2, removes = {},
+        upserts = { { oid = "kMyLoaded", role = "OWNER", state = "ACTIVE" } } })
+    local mineR = not salvage(mineL) and told == "IGUI_MVM_Reason_CARRIER_NOT_EMPTY"
+    check(mineR and not salvage(theirsL) and told == "IGUI_MVM_Protected",
+        "VRO 整車拆解：車主拆自己載著車的拖車先提示卸下；別人的只說受保護")
+    mineL.removed, theirsL.removed = true, true
     full.removed, slot.removed, empty.removed = true, true, true
 end
 do -- 伺服器拒絕（enforcement）：harness 的 getText 沒參數時回鍵名＝沒有譯文，這裡讓三個原因有譯文
@@ -5094,7 +5114,8 @@ claim(OW, carF)
 send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF.id })
 fire("OnTick")
 local wF = trF.parts.ATAVehicleWrecker
-wF:setInventoryItem(instanceItem("Base.ATAVehicleWrecker")) -- 替身不放物品：照 exchangePartsVehicleToTrailer 補上
+wF:setInventoryItem(instanceItem("Base.ATAVehicleWrecker")) -- 替身不放物品：照 exchangePartsVehicleToTrailer 補上（含 scriptName）
+wF.md.scriptName = "Base.CarNormal"
 check(carF.removed and #O.carriedBy(trF) == 1, "前提：車主把綁定車裝上自己的 Autotsar 拖車")
 -- 這個人送 commonlib.loadVehicle 被拒、原因是 reason 的次數（oid＝拒絕時帶的紀錄；nil 不分）
 local function denyN(p, reason, oid)
@@ -5136,6 +5157,7 @@ claim(OW, carA2)
 send(OW, "commonlib", "loadVehicle", { trailer = trA2.id, vehicle = carA2.id })
 fire("OnTick")
 trA2.parts.ATA2VehicleWrecker:setInventoryItem(instanceItem("Base.ATA2VehicleWrecker"))
+trA2.parts.ATA2VehicleWrecker.md.scriptName = "Base.CarNormal"
 O.setState(rTrA2, "RELEASED", "TEST")
 check(carA2.removed and O.lookup(trA2) ~= "AUTHORIZED" and #O.carriedBy(trA2) == 1
     and send(ST, "commonlib", "loadVehicle", { trailer = trA2.id, vehicle = looseA2.id }) == nil and not looseA2.removed
@@ -5280,7 +5302,7 @@ do
     O.carriedBy = realCB
     check(many == "ALLOW" and nCB == 1, "一次點名好幾個載貨零件、拖車沒載受保護的車：只查一次載貨")
     -- 載著受保護車的拖車自己也移出世界（例：收進膠囊），重啟後舊編號回收給別台
-    O.mapSet("quotaOverrides", "cpk", 3)
+    O.mapSet("quotaOverrides", "cpk", 5)
     local PK = player("cpk", 1, 1)
     local pkC = vehicle(5901, 59001, 79001, "Base.CarNormal", 1, 1)
     local pkT = vehicle(5902, 59002, 79002, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
@@ -5288,11 +5310,31 @@ do
     O.noteLoad(pkT, pkC)
     pkC:permanentlyRemove()
     local was = #O.carriedBy(pkT) == 1
+    local rmEmpty = cp(PK, "vehicle", "remove", { vehicle = pkT.id })
+    pkT.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
+    pkT.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
+    check(rmEmpty == "ALLOW" and cp(PK, "vehicle", "remove", { vehicle = pkT.id }) == "CARRIER_NOT_EMPTY",
+        "帳本記著載貨、拖車 MOD 的記號空了（上面沒有車可卸）：移除照常；記號在就擋")
     pkT:permanentlyRemove()
     local reuse = vehicle(5903, 59002, 79003, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
     check(okC and okT and was and #O.carriedBy(reuse) == 0 and cp(ST, "vehicle", "remove", { vehicle = reuse.id }) == "ALLOW"
         and cp(ST, "commonlib", "uninstallTuning", { vehicle = reuse.id, part = "wrecker_Engine" }) == "ALLOW",
         "載著受保護車的拖車紀錄也移出世界、舊編號給了別台拖車：那台不算載著，移除與拆零件照常")
+    -- 同一台拖車以原編號回來、帳本不能寫（不接回）：三欄位相同，照算載著
+    reuse.removed = true
+    O.R.status = "RECOVERY_REQUIRED"
+    local back = vehicle(5908, 59002, 79002, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
+    local backN, backP = #O.carriedBy(back), cp(ST, "commonlib", "uninstallTuning", { vehicle = back.id, part = "wrecker_Engine" })
+    O.R.status = "READY"
+    back.removed = true
+    check(backN == 1 and backP == "CARRIER_PART", "載貨拖車以原編號回來、帳本不能寫還沒接回：照算載著，載貨零件照擋")
+    -- 舊編號給了別台、那台被綁定：解除綁定不被舊貨擋（CARRIER_HAS_CARGO 也只認這台）
+    local reuse2 = vehicle(5909, 59002, 79009, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
+    local a2 = claim(PK, reuse2)
+    local r2 = a2 and a2.ok and rec(a2.oid)
+    local un2 = r2 and not O.hasCargo(r2) and cmd(PK, "unclaim", { vehicleId = reuse2.id, expectedOid = r2.oid, expectedEpoch = r2.epoch })
+    check(un2 and un2.ok, "舊編號給了別台、那台被綁定：不算載著，解除綁定照常")
+    reuse2.removed = true
     local uC = vehicle(5904, 59004, 79004, "Base.CarNormal", 1, 1)
     local uT = vehicle(5905, 59005, 79005, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
     local okU = claim(PK, uC).ok

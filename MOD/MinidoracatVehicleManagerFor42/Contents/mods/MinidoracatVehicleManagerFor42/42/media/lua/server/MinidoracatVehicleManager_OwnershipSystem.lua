@@ -1135,17 +1135,23 @@ function O.moveCargo(from, to)
     end
 end
 
--- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）。
--- 記下的拖車紀錄（carrierOid）自己也移出世界了（例：載著車收進膠囊），這台只是重啟後拿到回收的舊編號，不算
+-- 貨記下的拖車紀錄（carrierOid）自己也移出世界了（例：載著車收進膠囊），眼前這台又不是它（三欄位不同：重啟後拿到回收的舊編號）
+-- 就不算它的貨。同一台以原編號回來、還沒接回（帳本不能寫時不接）照算
+local function elsewhere(r, sqlId, keyId, script)
+    local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
+    return carrier ~= nil and carrier.removedAtMs ~= nil
+        and not (carrier.removedSqlId == sqlId and carrier.keyIdHint == keyId and carrier.vehicleScript == script)
+end
+
+-- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）
 function O.carriedBy(trailer)
     local out = {}
     if trailer == nil then return out end
     local st = O.state()
     if st ~= nil then O.lookup(trailer) end
-    local sqlId = trailer:getSqlId()
+    local sqlId, keyId, script = native(trailer)
     for _, rec in pairs(R.outOfWorld) do
-        local carrier = st and rec.carrierOid and st.recordsByOid[rec.carrierOid]
-        if rec.carrierSqlId == sqlId and not (carrier and carrier.removedAtMs) then out[#out + 1] = rec end
+        if rec.carrierSqlId == sqlId and not (st and elsewhere(rec, sqlId, keyId, script)) then out[#out + 1] = rec end
     end
     return out
 end
@@ -1169,7 +1175,7 @@ end
 function O.hasCargo(rec)
     if rec.removedAtMs then return false end
     for _, r in pairs(R.outOfWorld) do
-        if r.carrierSqlId == rec.sqlIdHint then return true end
+        if r.carrierSqlId == rec.sqlIdHint and not elsewhere(r, rec.sqlIdHint, rec.keyIdHint, rec.vehicleScript) then return true end
     end
     return false
 end

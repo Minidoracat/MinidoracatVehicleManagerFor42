@@ -111,8 +111,8 @@ function CG.cargoPart(v, id)
     return v and cargoName(id) and #MVM.Own.carriedBy(v) > 0 or false
 end
 
--- 指令參數點名這台車的拖吊零件或載貨零件：字串值，或表的鍵（damnlib 的 conditions 以零件 id 為鍵）。要是車上真有的零件
--- （調校的模型名等其他欄位碰巧同名不算）；命中一個就查一次 carriedBy
+-- 指令參數點名這台車的拖吊零件或載貨零件：字串值，或表的鍵（damnlib 的 conditions 以零件 id 為鍵）。要是車上真有的零件，
+-- 車上沒有的名稱不算；命中一個就查一次 carriedBy
 local function names(v, x) return cargoName(x) and v:getPartById(x) ~= nil end
 local function cargoArg(v, args)
     for _, x in pairs(args) do
@@ -156,12 +156,12 @@ local function unload(carried, x, y, z)
 end
 
 -- 移除整台車：要 MANAGE；載著受保護紀錄的拖車連車主與管理員也不能移除（CARRIER_NOT_EMPTY，同管理頁刪車），先卸車。
--- 只看能載車的車款：舊拖車的編號回收給一般車時，紀錄上的拖車編號對得上也不算
+-- 拖車 MOD 自己也要記著載貨（MVM.carriesVehicle，同 VRO 整車拆解的玩家端提示）：記號空了的拖車上沒有車可卸
 local function removal(field)
     return function(_, a)
         local v = veh(a[field])
         local out = { { vehicle = v, action = "MANAGE" } }
-        out.check = function() return v and MVM.isCarrier(v) and #MVM.Own.carriedBy(v) > 0 and "CARRIER_NOT_EMPTY" or nil end
+        out.check = function() return v and MVM.carriesVehicle(v) and #MVM.Own.carriedBy(v) > 0 and "CARRIER_NOT_EMPTY" or nil end
         return out
     end
 end

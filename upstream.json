@@ -12,7 +12,7 @@
         "CG.RULES.EHR_vehicle.repairHeater",
         "CG.RULES.ELR_vehicle.repairLightbar／setLightbarLightsMode／setLightbarSirenMode",
         "CG.neutralize NEG_IDS.VRO_vehicle／EER_vehicle（vehicleId）、EHR_vehicle／ELR_vehicle／vro_salvage（vehicle）",
-        "ClientGuards ISVehicleSalvage",
+        "ClientGuards ISVehicleSalvage（載著車的拖車要先卸下：MVM.carriesVehicle 讀 Autotsar／MSW 送到客戶端的零件物品與 modData）",
         "ClientGuards VRO.DoFixAction（Type VRO_DoFixAction）",
         "ClientGuards ISRebuildEngine",
         "ClientGuards EHRRepairHeater",
@@ -55,7 +55,7 @@
         "Actions.lua ISRefuelFromLiqudTanker adapter",
         "ISOpenTent complete 回送 atatuning2.usePart（防火牆判定）",
         "MVM.isCarrier（ATAVehicleWrecker 零件）",
-        "Server.lua 管理員刪車 carriesVehicle（ATAVehicleWrecker／ATA2VehicleWrecker 零件有物品且 modData 有 scriptName；ATAISLoadVehicle 裝車時放、ATAISLaunchVehicle 卸車拿掉物品）",
+        "API.lua MVM.carriesVehicle（管理頁刪車、vehicle.remove／vro_salvage.removeVehicle 的 CARRIER_NOT_EMPTY、VRO 整車拆解的玩家端提示；ATAVehicleWrecker／ATA2VehicleWrecker 零件有物品且 modData 有 scriptName；ATAISLoadVehicle 裝車時放並送到客戶端、ATAISLaunchVehicle 卸車拿掉物品）",
         "OwnershipSystem permanentlyRemove hook／拖車 keyId 延續（ATAISLoadVehicle）",
         "CG.trailerFull（CARRIER_FULL：ATAVehicleWrecker／ATA2VehicleWrecker 零件有物品＝拖車載著車，commonlib.loadVehicle 規則與 ATAISLoadVehicle adapter 共用）",
         "CG.cargoPart（CARRIER_PART：載著受保護紀錄的拖車，ATAVehicleWrecker／ATA2VehicleWrecker 與 wrecker_ 開頭的載貨零件不能動；零件類 adapter 與指令防火牆共用）"
@@ -111,7 +111,7 @@
         "ClientGuards MSW_ISLaunchVehicle",
         "ClaimTags（SDVCOwner／SDVCAllowedEnter，canPlayerLoadVehicleByClaims）",
         "MVM.isCarrier（ATAMultiSlotWrecker 零件）",
-        "Server.lua 管理員刪車 carriesVehicle（ATAMultiSlotWrecker 零件 modData 的 msw.slots，launchVehicle 卸車時清掉該槽）",
+        "API.lua MVM.carriesVehicle（管理頁刪車、整台移除的 CARRIER_NOT_EMPTY、VRO 整車拆解的玩家端提示；ATAMultiSlotWrecker 零件 modData 的 msw.slots，裝車時 transmitPartModData 送到客戶端，launchVehicle 卸車時清掉該槽）",
         "OwnershipSystem permanentlyRemove hook／OnSpawnVehicleEnd 接回（MSW 裝卸車）"
       ],
       "recheck": "42.22 載入 common＋42.20：核對 MSW_Common_Commands.lua 的 msw 處理器（loadVehicle／loadContainer 讀 trailer＋vehicle／container、launchVehicle 讀 trailer／x／y、unloadContainer 讀 trailer／x／y／z）、canPlayerLoadVehicleByClaims 讀的 SDVCOwner／SDVCAllowedEnter 與逗號切段、裝車 permanentlyRemove 與卸車 addVehicleDebug 後還原的欄位；W900Commands.lua 的 W900 處理器（applyArmorRepair 讀 vehicle／part／condition，以及 setTrailerPhysicsDisabled、toggleFreezer、toggleFridge；moveVehicleImpulse 若加回伺服器處理器要重看）；rLib.Commands.lua 的 Server_<cmd> 分派與 vehicleId 欄位；rLib.Vehicles.Armor.lua／ArmorSync.lua 送的耐久值（armor.logic、armor.condition）；rSemiTruck.lua 拖掛同步與防撞桿；MSW_ISLoadVehicle／MSW_ISLaunchVehicle 的類別名、vehicle／trailer 欄位與 perform 送的指令；MSW_ISVehicleMenu.lua 的 ATAMultiSlotWrecker 判定；mod.info 的 id 仍是 rSemiTruck（ClaimTags 依它啟用）。出現新的改車伺服器指令 → CG.RULES 加一列（附出處檔:行號）＋ harness 情境 F1 加正反例。新增高於 42.20 的版本目錄（例如 42.21/）＝載入的檔案搬家，watch_files 跟著改。",
