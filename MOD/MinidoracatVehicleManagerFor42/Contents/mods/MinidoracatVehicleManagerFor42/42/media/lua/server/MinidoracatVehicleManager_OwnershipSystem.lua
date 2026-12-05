@@ -658,6 +658,8 @@ local function stripWitness(vehicle, part)
     vehicle:transmitPartModData(part)
 end
 O.stripWitness = stripWitness
+-- 車身上有沒有見證（唯讀、不驗證，只能用來拒絕）：帳本不能寫時 O.lookup 認不出換過 sqlId、還沒接回的車
+function O.hasWitness(vehicle) return readWitness(O.hostPart(vehicle, nil)) ~= nil end
 
 -- --------------------------------------------------------- transitions ---
 -- 所有狀態轉移經此：寫 audit、推進 revision、維護索引；投影推送由呼叫端（Server）負責

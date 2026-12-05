@@ -5147,11 +5147,28 @@ local rawRc = send(OW, "commonlib", "loadVehicle", { trailer = trRc.id, vehicle 
     and denyN(OW, "RECOVERY_REQUIRED") == nRc + 1
 local loadRc = A("ATAISLoadVehicle", { character = OW, trailer = trRc, vehicle = carRc })
 local adRc = stage(loadRc, "complete") == false and loadRc._mvmReason == "RECOVERY_REQUIRED"
+-- 綁定的拖車裝沒綁定的車也擋：Autotsar 會把拖車 keyId 改成被裝車的，那時記不了延續
+local plainRc = vehicle(88, 620, 7620, "Base.CarNormal", 1, 1)
+local nTr = denyN(OW, "RECOVERY_REQUIRED")
+local rawTr = send(OW, "commonlib", "loadVehicle", { trailer = trRc.id, vehicle = plainRc.id }) == nil and not plainRc.removed
+    and trRc.keyId == 7615 and denyN(OW, "RECOVERY_REQUIRED") == nTr + 1
 local freeRc = send(ST, "commonlib", "loadVehicle", { trailer = trL.id, vehicle = looseR.id }) ~= nil
+-- 換過 sqlId、那時接不回的綁定車（RECOVERY 期間卸下）：O.lookup 認不出，身上有見證就當有綁定
+local backRc = vehicle(87, 619, 7619, "Base.CarNormal", 1, 1)
+rawset(backRc.parts.Engine.md, "MinidoracatVehicleManager", { oid = rCar.oid, epoch = rCar.epoch })
+local nBk = denyN(ST, "RECOVERY_REQUIRED")
+local rawBk = send(ST, "commonlib", "loadVehicle", { trailer = trL.id, vehicle = backRc.id }) == nil and not backRc.removed
+    and denyN(ST, "RECOVERY_REQUIRED") == nBk + 1
+local loadBk = A("ATAISLoadVehicle", { character = ST, trailer = trL, vehicle = backRc })
+local adBk = stage(loadBk, "complete") == false and loadBk._mvmReason == "RECOVERY_REQUIRED"
+rawset(backRc.parts.Engine.md, "MinidoracatVehicleManager", nil)
 O.R.status = "READY"
 check(rawRc and adRc and calls("ATAISLoadVehicle.complete") == c0,
     "帳本不能寫（RECOVERY）：車主把綁定車整台裝上自己的拖車也擋（指令與 adapter 都回 RECOVERY_REQUIRED）")
 check(freeRc, "帳本不能寫（RECOVERY）：拖車與車都沒紀錄照原版")
+check(rawTr, "帳本不能寫（RECOVERY）：綁定的拖車裝沒綁定的車也擋，拖車 keyId 不變")
+check(rawBk and adBk and calls("ATAISLoadVehicle.complete") == c0,
+    "帳本不能寫（RECOVERY）：換過 sqlId、身上有見證的車（卸下還沒接回）也擋（指令與 adapter）")
 check(not MVM.CommandGate.trailerFull(trL) and send(ST, "commonlib", "loadVehicle", { trailer = trL.id, vehicle = looseL.id }) ~= nil,
     "拖車載的不是受保護的車：照原版（不擋）")
 wF:setInventoryItem(nil)

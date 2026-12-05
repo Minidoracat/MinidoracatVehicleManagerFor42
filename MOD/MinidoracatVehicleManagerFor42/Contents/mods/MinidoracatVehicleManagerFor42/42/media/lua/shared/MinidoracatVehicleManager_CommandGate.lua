@@ -72,8 +72,9 @@ local function tows(field)
 end
 
 -- 整台車裝上去、之後接回的裝車（指令防火牆 load 的 mark 與 Autotsar 裝車 adapter 共用）：
--- (1) 帳本不能寫（RECOVERY）時，拖車或被裝的車有紀錄就拒絕（RECOVERY_REQUIRED）：O.noteLoad 記不了 keyId 延續與「在哪台拖車上」，
---     恢復後拖車會被判成 sqlId 被別台車用了，載著的車也不算在拖車上。
+-- (1) 帳本不能寫（RECOVERY）時，拖車或被裝的車有紀錄或見證就拒絕（RECOVERY_REQUIRED）：O.noteLoad 記不了 keyId 延續與「在哪台拖車上」，
+--     恢復後拖車會被判成 sqlId 被別台車用了，載著的車也不算在拖車上。看見證是因為那時換過 sqlId 的綁定車（卸下還沒接回）查不到紀錄。
+--     MSW 不改拖車 keyId，「綁定的 MSW 拖車裝沒綁定的車」其實沒東西要記：RECOVERY 要管理員還原，這裡寧可多擋。
 -- (2) 綁定的車只能裝上已綁定的載具（使用者裁定 2026-10-03）：被裝的車有紀錄、拖車沒有 → CARRIER_UNBOUND。否則別人卸不下車，
 --     但 attachTrailer 只看兩台活車、拖行巡檢只看被拖的車，整台拖車連車能被掛走。
 -- 「有紀錄」＝O.lookup 第二回傳（同 O.canUse）
@@ -82,7 +83,7 @@ function CG.loadRefusal(tr, v)
     if not tr or not v then return nil end
     local _, rv = O.lookup(v)
     local _, rt = O.lookup(tr)
-    if not O.ready() and (rv ~= nil or rt ~= nil) then return "RECOVERY_REQUIRED" end
+    if not O.ready() and (rv ~= nil or rt ~= nil or O.hasWitness(v) or O.hasWitness(tr)) then return "RECOVERY_REQUIRED" end
     if rv ~= nil and rt == nil then return "CARRIER_UNBOUND" end
     return nil
 end
