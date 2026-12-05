@@ -691,16 +691,30 @@ end
 
 local function verdictOf(rec) return rec.recordState == "QUARANTINED" and "QUARANTINED" or "AUTHORIZED" end
 
+-- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上：true 算、false 不算、nil 要看拖車自己記的貨（holds）。貨記下的拖車紀錄
+-- （carrierOid）沒記（舊版只記編號）、還在世界上或在世界上結束照算。那筆紀錄自己也移出世界了（例：載著車收進膠囊）：三欄位不同
+-- 就是重啟後拿到回收舊編號的別台；相同時多半是同一台（以原編號回來，帳本不能寫或紀錄已結束時不接回、可能又被重新綁定），但
+-- Autotsar 裝車會把被載車的 keyId 寫到拖車上，卸過同一台車的另一台拖車三欄位也一樣
+local function aboard(r, sqlId, keyId, script)
+    local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
+    if carrier == nil or carrier.removedAtMs == nil then return true end
+    if carrier.removedSqlId ~= sqlId or carrier.keyIdHint ~= keyId or carrier.vehicleScript ~= script then return false end
+    return nil
+end
+
 -- 只能比 sqlId 的貨（舊版 0.16.1 以前只記 carrierSqlId，或裝車時的拖車紀錄已結束）：拖車移出世界的這一刻編號還認得出來，
 -- 接上它的紀錄（carrierOid），之後拖車換號（adopt）、換手（carrying）才跟得上。
--- 同號還有別筆移出的紀錄（重啟後回收的編號）就分不出是哪台，維持只比 sqlId
+-- 同號還有別筆移出的紀錄（重啟後回收的編號）就分不出是哪台，維持只比 sqlId；那筆拖車紀錄移出世界後才結束、三欄位對不上（aboard）的不接
 local function attachLegacyCargo(rec, sqlId)
     local byOid, cargo = O.state().recordsByOid, {}
     for _, r in pairs(R.outOfWorld) do
         if r ~= rec then
             if r.removedSqlId == sqlId then return end
             local carrier = r.carrierOid and byOid[r.carrierOid]
-            if r.carrierSqlId == sqlId and not (carrier and O.AUTHORIZABLE[carrier.recordState]) then cargo[#cargo + 1] = r end
+            if r.carrierSqlId == sqlId and not (carrier and O.AUTHORIZABLE[carrier.recordState])
+                and aboard(r, sqlId, rec.keyIdHint, rec.vehicleScript) ~= false then
+                cargo[#cargo + 1] = r
+            end
         end
     end
     for _, r in ipairs(cargo) do
@@ -1135,21 +1149,10 @@ function O.moveCargo(from, to)
     end
 end
 
--- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上：true 算、false 不算、nil 要看拖車自己記的貨（holds）。貨記下的拖車紀錄
--- （carrierOid）沒記（舊版只記編號）、還在世界上或在世界上結束照算。那筆紀錄自己也移出世界了（例：載著車收進膠囊）：三欄位不同
--- 就是重啟後拿到回收舊編號的別台；相同時多半是同一台（以原編號回來，帳本不能寫或紀錄已結束時不接回、可能又被重新綁定），但
--- Autotsar 裝車會把被載車的 keyId 寫到拖車上，卸過同一台車的另一台拖車三欄位也一樣
-local function aboard(r, sqlId, keyId, script)
-    local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
-    if carrier == nil or carrier.removedAtMs == nil then return true end
-    if carrier.removedSqlId ~= sqlId or carrier.keyIdHint ~= keyId or carrier.vehicleScript ~= script then return false end
-    return nil
-end
-
--- 拖吊零件記的車型是短名（VehicleScript:getName），帳本記完整名稱
+-- 拖吊零件記的車型是短名（VehicleScript:getName），帳本記完整名稱。任一邊不是字串（零件沒記、隔離的壞紀錄）比不了，不當成別台
 local function sameScript(short, full)
-    if short == nil then return true end
-    return type(short) == "string" and (short == full or full:sub(-#short - 1) == "." .. short)
+    if type(short) ~= "string" or type(full) ~= "string" then return true end
+    return short == full or full:sub(-#short - 1) == "." .. short
 end
 
 -- 拖車 tr 自己記著的貨是不是 r：拖吊零件記的 keyId 與車型對得上（裝車時寫，ATAISLoadVehicle.lua:354-358、:395-402）。第一型卸車
@@ -1206,7 +1209,8 @@ function O.findLoaded(rec)
 end
 
 -- 這筆（移出世界的拖車）載著別筆受保護紀錄：換手會留下沒綁定、卻載著受保護車的拖車（同 O.hasCargo）。
--- 載貨時拖車紀錄還在（可授權）就只認它；不在（拖車那時沒綁定、之後原地轉讓或結束）才退回比 sqlId，寧可多擋
+-- 載貨時拖車紀錄還在（可授權）就只認它；不在（拖車那時沒綁定、之後原地轉讓或結束）才退回比 sqlId，寧可多擋。
+-- 那筆拖車紀錄移出世界後才結束時照 aboard 比三欄位：對不上就是重啟後拿到回收舊編號的別台
 local function carrying(rec)
     local st = O.state()
     for _, r in pairs(R.outOfWorld) do
@@ -1214,7 +1218,8 @@ local function carrying(rec)
             local carrier = r.carrierOid and st.recordsByOid[r.carrierOid]
             if carrier and O.AUTHORIZABLE[carrier.recordState] then
                 if carrier == rec then return true end
-            elseif rec.removedSqlId ~= nil and r.carrierSqlId == rec.removedSqlId then
+            elseif rec.removedSqlId ~= nil and r.carrierSqlId == rec.removedSqlId
+                and aboard(r, rec.removedSqlId, rec.keyIdHint, rec.vehicleScript) ~= false then
                 return true
             end
         end
