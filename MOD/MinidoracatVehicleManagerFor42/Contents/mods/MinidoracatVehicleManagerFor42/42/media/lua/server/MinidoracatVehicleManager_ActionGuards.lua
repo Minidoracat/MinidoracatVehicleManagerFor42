@@ -173,8 +173,10 @@ function G.decide(spec, a)
                 local ok3, reason3 = O.allowsRecord(a.character, r, "TOW", { op = spec.class })
                 if not ok3 then allow, reason, rec = false, reason3, r end
             end
+            -- 載著受保護紀錄的拖車，拖吊零件與載貨零件連車主也不能動（CG.cargoPart，CARRIER_PART），同樣在權限之後判。
             -- spec.check(a, guarded)：額外條件（距離、位置要在原 complete 之前擋：complete 回送被防火牆拒絕後仍會直接改車）
-            local why = allow and spec.check and spec.check(a, guarded) or nil
+            local why = allow and part ~= nil and MVM.CommandGate.cargoPart(vehicle, part:getId()) and "CARRIER_PART" or nil
+            why = why or (allow and spec.check and spec.check(a, guarded) or nil)
             if why then allow, reason = false, why end
         end
     end

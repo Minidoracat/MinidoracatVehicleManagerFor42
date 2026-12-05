@@ -5075,7 +5075,7 @@ fire("OnTick")
 check(rTr3.recordState == "ORPHANED", "拖車 keyId 變成記下以外的值：不認")
 -- Autotsar 拖車只有一格：拖吊零件有物品而且載著受保護紀錄時再裝一台，連車主也擋（CARRIER_FULL，權限與距離通過後才判）。
 -- 載的不是受保護的車、或拖吊零件沒有物品（sqlId 對上舊紀錄的空拖車）照原版。Autotsar 裝車 adapter 同一個判定
-local trF = vehicle(57, 507, 7507, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
+local trF = vehicle(57, 507, 7507, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
 local carF, carF2 = vehicle(58, 508, 7508, "Base.CarNormal", 1, 1), vehicle(59, 509, 7509, "Base.CarNormal", 1, 1)
 local rTrF = rec(claim(OW, trF).oid)
 claim(OW, carF)
@@ -5171,6 +5171,79 @@ check(rawBk and adBk and calls("ATAISLoadVehicle.complete") == c0,
     "帳本不能寫（RECOVERY）：換過 sqlId、身上有見證的車（卸下還沒接回）也擋（指令與 adapter）")
 check(not MVM.CommandGate.trailerFull(trL) and send(ST, "commonlib", "loadVehicle", { trailer = trL.id, vehicle = looseL.id }) ~= nil,
     "拖車載的不是受保護的車：照原版（不擋）")
+-- 載著受保護紀錄的拖車：拖吊零件與載貨零件（wrecker_*）連車主也不能動（CARRIER_PART），判在權限與距離之後，不看拖吊零件有沒有物品；
+-- adapter 與原始指令都看。拖車自己的零件、載的不是受保護的車照原版。移除整台載著受保護紀錄的拖車回 CARRIER_NOT_EMPTY
+do
+    local function cp(p, m, c, args)
+        local ok, reason = MVM.CommandGate.decide(MVM.CommandGate.RULES[m][c], m, c, p, args)
+        return ok and "ALLOW" or reason
+    end
+    local function un(p, v, pid)
+        if O.lookup(v) == "AUTHORIZED" then intent(p, "ISUninstallVehiclePart", v, pid) end
+        local a = A("ISUninstallVehiclePart", { character = p, part = v.parts[pid], vehicle = v })
+        return stage(a, "complete"), a._mvmReason
+    end
+    G.install("F4part")
+    local eng = trF.parts.wrecker_Engine
+    eng:setInventoryItem(instanceItem("Base.NormalEngine"))
+    local u0 = calls("ISUninstallVehiclePart.complete")
+    local okW, rW = un(OW, trF, "ATAVehicleWrecker")
+    local okE, rE = un(OW, trF, "wrecker_Engine")
+    intent(OW, "ISTakeEngineParts", trF, "wrecker_Engine")
+    local tk0 = calls("ISTakeEngineParts.complete")
+    local tk = A("ISTakeEngineParts", { character = OW, part = eng, vehicle = trF })
+    check(okW == false and rW == "CARRIER_PART" and okE == false and rE == "CARRIER_PART" and stage(tk, "complete") == false
+        and tk._mvmReason == "CARRIER_PART" and calls("ISUninstallVehiclePart.complete") == u0
+        and calls("ISTakeEngineParts.complete") == tk0 and wF:getInventoryItem() ~= nil and eng:getInventoryItem() ~= nil,
+        "載著受保護的車：車主拆拖吊零件、載貨零件、拆引擎零件也擋（adapter，CARRIER_PART），原版 complete 不跑")
+    local okS, rS = un(ST, trF, "ATAVehicleWrecker")
+    check(okS == false and rS == "NOT_AUTHORIZED", "陌生人拆拖吊零件：先判權限（NOT_AUTHORIZED）")
+    local okO = un(OW, trF, "Engine")
+    local okL = un(ST, trL, "ATA2VehicleWrecker")
+    check(okO == true and okL == true and calls("ISUninstallVehiclePart.complete") == u0 + 2,
+        "拖車自己的零件、載的不是受保護的車：拆零件照原版")
+    local raw = {
+        { "commonlib", "uninstallTuning", { vehicle = trF.id, part = "ATAVehicleWrecker" } },
+        { "commonlib", "installTuning", { vehicle = trF.id, part = "wrecker_Engine" } },
+        { "atatuning2", "uninstallTuning", { vehicle = trF.id, partName = "wrecker_Engine" } },
+        { "that_damn_lib", "updatePartConditions", { _vehicleId = trF.id, conditions = { wrecker_Battery = 0 } } },
+        { "that_damn_lib", "silentPartInstall", { _vehicleId = trF.id, part = "wrecker_Engine", item = "Base.NormalEngine" } },
+        { "W900", "applyArmorRepair", { vehicle = trF.id, part = "wrecker_Battery", condition = 0 } }, -- 替身零件沒有 getTable
+        { "rLib", "SetVehicleBattery", { vehicleId = trF.id, partId = "wrecker_Battery" } },
+        { "vehicle", "fixPart", { vehicle = trF.id, part = "wrecker_Engine", condition = 100 } },
+        { "VRO_vehicle", "doFix", { vehicleId = trF.id, partId = "wrecker_Engine" } },
+    }
+    local bad = {}
+    for _, r in ipairs(raw) do
+        local got = cp(OW, r[1], r[2], r[3])
+        if got ~= "CARRIER_PART" then bad[#bad + 1] = r[1] .. "." .. r[2] .. "=" .. tostring(got) end
+    end
+    check(#bad == 0, "載著受保護的車：車主送原始指令動拖吊零件、載貨零件（含表的鍵）也擋（CARRIER_PART） " .. table.concat(bad, " "))
+    OW.x = 41
+    local farR = cp(OW, "commonlib", "uninstallTuning", { vehicle = trF.id, part = "ATAVehicleWrecker" })
+    OW.x = 1
+    check(cp(OW, "commonlib", "uninstallTuning", { vehicle = trF.id, part = "Engine" }) == "ALLOW"
+        and cp(ST, "commonlib", "uninstallTuning", { vehicle = trF.id, part = "ATAVehicleWrecker" }) == "NOT_AUTHORIZED"
+        and farR == "TOO_FAR" and cp(ST, "commonlib", "uninstallTuning", { vehicle = trL.id, part = "ATA2VehicleWrecker" }) == "ALLOW",
+        "原始指令：拖車自己的零件放行；陌生人先判權限、站遠先判距離；載的不是受保護的車照原版")
+    local item = wF:getInventoryItem()
+    wF:setInventoryItem(nil)
+    local noItem = cp(OW, "commonlib", "uninstallTuning", { vehicle = trF.id, part = "wrecker_Engine" })
+    wF:setInventoryItem(item)
+    check(noItem == "CARRIER_PART", "拖吊零件的物品被拿掉後仍擋載貨零件（只看載著受保護紀錄）")
+    local okA = un(ST, trA2, "ATA2VehicleWrecker")
+    check(cp(ST, "commonlib", "uninstallTuning", { vehicle = trA2.id, part = "ATA2VehicleWrecker" }) == "CARRIER_PART"
+        and okA == false, "拖車紀錄結束、仍載著受保護的車：誰都不能動拖吊零件（指令與 adapter）")
+    local args = { vehicle = trF.id, part = "wrecker_Engine" }
+    fire("OnClientCommand", "commonlib", "uninstallTuning", OW, args)
+    check(args.vehicle == nil and args.part == nil, "防火牆拒絕後清掉參數，處理器拿不到車")
+    check(cp(OW, "vehicle", "remove", { vehicle = trF.id }) == "CARRIER_NOT_EMPTY"
+        and cp(OW, "vro_salvage", "removeVehicle", { vehicle = trF.id }) == "CARRIER_NOT_EMPTY"
+        and cp(ST, "vehicle", "remove", { vehicle = trF.id }) == "NOT_AUTHORIZED"
+        and cp(ST, "vro_salvage", "removeVehicle", { vehicle = trA2.id }) == "CARRIER_NOT_EMPTY"
+        and cp(OW, "vehicle", "remove", { vehicle = trRc.id }) == "ALLOW",
+        "移除整台載著受保護紀錄的拖車：連車主也擋（CARRIER_NOT_EMPTY）；陌生人先判權限；空拖車照常")
+end
 wF:setInventoryItem(nil)
 check(send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF2.id }) ~= nil and carF2.removed,
     "拖吊零件沒有物品（紀錄記的拖車編號被別台拖車用了）：照常裝")

@@ -101,6 +101,25 @@ function CG.trailerFull(tr)
     return false
 end
 
+-- 拖車載著受保護紀錄時，拖吊零件與載貨零件（wrecker_*，卸車時用來還原那台車）不能動，連車主與管理員也擋（CARRIER_PART），
+-- 先卸車。判準同 CG.trailerFull 的「載著受保護紀錄」，不看拖吊零件有沒有物品。adapter（G.decide）與指令防火牆共用；
+-- 字串比對在前，平常的零件不會查 carriedBy
+function CG.cargoPart(v, id)
+    return type(id) == "string" and (id == WRECKERS[1] or id == WRECKERS[2] or id:sub(1, 8) == "wrecker_")
+        and #MVM.Own.carriedBy(v) > 0
+end
+
+-- 指令參數裡的零件 id：字串值，或表的鍵（damnlib 的 conditions 以零件 id 為鍵）
+local function cargoArg(v, args)
+    for _, x in pairs(args) do
+        if CG.cargoPart(v, x) then return true end
+        if type(x) == "table" then
+            for k in pairs(x) do if CG.cargoPart(v, k) then return true end end
+        end
+    end
+    return false
+end
+
 -- 裝車：拖車與被裝的車各要 TOW；受保護時以拖車為錨點量距離、被裝的車也要在拖車附近。被裝的車自己還載著受保護的紀錄
 -- （拖車再被裝上另一台拖車）一律拒絕：卸下時那些紀錄找不到原拖車。check 在權限與距離都通過後才判（沒權限的人只看到
 -- NOT_AUTHORIZED）：拖車已載著受保護紀錄（CARRIER_FULL），以及 mark 的 CG.loadRefusal（RECOVERY_REQUIRED、CARRIER_UNBOUND）。
@@ -125,6 +144,16 @@ local function unload(carried, x, y, z)
         if tr and carried then for _, rec in ipairs(MVM.Own.carriedBy(tr)) do out[#out + 1] = { rec = rec, action = "TOW" } end end
         out.anchor = tr
         if x then out.spawn = { a[x], a[y], z and a[z] } end
+        return out
+    end
+end
+
+-- 移除整台車：要 MANAGE；載著受保護紀錄的拖車連車主與管理員也不能移除（CARRIER_NOT_EMPTY，同管理頁刪車），先卸車
+local function removal(field)
+    return function(_, a)
+        local v = veh(a[field])
+        local out = { { vehicle = v, action = "MANAGE" } }
+        out.check = function() return v and #MVM.Own.carriedBy(v) > 0 and "CARRIER_NOT_EMPTY" or nil end
         return out
     end
 end
@@ -198,7 +227,7 @@ local RULES = {
         end,
         detachTrailer = tows("vehicle"), detachTrailerSpontaneous = tows("vehicle"), -- :344-360
         setHSV = one("REPAIR"), setSkinIndex = one("REPAIR"), setBloodIntensity = one("REPAIR"), -- :270-277,371-389
-        remove = one("MANAGE"), -- :303-310 移除整台車
+        remove = removal("vehicle"), -- :303-310 移除整台車
         configHeadlight = one("REPAIR"), -- :312-328 頭燈角度（同修理類動作）
         -- :82-90 沒有車輛 id：處理器用送的人坐的車。同鎖後車廂門的動作（doorAction）；不在車上＝沒有目標
         setTrunkLocked = function(p)
@@ -263,7 +292,7 @@ local RULES = {
         setLightbarLightsMode = lightbar, setLightbarSirenMode = lightbar,
     },
     -- 整車拆解子 MOD 42/media/lua/server/VRO_SalvageCommands.lua:218-233：移除整台車（ISVehicleSalvage.lua:163 最後送），同 vehicle.remove
-    vro_salvage = { removeVehicle = one("MANAGE") },
+    vro_salvage = { removeVehicle = removal("vehicle") },
     -- Project RV Interior（Workshop 3543229299）42/media/lua/server/RVServerMP_V3.lua:379-392：進車內房間，要 CARGO
     -- （房間裡的容器比照後車廂；坐在車上的人也一樣）。目標是送指令的人所在或身旁的車（同處理器的找法，:20-33），
     -- 指令指定的車另列一個目標；同一台只列一次（越權稽核不重複寫）
@@ -326,6 +355,9 @@ function CG.decide(rule, module, command, player, args)
             return false, "TOO_FAR"
         end
         if spawn and not CG.within(anchor, spawn[1], spawn[2], spawn[3], CG.LAUNCH_NEAR) then return false, "BAD_POS" end
+    end
+    for _, t in ipairs(targets) do
+        if t.vehicle and cargoArg(t.vehicle, args) then return false, "CARRIER_PART" end
     end
     local why = targets.check and targets.check() or nil
     if why then return false, why end
