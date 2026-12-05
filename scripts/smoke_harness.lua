@@ -5334,13 +5334,12 @@ do
     reuse.removed = true
     O.R.status = "RECOVERY_REQUIRED"
     local back = vehicle(5908, 59002, 79002, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
-    back.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
-    back.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
+    back.parts.ATAVehicleWrecker.md.scriptName = "CarNormal" -- 第一型、物品不見（本版之前被拆）：拖吊零件仍記著那台車
     back.parts.ATAVehicleWrecker.md.keyId = 79001
     local backN, backP = #O.carriedBy(back), cp(ST, "commonlib", "uninstallTuning", { vehicle = back.id, part = "wrecker_Engine" })
     O.R.status = "READY"
     back.removed = true
-    check(backN == 1 and backP == "CARRIER_PART", "載貨拖車以原編號回來、帳本不能寫還沒接回：照算載著，載貨零件照擋")
+    check(backN == 1 and backP == "CARRIER_PART", "載貨拖車以原編號回來、帳本不能寫還沒接回（第一型物品不見、記著那台車）：照算載著，載貨零件照擋")
     -- 舊編號給了別台、那台被綁定：解除綁定不被舊貨擋（CARRIER_HAS_CARGO 也只認這台）
     local reuse2 = vehicle(5909, 59002, 79009, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
     local a2 = claim(PK, reuse2)
@@ -5359,6 +5358,13 @@ do
     twin.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
     twin.parts.ATAVehicleWrecker.md.keyId = 79999
     check(#O.carriedBy(twin) == 0, "三欄位相同的別台載著另一台車（記的 keyId 不同）：不算載著這筆")
+    twin.parts.ATAVehicleWrecker.md.keyId = 79001
+    twin.parts.ATAVehicleWrecker.md.scriptName = "OtherCar"
+    local twinOther = #O.carriedBy(twin)
+    twin.parts.ATAVehicleWrecker:setInventoryItem(nil)
+    twin.parts.ATAVehicleWrecker.md.scriptName = "CarNormal"
+    check(twinOther == 0 and #O.carriedBy(twin) == 1,
+        "三欄位相同的別台記著同一個 keyId：車型不同不算；車型也同（第一型卸過同一台車，分不出）照算")
     twin.removed = true
     -- 第二型拖吊車卸車只看 scriptName：物品不見了、還記著車型（車還在上面）照擋移除，卸車清掉後照常
     local t2C = vehicle(5911, 59011, 79011, "Base.CarNormal", 1, 1)
@@ -5374,14 +5380,18 @@ do
         "第二型拖吊車：物品不見了、還記著車型照擋移除與再裝一台；卸車清掉車型後照常")
     t2X.removed = true
     t2.removed = true
-    -- 載著受保護車的拖車收進膠囊後紀錄結束（閒置到期、管理員釋出），以原編號放回、被重新綁定：拖車自己記著那台車，照算載著
+    -- 載著受保護車的拖車收進膠囊：紀錄不能結束（回報遺失、管理員釋出都擋）。舊版允許結束，以原編號放回、被重新綁定時，拖車自己記著那台車，照算載著
     local rbC = vehicle(5914, 59014, 79014, "Base.CarNormal", 1, 1)
     local rbT = vehicle(5915, 59015, 79015, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
     local cRb, tRb = claim(PK, rbC), claim(PK, rbT)
     O.noteLoad(rbT, rbC)
     rbC:permanentlyRemove()
     rbT:permanentlyRemove()
-    O.setState(rec(tRb.oid), "RELEASED", "TEST")
+    local rTo = rec(tRb.oid)
+    local lostT, relT = cmd(PK, "reportLost", { expectedOid = tRb.oid }), cmd(FA, "adminRecover", { expectedOid = tRb.oid, op = "RELEASE" })
+    check(O.hasCargo(rTo) and lostT.reason == "CARRIER_HAS_CARGO" and relT.reason == "CARRIER_HAS_CARGO" and rTo.recordState == "ACTIVE",
+        "收著的拖車載著受保護的車：回報遺失、管理員釋出都擋（CARRIER_HAS_CARGO），紀錄不結束")
+    O.setState(rTo, "RELEASED", "TEST")
     local rbBack = vehicle(5916, 59015, 79015, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
     rbBack.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
     rbBack.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"

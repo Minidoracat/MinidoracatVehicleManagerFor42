@@ -1135,19 +1135,43 @@ function O.moveCargo(from, to)
     end
 end
 
--- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上。貨記下的拖車紀錄（carrierOid）沒記（舊版只記編號）、還在世界上或在
--- 世界上結束照算。那筆紀錄自己也移出世界了（例：載著車收進膠囊）：三欄位不同就是重啟後拿到回收舊編號的別台；相同時多半是
--- 同一台（以原編號回來，帳本不能寫或紀錄已結束時不接回、可能又被重新綁定），但 Autotsar 裝車會把被載車的 keyId 寫到拖車上，
--- 卸過同一台車的另一台拖車三欄位也一樣，所以 Autotsar 拖車看它自己記著的貨：有載貨記號、拖吊零件記的 keyId 是這台車的
--- （ATAISLoadVehicle.lua:358、:402）。trailerOf：取這台拖車（hasCargo 要時才找）
-local function aboard(r, trailerOf, sqlId, keyId, script)
+-- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上：true 算、false 不算、nil 要看拖車自己記的貨（holds）。貨記下的拖車紀錄
+-- （carrierOid）沒記（舊版只記編號）、還在世界上或在世界上結束照算。那筆紀錄自己也移出世界了（例：載著車收進膠囊）：三欄位不同
+-- 就是重啟後拿到回收舊編號的別台；相同時多半是同一台（以原編號回來，帳本不能寫或紀錄已結束時不接回、可能又被重新綁定），但
+-- Autotsar 裝車會把被載車的 keyId 寫到拖車上，卸過同一台車的另一台拖車三欄位也一樣
+local function aboard(r, sqlId, keyId, script)
     local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
     if carrier == nil or carrier.removedAtMs == nil then return true end
     if carrier.removedSqlId ~= sqlId or carrier.keyIdHint ~= keyId or carrier.vehicleScript ~= script then return false end
-    local tr = trailerOf()
-    local w = tr and (tr:getPartById("ATAVehicleWrecker") or tr:getPartById("ATA2VehicleWrecker"))
-    if w == nil then return true end
-    return MVM.carriesVehicle(tr) and w:hasModData() and rawget(w:getModData(), "keyId") == r.keyIdHint
+    return nil
+end
+
+-- 拖吊零件記的車型是短名（VehicleScript:getName），帳本記完整名稱
+local function sameScript(short, full)
+    if short == nil then return true end
+    return type(short) == "string" and (short == full or full:sub(-#short - 1) == "." .. short)
+end
+
+-- 拖車 tr 自己記著的貨是不是 r：拖吊零件記的 keyId 與車型對得上（裝車時寫，ATAISLoadVehicle.lua:354-358、:395-402）。第一型卸車
+-- 只拿掉物品、其他照留（ATAISLaunchVehicle.lua:96），分不出卸過還是物品被拆，記著就照算；第二型卸車清掉 keyId 與車型（:550-556）。
+-- 記著別台的貨就不算；都沒記 keyId（舊版 tsarslib）時看載貨記號。不是 Autotsar 或找不到車照算
+local WRECKERS = { "ATAVehicleWrecker", "ATA2VehicleWrecker" }
+local function holds(tr, r)
+    if tr == nil then return true end
+    local seen, other = false, false
+    for _, id in ipairs(WRECKERS) do
+        local w = tr:getPartById(id)
+        if w ~= nil then
+            seen = true
+            local md = w:hasModData() and w:getModData() or nil
+            local k = md and rawget(md, "keyId")
+            if k ~= nil then
+                if k == r.keyIdHint and sameScript(rawget(md, "scriptName"), r.vehicleScript) then return true end
+                other = true
+            end
+        end
+    end
+    return not seen or not other and MVM.carriesVehicle(tr)
 end
 
 -- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）
@@ -1157,9 +1181,12 @@ function O.carriedBy(trailer)
     local st = O.state()
     if st ~= nil then O.lookup(trailer) end
     local sqlId, keyId, script = native(trailer)
-    local function self() return trailer end
     for _, rec in pairs(R.outOfWorld) do
-        if rec.carrierSqlId == sqlId and (st == nil or aboard(rec, self, sqlId, keyId, script)) then out[#out + 1] = rec end
+        if rec.carrierSqlId == sqlId then
+            local on = st == nil or aboard(rec, sqlId, keyId, script)
+            if on == nil then on = holds(trailer, rec) end
+            if on then out[#out + 1] = rec end
+        end
     end
     return out
 end
@@ -1178,14 +1205,37 @@ function O.findLoaded(rec)
     return nil
 end
 
--- 這筆紀錄的車（仍在世界上）載著受保護紀錄：結束它會留下沒綁定、卻載著受保護車的拖車（整台能被掛走），
--- 解除綁定、回報遺失、管理員釋出都拒絕（CARRIER_HAS_CARGO），待釋放到期也先不結束
-function O.hasCargo(rec)
-    if rec.removedAtMs then return false end
-    local v = false
-    local function loaded() if v == false then v = O.findLoaded(rec) end return v end
+-- 這筆（移出世界的拖車）載著別筆受保護紀錄：換手會留下沒綁定、卻載著受保護車的拖車（同 O.hasCargo）。
+-- 載貨時拖車紀錄還在（可授權）就只認它；不在（拖車那時沒綁定、之後原地轉讓或結束）才退回比 sqlId，寧可多擋
+local function carrying(rec)
+    local st = O.state()
     for _, r in pairs(R.outOfWorld) do
-        if r.carrierSqlId == rec.sqlIdHint and aboard(r, loaded, rec.sqlIdHint, rec.keyIdHint, rec.vehicleScript) then return true end
+        if r ~= rec then
+            local carrier = r.carrierOid and st.recordsByOid[r.carrierOid]
+            if carrier and O.AUTHORIZABLE[carrier.recordState] then
+                if carrier == rec then return true end
+            elseif rec.removedSqlId ~= nil and r.carrierSqlId == rec.removedSqlId then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- 這筆紀錄的車載著受保護紀錄：結束它會留下沒綁定、卻載著受保護車的拖車（整台能被掛走；收著的拖車放回時拿到新編號，貨就對不上），
+-- 解除綁定、回報遺失、管理員釋出都拒絕（CARRIER_HAS_CARGO），待釋放、閒置與租用保留到期也先不結束
+function O.hasCargo(rec)
+    if rec.removedAtMs then return carrying(rec) end
+    local v = false -- 這筆的車：要看拖車自己記的貨時才找，最多找一次
+    for _, r in pairs(R.outOfWorld) do
+        if r.carrierSqlId == rec.sqlIdHint then
+            local on = aboard(r, rec.sqlIdHint, rec.keyIdHint, rec.vehicleScript)
+            if on == nil then
+                if v == false then v = O.findLoaded(rec) end
+                on = holds(v, r)
+            end
+            if on then return true end
+        end
     end
     return false
 end
@@ -1399,23 +1449,6 @@ local function storedRecord(stored)
         if storedMatch(rec, e.w, stored) and O.AUTHORIZABLE[rec.recordState] and rec.removedAtMs then return rec, e.md end
     end
     return nil, nil, list
-end
-
--- 這筆（移出世界的拖車）載著別筆受保護紀錄：換手會留下沒綁定、卻載著受保護車的拖車（同 O.hasCargo）。
--- 載貨時拖車紀錄還在（可授權）就只認它；不在（拖車那時沒綁定、之後原地轉讓或結束）才退回比 sqlId，寧可多擋
-local function carrying(rec)
-    local st = O.state()
-    for _, r in pairs(R.outOfWorld) do
-        if r ~= rec then
-            local carrier = r.carrierOid and st.recordsByOid[r.carrierOid]
-            if carrier and O.AUTHORIZABLE[carrier.recordState] then
-                if carrier == rec then return true end
-            elseif rec.removedSqlId ~= nil and r.carrierSqlId == rec.removedSqlId then
-                return true
-            end
-        end
-    end
-    return false
 end
 
 -- script 要是完整車型（getScriptName）：短名對不上任何紀錄，會變成「沒綁定」放行（同 canTrackKeyId）
