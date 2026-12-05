@@ -357,6 +357,9 @@ local function witnessOf(vehicle)
     return w
 end
 
+-- 這台車的見證下次重讀：快取可能還是 1 秒內綁定前的（拆解偵測到載貨、要決定提示時用）
+function MVM.forgetWitness(vehicle) witnessCache[vehicle] = nil end
+
 -- 這台車公開給所有人的動作（伺服器公開表；沒有＝0）
 function MVM.clientPublicBits(playerNum, oid)
     local who = principal(playerNum)

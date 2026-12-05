@@ -138,7 +138,8 @@ function MVM.guardThirdParty()
     -- 車主拆自己綁定的空車要先解除綁定，否則車移除後紀錄留成「不在場」、照算名額
     local function carrying(a)
         if a.vehicle == nil or not MVM.carriesVehicle(a.vehicle) then return false end
-        -- 權限照當下看（開拆後才被別人綁定的也一樣）：沒有權限的人只說受保護
+        -- 權限照當下看（開拆後才被別人綁定的也一樣，見證重讀）：沒有權限的人只說受保護
+        MVM.forgetWitness(a.vehicle)
         local row = MVM.clientProjection(a.character:getPlayerNum(), a.vehicle)
         if (row ~= nil and row.role == "OWNER") or allowed(a.character, a.vehicle, "MANAGE") then
             a._mvmText = getText("IGUI_MVM_Reason_CARRIER_NOT_EMPTY")

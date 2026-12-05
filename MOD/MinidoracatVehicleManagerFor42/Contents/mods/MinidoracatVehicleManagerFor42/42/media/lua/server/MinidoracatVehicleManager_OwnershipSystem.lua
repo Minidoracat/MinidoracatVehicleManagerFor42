@@ -1135,25 +1135,31 @@ function O.moveCargo(from, to)
     end
 end
 
--- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上。live：伺服器認得的這台的紀錄（沒有就 nil）。
--- 貨記下的拖車紀錄（carrierOid）還在世界上（就是 live）、已結束或沒記（舊版只記編號）照算。那筆紀錄自己也移出世界了（例：
--- 載著車收進膠囊）：這台有自己的紀錄就是別台（兩台拖車載過同一台車時 keyId 會一樣，三欄位分不出）；沒有紀錄時三欄位相同
--- 才算同一台（以原編號回來、帳本不能寫時不接回），不同就是重啟後拿到回收舊編號的別台
-local function aboard(r, live, sqlId, keyId, script)
+-- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上。貨記下的拖車紀錄（carrierOid）沒記（舊版只記編號）、還在世界上或在
+-- 世界上結束照算。那筆紀錄自己也移出世界了（例：載著車收進膠囊）：三欄位不同就是重啟後拿到回收舊編號的別台；相同時多半是
+-- 同一台（以原編號回來，帳本不能寫或紀錄已結束時不接回、可能又被重新綁定），但 Autotsar 裝車會把被載車的 keyId 寫到拖車上，
+-- 卸過同一台車的另一台拖車三欄位也一樣，所以 Autotsar 拖車看它自己記著的貨：有載貨記號、拖吊零件記的 keyId 是這台車的
+-- （ATAISLoadVehicle.lua:358、:402）。trailerOf：取這台拖車（hasCargo 要時才找）
+local function aboard(r, trailerOf, sqlId, keyId, script)
     local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
     if carrier == nil or carrier.removedAtMs == nil then return true end
-    return live == nil and carrier.removedSqlId == sqlId and carrier.keyIdHint == keyId and carrier.vehicleScript == script
+    if carrier.removedSqlId ~= sqlId or carrier.keyIdHint ~= keyId or carrier.vehicleScript ~= script then return false end
+    local tr = trailerOf()
+    local w = tr and (tr:getPartById("ATAVehicleWrecker") or tr:getPartById("ATA2VehicleWrecker"))
+    if w == nil then return true end
+    return MVM.carriesVehicle(tr) and w:hasModData() and rawget(w:getModData(), "keyId") == r.keyIdHint
 end
 
 -- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）
 function O.carriedBy(trailer)
     local out = {}
     if trailer == nil then return out end
-    local st, verdict, live = O.state(), nil, nil
-    if st ~= nil then verdict, live = O.lookup(trailer) end
+    local st = O.state()
+    if st ~= nil then O.lookup(trailer) end
     local sqlId, keyId, script = native(trailer)
+    local function self() return trailer end
     for _, rec in pairs(R.outOfWorld) do
-        if rec.carrierSqlId == sqlId and (st == nil or aboard(rec, live, sqlId, keyId, script)) then out[#out + 1] = rec end
+        if rec.carrierSqlId == sqlId and (st == nil or aboard(rec, self, sqlId, keyId, script)) then out[#out + 1] = rec end
     end
     return out
 end
@@ -1176,8 +1182,10 @@ end
 -- 解除綁定、回報遺失、管理員釋出都拒絕（CARRIER_HAS_CARGO），待釋放到期也先不結束
 function O.hasCargo(rec)
     if rec.removedAtMs then return false end
+    local v = false
+    local function loaded() if v == false then v = O.findLoaded(rec) end return v end
     for _, r in pairs(R.outOfWorld) do
-        if r.carrierSqlId == rec.sqlIdHint and aboard(r, rec, rec.sqlIdHint, rec.keyIdHint, rec.vehicleScript) then return true end
+        if r.carrierSqlId == rec.sqlIdHint and aboard(r, loaded, rec.sqlIdHint, rec.keyIdHint, rec.vehicleScript) then return true end
     end
     return false
 end

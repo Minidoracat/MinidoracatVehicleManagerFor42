@@ -88,17 +88,16 @@ function CG.loadRefusal(tr, v)
     return nil
 end
 
--- Autotsar 拖車只有一格（ATAVehicleWrecker／ATA2VehicleWrecker 有物品＝載著車）：載著受保護紀錄時不能再裝別台，連車主也擋
--- （CARRIER_FULL）；載的不是受保護的車照原版，MSW 多槽拖車沒有這兩個零件。指令防火牆的 load 與 Autotsar 裝車 adapter 共用，
--- 都在權限與距離通過後才判
+-- Autotsar 拖車只有一格（拖吊零件記著一台車：第一型看物品；第二型卸車只讀記下的車型，物品不見了也看 scriptName，
+-- 同 MVM.carriesVehicle）：載著受保護紀錄時不能再裝別台，連車主也擋（CARRIER_FULL）；載的不是受保護的車照原版，MSW 多槽拖車
+-- 沒有這兩個零件。指令防火牆的 load 與 Autotsar 裝車 adapter 共用，都在權限與距離通過後才判
 local WRECKERS = { "ATAVehicleWrecker", "ATA2VehicleWrecker" }
 function CG.trailerFull(tr)
     if not tr then return false end -- nil 或 BAD（交給 decide 回 BAD_ID）
-    for _, id in ipairs(WRECKERS) do
-        local w = tr:getPartById(id)
-        if w ~= nil and w:getInventoryItem() ~= nil then return #MVM.Own.carriedBy(tr) > 0 end
-    end
-    return false
+    local w1, w2 = tr:getPartById(WRECKERS[1]), tr:getPartById(WRECKERS[2])
+    local full = w1 ~= nil and w1:getInventoryItem() ~= nil
+        or w2 ~= nil and (w2:getInventoryItem() ~= nil or w2:hasModData() and rawget(w2:getModData(), "scriptName") ~= nil)
+    return full and #MVM.Own.carriedBy(tr) > 0
 end
 
 -- 拖車載著受保護紀錄時，拖吊零件與載貨零件（wrecker_*，卸車時用來還原那台車）不能動，連車主與管理員也擋（CARRIER_PART），

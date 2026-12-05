@@ -4420,7 +4420,6 @@ do -- Vehicle Repair Overhaul：整車拆解要 MANAGE、車主要先解除綁�
     local fa = setmetatable({ character = me, vehicle = flip }, { __index = ISVehicleSalvage })
     local fBefore = fa:isValid()
     carry(flip, { oid = "kFlip" })
-    MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt", seq = 2, removes = {}, upserts = {} }) -- 客戶端收到變化：清見證快取
     flip.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
     flip.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
     told = nil
@@ -4433,7 +4432,7 @@ do -- Vehicle Repair Overhaul：整車拆解要 MANAGE、車主要先解除綁�
         return t
     end
     local mineL, theirsL = loadedTr(77, "kMyLoaded"), loadedTr(78, "kTheirLoaded")
-    MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt", seq = 3, removes = {},
+    MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt", seq = 2, removes = {},
         upserts = { { oid = "kMyLoaded", role = "OWNER", state = "ACTIVE" } } })
     local mineR = not salvage(mineL) and told == "IGUI_MVM_Reason_CARRIER_NOT_EMPTY"
     check(mineR and not salvage(theirsL) and told == "IGUI_MVM_Protected",
@@ -5313,7 +5312,7 @@ do
     O.carriedBy = realCB
     check(many == "ALLOW" and nCB == 1, "一次點名好幾個載貨零件、拖車沒載受保護的車：只查一次載貨")
     -- 載著受保護車的拖車自己也移出世界（例：收進膠囊），重啟後舊編號回收給別台
-    O.mapSet("quotaOverrides", "cpk", 8)
+    O.mapSet("quotaOverrides", "cpk", 10)
     local PK = player("cpk", 1, 1)
     local pkC = vehicle(5901, 59001, 79001, "Base.CarNormal", 1, 1)
     local pkT = vehicle(5902, 59002, 79002, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
@@ -5335,6 +5334,9 @@ do
     reuse.removed = true
     O.R.status = "RECOVERY_REQUIRED"
     local back = vehicle(5908, 59002, 79002, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
+    back.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
+    back.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
+    back.parts.ATAVehicleWrecker.md.keyId = 79001
     local backN, backP = #O.carriedBy(back), cp(ST, "commonlib", "uninstallTuning", { vehicle = back.id, part = "wrecker_Engine" })
     O.R.status = "READY"
     back.removed = true
@@ -5346,13 +5348,17 @@ do
     local un2 = r2 and not O.hasCargo(r2) and cmd(PK, "unclaim", { vehicleId = reuse2.id, expectedOid = r2.oid, expectedEpoch = r2.epoch })
     check(un2 and un2.ok, "舊編號給了別台、那台被綁定：不算載著，解除綁定照常")
     reuse2.removed = true
-    -- 舊編號給了車型、keyId 也相同的別台（兩台拖車載過同一台車，keyId 會一樣），那台有自己的紀錄：看紀錄，不算載著
+    -- 舊編號給了車型、keyId 也相同的別台（兩台拖車載過同一台車，keyId 會一樣），那台有自己的紀錄：看拖車自己記的貨
     local twin = vehicle(5910, 59002, 79002, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
     local a3 = claim(PK, twin)
     local r3 = a3 and a3.ok and rec(a3.oid)
     local twinN, twinP = #O.carriedBy(twin), cp(PK, "commonlib", "uninstallTuning", { vehicle = twin.id, part = "wrecker_Engine" })
     local un3 = r3 and not O.hasCargo(r3) and cmd(PK, "unclaim", { vehicleId = twin.id, expectedOid = r3.oid, expectedEpoch = r3.epoch })
-    check(twinN == 0 and twinP == "ALLOW" and un3 and un3.ok, "舊編號給了三欄位都相同、但有自己紀錄的別台：不算載著，拆零件與解除綁定照常")
+    check(twinN == 0 and twinP == "ALLOW" and un3 and un3.ok, "舊編號給了三欄位都相同的別台（已卸空）：不算載著，拆零件與解除綁定照常")
+    twin.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
+    twin.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
+    twin.parts.ATAVehicleWrecker.md.keyId = 79999
+    check(#O.carriedBy(twin) == 0, "三欄位相同的別台載著另一台車（記的 keyId 不同）：不算載著這筆")
     twin.removed = true
     -- 第二型拖吊車卸車只看 scriptName：物品不見了、還記著車型（車還在上面）照擋移除，卸車清掉後照常
     local t2C = vehicle(5911, 59011, 79011, "Base.CarNormal", 1, 1)
@@ -5361,11 +5367,33 @@ do
     O.noteLoad(t2, t2C)
     t2C:permanentlyRemove()
     t2.parts.ATA2VehicleWrecker.md.scriptName = "Base.CarNormal"
-    local t2Kept = cp(PK, "vehicle", "remove", { vehicle = t2.id })
+    local t2X = vehicle(5917, 59017, 79017, "Base.CarNormal", 1, 1)
+    local t2Kept, t2Full = cp(PK, "vehicle", "remove", { vehicle = t2.id }), cp(PK, "commonlib", "loadVehicle", { trailer = t2.id, vehicle = t2X.id })
     t2.parts.ATA2VehicleWrecker.md.scriptName = nil
-    check(okT2 and t2Kept == "CARRIER_NOT_EMPTY" and cp(PK, "vehicle", "remove", { vehicle = t2.id }) == "ALLOW",
-        "第二型拖吊車：物品不見了、還記著車型照擋移除；卸車清掉車型後照常")
+    check(okT2 and t2Kept == "CARRIER_NOT_EMPTY" and t2Full == "CARRIER_FULL" and cp(PK, "vehicle", "remove", { vehicle = t2.id }) == "ALLOW",
+        "第二型拖吊車：物品不見了、還記著車型照擋移除與再裝一台；卸車清掉車型後照常")
+    t2X.removed = true
     t2.removed = true
+    -- 載著受保護車的拖車收進膠囊後紀錄結束（閒置到期、管理員釋出），以原編號放回、被重新綁定：拖車自己記著那台車，照算載著
+    local rbC = vehicle(5914, 59014, 79014, "Base.CarNormal", 1, 1)
+    local rbT = vehicle(5915, 59015, 79015, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
+    local cRb, tRb = claim(PK, rbC), claim(PK, rbT)
+    O.noteLoad(rbT, rbC)
+    rbC:permanentlyRemove()
+    rbT:permanentlyRemove()
+    O.setState(rec(tRb.oid), "RELEASED", "TEST")
+    local rbBack = vehicle(5916, 59015, 79015, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
+    rbBack.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
+    rbBack.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
+    rbBack.parts.ATAVehicleWrecker.md.keyId = 79014
+    local aRb = claim(PK, rbBack)
+    local rRb = aRb and aRb.ok and rec(aRb.oid)
+    local unRb = rRb and cmd(PK, "unclaim", { vehicleId = rbBack.id, expectedOid = rRb.oid, expectedEpoch = rRb.epoch })
+    check(cRb.ok and tRb.ok and rRb and #O.carriedBy(rbBack) == 1 and O.hasCargo(rRb) and unRb and not unRb.ok
+        and cp(PK, "commonlib", "uninstallTuning", { vehicle = rbBack.id, part = "wrecker_Engine" }) == "CARRIER_PART"
+        and cp(PK, "vehicle", "remove", { vehicle = rbBack.id }) == "CARRIER_NOT_EMPTY",
+        "載貨拖車收著時紀錄結束、以原編號放回又被重新綁定：拖車記著那台車，照算載著（載貨零件、移除、解除綁定都擋）")
+    rbBack.removed = true
     -- 載的是沒綁定的車（拖車 MOD 記號在、帳本沒記）：照原版移除
     local loose = vehicle(5913, 59013, 79013, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
     loose.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
