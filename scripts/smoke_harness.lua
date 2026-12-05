@@ -9056,25 +9056,31 @@ check(rCF.carrierSqlId == 7664 and onF == 0 and packedF == rOT.oid and rCF.carri
     "貨記下的拖車紀錄缺鑰匙、同號空拖吊車收起又換號放回：不算載著，貨不接過去、編號不跟著搬")
 end
 do
--- 舊版的貨（只記 sqlId）鑰匙壞了（不是整數，開服重建索引時隔離）：真正載著車的拖吊車收起又換號放回，貨照樣跟著、照算載著
+-- 舊版的貨（只記 sqlId）鑰匙壞了（不是整數，開服重建索引時隔離）：真正載著車的拖吊車收起又換號放回，貨照樣跟著、照算載著。
+-- 照 Autotsar 的做法，裝車後拖車自己也換成被載車的鑰匙（KEYID_TOW），收起時拖車紀錄先進移出清單、不能被當成這一格的貨
 local trlG = vehicle(268, 7668, 76068, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
 trlG.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
 trlG.parts.ATAVehicleWrecker.md.scriptName, trlG.parts.ATAVehicleWrecker.md.keyId = "Base.CarNormal", 76069
 local rTG = rec(claim(SE, trlG).oid)
 local cargoG, rCG = claimed(SE, 269, 7669, 76069)
-pack(cargoG)
-rCG.carrierSqlId, rCG.keyIdHint, rCG.recordState = 7668, "76069", "QUARANTINED"
+O.noteLoad(trlG, cargoG)
+O.onPermanentlyRemove(cargoG)
+cargoG.removed = true
+trlG.keyId = 76069
+O.lookup(trlG)
+local keyedG = rTG.keyIdHint == 76069
+rCG.carrierOid, rCG.carrierSqlId, rCG.keyIdHint, rCG.recordState = nil, 7668, "76069", "QUARANTINED"
 local sTG = pack(trlG)
 local packedG = rCG.carrierOid
 nextSql = nextSql + 1
-local backG = vehicle(270, nextSql, 76068, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
+local backG = vehicle(270, nextSql, 76069, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
 backG.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
 for pid, md in pairs(sTG.parts) do backG.parts[pid].md = deepcopy(md) end
 O.lookup(backG)
 local onG = #O.carriedBy(backG)
 rCG.keyIdHint, rCG.recordState = 76069, "ACTIVE"
-check(packedG == rTG.oid and rTG.sqlIdHint == backG.sqlId and rCG.carrierSqlId == backG.sqlId and onG == 1,
-    "舊版的貨紀錄缺鑰匙（隔離）：真正的拖吊車收起又換號放回，貨照樣跟著、照算載著")
+check(keyedG and packedG == rTG.oid and rTG.sqlIdHint == backG.sqlId and rCG.carrierSqlId == backG.sqlId and onG == 1,
+    "舊版的貨鑰匙壞了（隔離）：拖車也換成那把鑰匙，真正的拖吊車收起又換號放回，貨照樣跟著、照算載著")
 end
 do
 -- 舊版的貨鑰匙壞了（隔離）時不接的三種：空拖吊車（只留著舊鑰匙）、載著別種車型、這一格已有確認的貨
@@ -9100,11 +9106,13 @@ local cJ, rCJ = claimed(SE, 276, 7676, 76076)
 O.noteLoad(trJ, cJ)
 O.onPermanentlyRemove(cJ)
 cJ.removed = true
+trJ.keyId = 76076
+O.lookup(trJ)
 local wJ = weak(277, 7677, 76077, 7675)
 pack(trH)
 pack(trI)
 pack(trJ)
-check(wH.carrierOid == nil and wI.carrierOid == nil and wJ.carrierOid == nil and rCJ.carrierOid == rTJ.oid,
+check(wH.carrierOid == nil and wI.carrierOid == nil and wJ.carrierOid == nil and rCJ.carrierOid == rTJ.oid and rTJ.keyIdHint == 76076,
     "舊版的貨鑰匙壞了（隔離）：空拖吊車、載著別種車型、這一格已有確認的貨，收起來時都不接")
 for _, r in ipairs({ wH, wI, wJ, rTH, rTI, rTJ, rCJ }) do O.setState(r, "RELEASED", "TEST") end -- 不佔後面案例的名額
 O.mapSet("quotaOverrides", "pseller", 30)

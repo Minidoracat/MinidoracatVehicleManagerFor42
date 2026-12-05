@@ -714,11 +714,12 @@ end
 -- 拖車 tr 自己記著的貨是不是 r：拖吊零件記的 keyId 與車型對得上（裝車時寫，ATAISLoadVehicle.lua:354-358、:395-402）。第一型卸車
 -- 只拿掉物品、其他照留（ATAISLaunchVehicle.lua:96），分不出卸過還是物品被拆，記著就照算；第二型卸車清掉 keyId 與車型（:550-556）。
 -- 記著別台的貨就不算；都沒記 keyId（舊版 tsarslib）時看載貨記號。貨的紀錄鑰匙壞了（隔離的壞紀錄，同 rebuildIndex 的判斷）比不了
--- 鑰匙：零件記的車型不同、或那把鑰匙是別筆移出世界的貨（這一格已有確認的貨）就不算，其餘看載貨記號。不是 Autotsar 或找不到車照算
+-- 鑰匙：零件記的車型不同、或同一台拖車上已有記著那把鑰匙的貨（這一格已有確認的貨）就不算，其餘看載貨記號。拖車自己的紀錄
+-- 裝車後也是那把鑰匙（KEYID_TOW），所以要比載在哪台。不是 Autotsar 或找不到車照算
 local WRECKERS = { "ATAVehicleWrecker", "ATA2VehicleWrecker" }
 local function keyTaken(k, r)
     for _, o in pairs(R.outOfWorld) do
-        if o ~= r and o.keyIdHint == k then return true end
+        if o ~= r and o.keyIdHint == k and o.carrierSqlId ~= nil and o.carrierSqlId == r.carrierSqlId then return true end
     end
     return false
 end
