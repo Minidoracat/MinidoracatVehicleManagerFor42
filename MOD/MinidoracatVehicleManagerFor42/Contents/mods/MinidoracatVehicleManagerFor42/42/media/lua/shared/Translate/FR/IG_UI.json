@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "Revendiquez d'abord cette remorque pour y charger un véhicule (elle utilise 1 emplacement)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "Ce véhicule transporte encore des véhicules revendiqués. Déchargez-les avant de le libérer.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "Ce véhicule transporte encore des véhicules revendiqués. Déchargez-les avant de le charger sur une remorque.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "Cette remorque transporte déjà un véhicule revendiqué. Déchargez-le avant d'en charger un autre.",
     "IGUI_MVM_Reason_NOT_OWNER": "Seul le propriétaire peut faire cela",
     "IGUI_MVM_Reason_TOO_FAR": "Allez d'abord au véhicule",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "Emplacements pleins. Libérez un véhicule ou obtenez-en d'autres dans Emplacements de revendication.",

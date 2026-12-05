@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "Najpierw przypisz tę przyczepę, aby coś na nią załadować (zajmuje 1 slot)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "Ten pojazd nadal przewozi przypisane pojazdy. Rozładuj je, zanim go zwolnisz.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "Ten pojazd nadal przewozi przypisane pojazdy. Rozładuj je, zanim załadujesz go na przyczepę.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "Ta przyczepa już przewozi przypisany pojazd. Rozładuj go, zanim załadujesz inny.",
     "IGUI_MVM_Reason_NOT_OWNER": "Tylko właściciel może to zrobić",
     "IGUI_MVM_Reason_TOO_FAR": "Najpierw podejdź do pojazdu",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "Brak wolnych slotów. Zwolnij jakiś pojazd albo zdobądź więcej w \"Sloty pojazdów\".",

@@ -5073,6 +5073,35 @@ send(OW, "commonlib", "loadVehicle", { trailer = tr3.id, vehicle = car3.id })
 tr3.keyId = 9999
 fire("OnTick")
 check(rTr3.recordState == "ORPHANED", "拖車 keyId 變成記下以外的值：不認")
+-- Autotsar 拖車只有一格：拖吊零件有物品而且載著受保護紀錄時再裝一台，連車主也擋（CARRIER_FULL；舊版 tsarslib 會蓋掉原本那台）。
+-- 載的不是受保護的車、或拖吊零件沒有物品（sqlId 對上舊紀錄的空拖車）照原版。Autotsar 裝車 adapter 同一個判定
+local trF = vehicle(57, 507, 7507, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
+local carF, carF2 = vehicle(58, 508, 7508, "Base.CarNormal", 1, 1), vehicle(59, 509, 7509, "Base.CarNormal", 1, 1)
+claim(OW, trF); claim(OW, carF)
+send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF.id })
+fire("OnTick")
+local wF = trF.parts.ATAVehicleWrecker
+wF:setInventoryItem(instanceItem("Base.ATAVehicleWrecker")) -- 替身不放物品：照 exchangePartsVehicleToTrailer 補上
+check(carF.removed and #O.carriedBy(trF) == 1, "前提：車主把綁定車裝上自己的 Autotsar 拖車")
+local function fullDenied()
+    for key in pairs(O.R.denyAgg) do if key:find("CMD:commonlib.loadVehicle", 1, true) and key:find("CARRIER_FULL", 1, true) then return true end end
+    return false
+end
+check(send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF2.id }) == nil and not carF2.removed and fullDenied(),
+    "拖車已載著受保護的車：再裝一台（沒綁定的車）連車主也擋")
+vclass("ATAISLoadVehicle", { "complete" })
+G.install("F4full")
+intent(OW, "ATAISLoadVehicle", trF)
+local fullA, c0 = A("ATAISLoadVehicle", { character = OW, trailer = trF, vehicle = carF2 }), calls("ATAISLoadVehicle.complete")
+check(stage(fullA, "complete") == false and fullA._mvmReason == "CARRIER_FULL" and calls("ATAISLoadVehicle.complete") == c0,
+    "Autotsar 裝車 adapter：拖車已載著受保護的車 → 擋，原 complete 不跑")
+local trL, looseL = vehicle(60, 510, 7510, "Base.TestWrecker", 1, 1, { "Engine", "ATA2VehicleWrecker" }), vehicle(77, 517, 7517, "Base.CarNormal", 1, 1)
+trL.parts.ATA2VehicleWrecker:setInventoryItem(instanceItem("Base.ATA2VehicleWrecker"))
+check(not MVM.CommandGate.trailerFull(trL) and send(ST, "commonlib", "loadVehicle", { trailer = trL.id, vehicle = looseL.id }) ~= nil,
+    "拖車載的不是受保護的車：照原版（不擋）")
+wF:setInventoryItem(nil)
+check(send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF2.id }) ~= nil and carF2.removed,
+    "拖吊零件沒有物品（紀錄記的拖車編號被別台拖車用了）：照常裝")
 
 out("情境 F5：MSW 公用拖車載著受保護的車")
 local mt = vehicle(61, 601, 7601, "Base.SemiTrailerCartrailer", 1, 1)
@@ -5101,6 +5130,10 @@ local outerTr = vehicle(66, 606, 7606, "Base.TestWrecker", 1, 1)
 check(#O.carriedBy(mt3) == 1 and send(OW, "commonlib", "loadVehicle", { trailer = outerTr.id, vehicle = mt3.id }) == nil
     and send(OW, "msw", "loadVehicle", { trailer = outerTr.id, vehicle = mt3.id, slot = 1 }) == nil and not mt3.removed,
     "載著受保護紀錄的拖車不能再被裝上另一台拖車（連車主也擋，CARRIER_LOADED）")
+local car5c = vehicle(78, 618, 7618, "Base.CarNormal", 1, 1)
+claim(OW, car5c)
+check(send(OW, "msw", "loadVehicle", { trailer = mt3.id, vehicle = car5c.id, slot = 2 }) ~= nil and car5c.removed and #O.carriedBy(mt3) == 2,
+    "MSW 多槽拖車載著受保護的車：再裝到另一格照常（CARRIER_FULL 只管 Autotsar 拖車）")
 local cont, ctr = vehicle(67, 607, 7607, "Base.W900Container", 1, 1), vehicle(68, 608, 7608, "Base.SemiTrailerVan", 1, 1)
 local rCont = rec(claim(OW, cont).oid)
 send(OW, "msw", "loadContainer", { trailer = ctr.id, container = cont.id })

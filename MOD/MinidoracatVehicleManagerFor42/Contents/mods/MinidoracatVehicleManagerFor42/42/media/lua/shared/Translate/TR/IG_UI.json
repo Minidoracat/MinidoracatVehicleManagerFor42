@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "Yükleme yapmak için önce bu römorku sahiplen (1 slot kullanır)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "Bu araç hâlâ sahiplenilmiş araçlar taşıyor. Sahipliğini bırakmadan önce onları indir.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "Bu araç hâlâ sahiplenilmiş araçlar taşıyor. Römorka yüklemeden önce onları indir.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "Bu römork zaten sahiplenilmiş bir araç taşıyor. Başka bir araç yüklemeden önce onu indir.",
     "IGUI_MVM_Reason_NOT_OWNER": "Bunu yalnızca sahibi yapabilir",
     "IGUI_MVM_Reason_TOO_FAR": "Önce araca git",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "Slotlar dolu. Bir aracın sahipliğini bırak veya Sahiplenme slotları bölümünden daha fazla slot al.",

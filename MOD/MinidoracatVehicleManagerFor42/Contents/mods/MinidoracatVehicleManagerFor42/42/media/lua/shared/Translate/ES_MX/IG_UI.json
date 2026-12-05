@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "Reclama primero este remolque para cargar en él (usa 1 espacio)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "Este vehículo aún lleva vehículos reclamados. Descárgalos antes de liberarlo.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "Este vehículo aún lleva vehículos reclamados. Descárgalos antes de cargarlo en un remolque.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "Este remolque ya lleva un vehículo reclamado. Descárgalo antes de cargar otro.",
     "IGUI_MVM_Reason_NOT_OWNER": "Solo el dueño puede hacer eso",
     "IGUI_MVM_Reason_TOO_FAR": "Primero ve al vehículo",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "Espacios llenos. Libera un vehículo o consigue más en Espacios de reclamo.",

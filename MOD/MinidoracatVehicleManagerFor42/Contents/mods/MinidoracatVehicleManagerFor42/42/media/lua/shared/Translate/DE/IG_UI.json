@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "Beanspruche zuerst diesen Anhänger, um etwas aufzuladen (belegt 1 Slot)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "Dieses Fahrzeug transportiert noch beanspruchte Fahrzeuge. Lade sie ab, bevor du es freigibst.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "Dieses Fahrzeug transportiert noch beanspruchte Fahrzeuge. Lade sie ab, bevor du es auf einen Anhänger lädst.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "Dieser Anhänger transportiert bereits ein beanspruchtes Fahrzeug. Lade es ab, bevor du ein anderes auflädst.",
     "IGUI_MVM_Reason_NOT_OWNER": "Nur der Eigentümer kann das tun",
     "IGUI_MVM_Reason_TOO_FAR": "Geh zuerst zum Fahrzeug",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "Slots voll. Gib ein Fahrzeug frei oder hol dir mehr unter \"Fahrzeug-Slots\".",

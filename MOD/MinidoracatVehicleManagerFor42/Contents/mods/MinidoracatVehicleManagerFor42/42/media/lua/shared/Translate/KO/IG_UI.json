@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "이 트레일러에 실으려면 먼저 트레일러를 등록하세요 (슬롯 1개 사용)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "이 차량에 아직 등록된 차량이 실려 있습니다. 등록을 해제하기 전에 내리세요.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "이 차량에 아직 등록된 차량이 실려 있습니다. 트레일러에 싣기 전에 내리세요.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "이 트레일러에는 이미 등록된 차량이 실려 있습니다. 다른 차량을 싣기 전에 내리세요.",
     "IGUI_MVM_Reason_NOT_OWNER": "소유자만 할 수 있습니다",
     "IGUI_MVM_Reason_TOO_FAR": "먼저 차량으로 가세요",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "슬롯이 가득 찼습니다. 차량 등록을 해제하거나 등록 슬롯에서 슬롯을 늘리세요.",

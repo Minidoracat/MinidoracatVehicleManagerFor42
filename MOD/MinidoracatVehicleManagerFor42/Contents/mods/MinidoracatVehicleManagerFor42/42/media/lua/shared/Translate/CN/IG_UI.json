@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "先绑定这辆拖车才能装上（拖车也占 1 个名额）",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "上面还载着已绑定的车，请先卸下再解除绑定。",
     "IGUI_MVM_Reason_CARRIER_LOADED": "这辆车上还载着已绑定的车，请先卸下再装上拖车。",
+    "IGUI_MVM_Reason_CARRIER_FULL": "这辆拖车上已经载着已绑定的车，请先卸下再装别的车。",
     "IGUI_MVM_Reason_NOT_OWNER": "只有车主能这么做",
     "IGUI_MVM_Reason_TOO_FAR": "请先走到车旁",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "名额已满：先解除一辆车，或按「绑定名额」增加",

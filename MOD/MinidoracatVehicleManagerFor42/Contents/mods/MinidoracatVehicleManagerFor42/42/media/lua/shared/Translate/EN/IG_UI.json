@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "Claim this trailer first to load onto it (it uses 1 slot)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "This vehicle is still carrying claimed vehicles. Unload them before unclaiming it.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "This vehicle is still carrying claimed vehicles. Unload them before loading it onto a trailer.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "This trailer is already carrying a claimed vehicle. Unload it before loading another one.",
     "IGUI_MVM_Reason_NOT_OWNER": "Only the owner can do that",
     "IGUI_MVM_Reason_TOO_FAR": "Go to the vehicle first",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "Slots full. Unclaim a vehicle or get more in Claim slots.",

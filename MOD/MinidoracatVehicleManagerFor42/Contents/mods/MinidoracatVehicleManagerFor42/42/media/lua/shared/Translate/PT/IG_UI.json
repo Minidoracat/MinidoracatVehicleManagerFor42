@@ -77,6 +77,7 @@
     "IGUI_MVM_Reason_CARRIER_UNBOUND": "Reivindique este reboque primeiro para carregar nele (usa 1 vaga)",
     "IGUI_MVM_Reason_CARRIER_HAS_CARGO": "Este veículo ainda está carregando veículos reivindicados. Descarregue-os antes de liberá-lo.",
     "IGUI_MVM_Reason_CARRIER_LOADED": "Este veículo ainda está carregando veículos reivindicados. Descarregue-os antes de colocá-lo em um reboque.",
+    "IGUI_MVM_Reason_CARRIER_FULL": "Este reboque já está carregando um veículo reivindicado. Descarregue-o antes de colocar outro.",
     "IGUI_MVM_Reason_NOT_OWNER": "Só o dono pode fazer isso",
     "IGUI_MVM_Reason_TOO_FAR": "Vá até o veículo primeiro",
     "IGUI_MVM_Reason_QUOTA_EXCEEDED": "Vagas cheias. Libere um veículo ou consiga mais em Vagas de reivindicação.",

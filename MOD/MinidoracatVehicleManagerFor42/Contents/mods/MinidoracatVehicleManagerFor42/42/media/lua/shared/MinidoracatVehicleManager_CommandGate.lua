@@ -84,6 +84,16 @@ function CG.carrierUnbound(tr, v)
     return nil
 end
 
+-- Autotsar 拖車只有一格（ATAVehicleWrecker／ATA2VehicleWrecker 有物品＝載著車）。tsarslib 42.17 目錄的裝車不看有沒有載著，
+-- 第二台直接改寫拖車零件、第一台就沒了（ATAISLoadVehicle.lua:35-58、CommonCommands.lua:955-978；3.34 起只有 42.23 目錄會擋）。
+-- 載著的是受保護紀錄時一律拒絕，連車主也擋（CARRIER_FULL）；MSW 多槽拖車沒有這兩個零件、不受影響。指令防火牆的 load 與
+-- Autotsar 裝車 adapter 共用
+function CG.trailerFull(tr)
+    if tr == nil then return false end
+    local w = tr:getPartById("ATAVehicleWrecker") or tr:getPartById("ATA2VehicleWrecker")
+    return w ~= nil and w:getInventoryItem() ~= nil and #MVM.Own.carriedBy(tr) > 0
+end
+
 -- 裝車：拖車與被裝的車各要 TOW；受保護時以拖車為錨點量距離、被裝的車也要在拖車附近。被裝的車自己還載著受保護的紀錄
 -- （拖車再被裝上另一台拖車）一律拒絕：卸下時那些紀錄找不到原拖車。mark＝放行時記 keyId 延續與「在哪台拖車上」，
 -- 也只有這種（整台車裝上去、之後接回）要求拖車已綁定（check，權限與距離都通過後才判，沒權限的人只看到 NOT_AUTHORIZED）
@@ -92,6 +102,7 @@ local function load(field, mark)
     return function(_, a)
         local tr, v = veh(a.trailer), veh(a[field])
         if v and #MVM.Own.carriedBy(v) > 0 then return nil, nil, "CARRIER_LOADED" end
+        if CG.trailerFull(tr) then return nil, nil, "CARRIER_FULL" end
         local out = { { vehicle = tr, action = "TOW" }, { vehicle = v, action = "TOW" } }
         out.anchor, out.loaded = tr, v
         if mark then out.check = function() return CG.carrierUnbound(tr, v) end end
