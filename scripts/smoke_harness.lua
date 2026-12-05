@@ -5392,14 +5392,14 @@ do
     check(O.hasCargo(rTo) and lostT.reason == "CARRIER_HAS_CARGO" and relT.reason == "CARRIER_HAS_CARGO" and rTo.recordState == "ACTIVE",
         "收著的拖車載著受保護的車：回報遺失、管理員釋出都擋（CARRIER_HAS_CARGO），紀錄不結束")
     O.setState(rTo, "RELEASED", "TEST")
-    -- 舊編號給了車型不同的別台、它也收起來了（拖車紀錄移出世界後才結束）：不算載著，回報遺失與管理員釋出照常
+    -- 舊編號給了車型不同的別台、它也收起來了（拖車紀錄移出世界後才結束）：不算載著，回報遺失與管理員釋出照常（第二台連鑰匙都相同，只差車型）
     local oth1 = vehicle(5918, 59015, 79018, "Base.CarNormal", 1, 1)
     local aO1 = claim(PK, oth1)
     oth1:permanentlyRemove()
     local rO1 = aO1 and aO1.ok and rec(aO1.oid)
     local cargoO1 = rO1 and O.hasCargo(rO1)
     local lostO1 = rO1 and cmd(PK, "reportLost", { expectedOid = rO1.oid })
-    local oth2 = vehicle(5919, 59015, 79019, "Base.CarNormal", 1, 1)
+    local oth2 = vehicle(5919, 59015, 79015, "Base.CarNormal", 1, 1)
     local aO2 = claim(PK, oth2)
     oth2:permanentlyRemove()
     local rO2 = aO2 and aO2.ok and rec(aO2.oid)
@@ -5407,6 +5407,7 @@ do
     check(rO1 and rO1.removedSqlId == 59015 and rO2 and rO2.removedSqlId == 59015 and cargoO1 == false
         and lostO1 and lostO1.ok and relO2 and relO2.ok,
         "舊編號給了車型不同、也收起來的別台：不算載著，回報遺失與管理員釋出照常")
+    O.setState(rO1, "RELEASED", "TEST") -- 同號只剩原本那台，下面它再收起來時才接得上舊貨
     local rbBack = vehicle(5916, 59015, 79015, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker", "wrecker_Engine" })
     rbBack.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
     rbBack.parts.ATAVehicleWrecker.md.scriptName = "Base.CarNormal"
@@ -5424,7 +5425,13 @@ do
     local qN, qP = #O.carriedBy(rbBack), cp(PK, "commonlib", "uninstallTuning", { vehicle = rbBack.id, part = "wrecker_Engine" })
     rCRb.vehicleScript, rCRb.recordState = "Base.CarNormal", "ACTIVE"
     check(qN == 1 and qP == "CARRIER_PART", "被載車紀錄缺車型（隔離）：比不了車型照算載著，載貨零件照擋（不是 GATE_ERROR）")
-    rbBack.removed = true
+    -- 原拖車紀錄缺車型（舊資料）：其餘欄位相同，不當成別台。重新綁定的拖車再收起來時接上舊貨，回報遺失照擋
+    rTo.vehicleScript = nil
+    local nilN = #O.carriedBy(rbBack)
+    rbBack:permanentlyRemove()
+    local lostRb = cmd(PK, "reportLost", { expectedOid = rRb.oid })
+    check(nilN == 1 and rCRb.carrierOid == rRb.oid and lostRb.reason == "CARRIER_HAS_CARGO" and O.hasCargo(rRb),
+        "原拖車紀錄缺車型、其餘相同：照算載著；重新綁定的拖車再收起來時接上舊貨，回報遺失照擋")
     -- 載的是沒綁定的車（拖車 MOD 記號在、帳本沒記）：照原版移除
     local loose = vehicle(5913, 59013, 79013, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
     loose.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))

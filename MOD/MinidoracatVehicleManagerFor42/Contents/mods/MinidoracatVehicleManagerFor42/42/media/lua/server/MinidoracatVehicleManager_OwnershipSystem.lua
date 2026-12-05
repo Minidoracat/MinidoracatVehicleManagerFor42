@@ -694,11 +694,14 @@ local function verdictOf(rec) return rec.recordState == "QUARANTINED" and "QUARA
 -- 貨 r（carrierSqlId 已和眼前這台相同）是不是載在這台上：true 算、false 不算、nil 要看拖車自己記的貨（holds）。貨記下的拖車紀錄
 -- （carrierOid）沒記（舊版只記編號）、還在世界上或在世界上結束照算。那筆紀錄自己也移出世界了（例：載著車收進膠囊）：三欄位不同
 -- 就是重啟後拿到回收舊編號的別台；相同時多半是同一台（以原編號回來，帳本不能寫或紀錄已結束時不接回、可能又被重新綁定），但
--- Autotsar 裝車會把被載車的 keyId 寫到拖車上，卸過同一台車的另一台拖車三欄位也一樣
+-- Autotsar 裝車會把被載車的 keyId 寫到拖車上，卸過同一台車的另一台拖車三欄位也一樣。欄位缺（舊資料、隔離的紀錄）不算不同
+local function differs(a, b) return a ~= nil and b ~= nil and a ~= b end
 local function aboard(r, sqlId, keyId, script)
     local carrier = r.carrierOid and O.state().recordsByOid[r.carrierOid]
     if carrier == nil or carrier.removedAtMs == nil then return true end
-    if carrier.removedSqlId ~= sqlId or carrier.keyIdHint ~= keyId or carrier.vehicleScript ~= script then return false end
+    if differs(carrier.removedSqlId, sqlId) or differs(carrier.keyIdHint, keyId) or differs(carrier.vehicleScript, script) then
+        return false
+    end
     return nil
 end
 
