@@ -34,6 +34,7 @@ Vehicle Manager lets you claim a car to your account so other players can no lon
 [/list]
 [*] [b]When blocked[/b]: they see "This vehicle is claimed; you need the owner's share to use it" and the car stays as it was.
 [*] [b]While another car tows it[/b]: if someone without tow permission gets in the driver's seat of the car towing yours, your car is unhitched and stays where it is, and you get a notice. The towing car isn't protected unless it's claimed too, so it can be driven away.
+[*] [b]While on an Autotsar tow truck[/b] (servers with Tsar's Common Library): a tow truck carrying a claimed car must unload it before loading another; its tow parts can't be changed and the tow truck can't be removed whole, even by the owner or an admin.
 [*] [b]AutoDrive summon[/b]: calling the car over with AutoDrive needs the Drive permission for it; if the share is taken back mid-summon, the car stops.
 [*] [b]Who owns it[/b]: right-click next to the car and open Vehicle Manager: the first line shows the owner's account name; for cars shared with you or with everyone, the next line lists what you can do.
 [*] [b]Weapons aren't blocked[/b]: to keep a parked car safe from axes and guns, see "Damage guard".
@@ -307,6 +308,7 @@ MVCK public permissions become "Share with everyone":
 [*] No. Its "Salvage Vehicle" option can't remove a car someone else has claimed.
 [*] Its repairs (including engine rebuild, heater and lightbar) need the Repair permission you share; taking parts off already needs Salvage.
 [*] To salvage your own claimed car, unclaim it first.
+[*] A trailer still carrying a vehicle can't be salvaged; unload it first.
 [/list]
 [h3]The server runs Project RV Interior. Can other players enter the room inside my car?[/h3]
 [list]
