@@ -1,0 +1,4 @@
+# O.isAdmin 找不到連線時回 true 的空窗不會讓一般玩家越權（2026-12-05 查呼叫者）：Server.lua 的管理指令都在收到指令當下判
+# （連線一定在）；越權要先經 setOverride（同樣收到指令當下判）記下 R.overrides[帳號]＝當時的 IsoPlayer，overrideActive 要對上
+# 這筆才算；ActionGuards 只拿它選提示文字
+checkPermissions in server/MinidoracatVehicleManager_OwnershipSystem.lua:
