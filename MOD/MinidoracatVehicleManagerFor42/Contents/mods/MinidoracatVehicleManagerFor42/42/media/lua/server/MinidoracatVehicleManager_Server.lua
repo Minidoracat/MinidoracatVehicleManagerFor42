@@ -1065,23 +1065,6 @@ local function roomOccupied(recs)
     return false
 end
 
--- 拖車 MOD 自己記的載貨（防火牆上線前裝的、沒綁定的車也在內）：Autotsar 吊車裝車時放零件物品並記 scriptName
--- （ATAISLoadVehicle.lua:354-355、:395-396），卸車拿掉物品（ATAISLaunchVehicle.lua:96；只有第二型另清 scriptName :550）；
--- MSW 多槽的 msw.slots（MSW_Common_Commands.lua:1325-1329，卸車 :2427 清掉該槽）
-local function carriesVehicle(v)
-    for _, id in ipairs({ "ATAVehicleWrecker", "ATA2VehicleWrecker" }) do
-        local part = v:getPartById(id)
-        if part and part:getInventoryItem() ~= nil and part:hasModData() and rawget(part:getModData(), "scriptName") ~= nil then return true end
-    end
-    local part = v:getPartById("ATAMultiSlotWrecker")
-    local msw = part and part:hasModData() and rawget(part:getModData(), "msw") or nil
-    local slots = type(msw) == "table" and rawget(msw, "slots") or nil
-    if type(slots) == "table" then
-        for _ in pairs(slots) do return true end
-    end
-    return false
-end
-
 -- 管理員刪車：只收紀錄編號，伺服器自己找已載入、三欄位相符的車。順序同燒毀車移除：先刪車（經移除 hook 標成不在世界上），
 -- 確定車不在世界上才把紀錄（含同一台車的重複紀錄）一起轉 DESTROYED／ADMIN_DELETE，再通知、重算名額；刪不掉就撤回標記
 H.adminDeleteVehicle = function(player, who, a)
@@ -1102,7 +1085,7 @@ H.adminDeleteVehicle = function(player, who, a)
             ended[#ended + 1] = r
         end
     end
-    if O.hasCargo(rec) or carriesVehicle(v) then return fail("CARRIER_NOT_EMPTY") end
+    if O.hasCargo(rec) or MVM.carriesVehicle(v) then return fail("CARRIER_NOT_EMPTY") end
     if v:hasPassenger() then return fail("VEHICLE_OCCUPIED") end
     -- 認得出的房客回帳號；沒有身分、站在房裡的人由 roomOccupied 擋
     local why, occupant, stale = O.roomHolder(v, ended)

@@ -134,14 +134,20 @@ function MVM.guardThirdParty()
     end)
     guardOnce(MSW_ISLaunchVehicle, function(a) return allowed(a.character, a.trailer, "TOW") end)
     -- Vehicle Repair Overhaul（Workshop 2757712197）：整車拆解（ISVehicleSalvage.lua:163 送 vro_salvage.removeVehicle）移除整台車，要 MANAGE；
-    -- 車主拆自己綁定的車要先解除綁定，否則車移除後紀錄留成「不在場」、照算名額
+    -- 車主拆自己綁定的車要先解除綁定，否則車移除後紀錄留成「不在場」、照算名額。載著車的拖車要先卸下：拆掉會連車一起消失；
+    -- 伺服器只在最後一步擋整台移除（CARRIER_NOT_EMPTY），要在開始前就擋
     guardOnce(ISVehicleSalvage, function(a)
         local row = MVM.clientProjection(a.character:getPlayerNum(), a.vehicle)
         if row ~= nil and row.role == "OWNER" then
             a._mvmText = getText("IGUI_MVM_SalvageUnclaimFirst")
             return false
         end
-        return allowed(a.character, a.vehicle, "MANAGE")
+        if not allowed(a.character, a.vehicle, "MANAGE") then return false end
+        if a.vehicle ~= nil and MVM.carriesVehicle(a.vehicle) then
+            a._mvmText = getText("IGUI_MVM_Reason_CARRIER_NOT_EMPTY")
+            return false
+        end
+        return true
     end)
     guardOnce(VRO and VRO.DoFixAction, canRepair)
     guardOnce(ISRebuildEngine, canRepair)

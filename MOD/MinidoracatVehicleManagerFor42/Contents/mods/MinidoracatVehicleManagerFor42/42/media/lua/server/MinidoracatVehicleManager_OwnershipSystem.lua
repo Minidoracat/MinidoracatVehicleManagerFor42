@@ -1135,14 +1135,17 @@ function O.moveCargo(from, to)
     end
 end
 
--- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）
+-- 這台拖車載著（已移出世界、carrierSqlId 相同）的可授權紀錄。先觀測：剛放出來的拖車在這裡才接回時，貨要先跟著換號（adopt）。
+-- 記下的拖車紀錄（carrierOid）自己也移出世界了（例：載著車收進膠囊），這台只是重啟後拿到回收的舊編號，不算
 function O.carriedBy(trailer)
     local out = {}
     if trailer == nil then return out end
-    if O.state() ~= nil then O.lookup(trailer) end
+    local st = O.state()
+    if st ~= nil then O.lookup(trailer) end
     local sqlId = trailer:getSqlId()
     for _, rec in pairs(R.outOfWorld) do
-        if rec.carrierSqlId == sqlId then out[#out + 1] = rec end
+        local carrier = st and rec.carrierOid and st.recordsByOid[rec.carrierOid]
+        if rec.carrierSqlId == sqlId and not (carrier and carrier.removedAtMs) then out[#out + 1] = rec end
     end
     return out
 end

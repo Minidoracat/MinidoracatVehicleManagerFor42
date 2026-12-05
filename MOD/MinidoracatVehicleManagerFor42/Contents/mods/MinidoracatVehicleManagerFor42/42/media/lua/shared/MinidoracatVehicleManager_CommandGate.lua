@@ -104,18 +104,25 @@ end
 -- 拖車載著受保護紀錄時，拖吊零件與載貨零件（wrecker_*，卸車時用來還原那台車）不能動，連車主與管理員也擋（CARRIER_PART），
 -- 先卸車。判準同 CG.trailerFull 的「載著受保護紀錄」，不看拖吊零件有沒有物品。adapter（G.decide）與指令防火牆共用；
 -- 字串比對在前，平常的零件不會查 carriedBy
-function CG.cargoPart(v, id)
+local function cargoName(id)
     return type(id) == "string" and (id == WRECKERS[1] or id == WRECKERS[2] or id:sub(1, 8) == "wrecker_")
-        and #MVM.Own.carriedBy(v) > 0
+end
+function CG.cargoPart(v, id)
+    return v and cargoName(id) and #MVM.Own.carriedBy(v) > 0 or false
 end
 
--- 指令參數裡的零件 id：字串值，或表的鍵（damnlib 的 conditions 以零件 id 為鍵）
+-- 指令參數點名這台車的拖吊零件或載貨零件：字串值，或表的鍵（damnlib 的 conditions 以零件 id 為鍵）。要是車上真有的零件
+-- （調校的模型名等其他欄位碰巧同名不算）；命中一個就查一次 carriedBy
+local function names(v, x) return cargoName(x) and v:getPartById(x) ~= nil end
 local function cargoArg(v, args)
     for _, x in pairs(args) do
-        if CG.cargoPart(v, x) then return true end
-        if type(x) == "table" then
-            for k in pairs(x) do if CG.cargoPart(v, k) then return true end end
+        local hit = names(v, x)
+        if not hit and type(x) == "table" then
+            for k in pairs(x) do
+                if names(v, k) then hit = true; break end
+            end
         end
+        if hit then return #MVM.Own.carriedBy(v) > 0 end
     end
     return false
 end
@@ -148,12 +155,13 @@ local function unload(carried, x, y, z)
     end
 end
 
--- 移除整台車：要 MANAGE；載著受保護紀錄的拖車連車主與管理員也不能移除（CARRIER_NOT_EMPTY，同管理頁刪車），先卸車
+-- 移除整台車：要 MANAGE；載著受保護紀錄的拖車連車主與管理員也不能移除（CARRIER_NOT_EMPTY，同管理頁刪車），先卸車。
+-- 只看能載車的車款：舊拖車的編號回收給一般車時，紀錄上的拖車編號對得上也不算
 local function removal(field)
     return function(_, a)
         local v = veh(a[field])
         local out = { { vehicle = v, action = "MANAGE" } }
-        out.check = function() return v and #MVM.Own.carriedBy(v) > 0 and "CARRIER_NOT_EMPTY" or nil end
+        out.check = function() return v and MVM.isCarrier(v) and #MVM.Own.carriedBy(v) > 0 and "CARRIER_NOT_EMPTY" or nil end
         return out
     end
 end

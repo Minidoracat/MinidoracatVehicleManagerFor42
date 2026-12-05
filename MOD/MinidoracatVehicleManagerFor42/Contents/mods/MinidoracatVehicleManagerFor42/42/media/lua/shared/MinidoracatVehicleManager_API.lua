@@ -80,6 +80,24 @@ function MVM.isCarrier(vehicle)
     return false
 end
 
+-- 拖車 MOD 自己記的載貨（防火牆上線前裝的、沒綁定的車也在內），伺服器送到客戶端的零件資料就看得到：Autotsar 吊車裝車時放
+-- 零件物品並記 scriptName（ATAISLoadVehicle.lua:354-355、:395-396，transmitPartModData :502），卸車拿掉物品
+-- （ATAISLaunchVehicle.lua:96；只有第二型另清 scriptName :550）；MSW 多槽的 msw.slots（MSW_Common_Commands.lua:1325-1329，
+-- 卸車 :2427 清掉該槽）。管理頁刪車與 VRO 整車拆解共用
+function MVM.carriesVehicle(v)
+    for _, id in ipairs({ "ATAVehicleWrecker", "ATA2VehicleWrecker" }) do
+        local part = v:getPartById(id)
+        if part and part:getInventoryItem() ~= nil and part:hasModData() and rawget(part:getModData(), "scriptName") ~= nil then return true end
+    end
+    local part = v:getPartById("ATAMultiSlotWrecker")
+    local msw = part and part:hasModData() and rawget(part:getModData(), "msw") or nil
+    local slots = type(msw) == "table" and rawget(msw, "slots") or nil
+    if type(slots) == "table" then
+        for _ in pairs(slots) do return true end
+    end
+    return false
+end
+
 -- 穩定合併排序（家族禁用 table.sort）：依 keys[item]（字串或數字）由小到大；車隊清單與伺服器匯出共用
 function MVM.sortByKey(items, keys)
     local n = #items
