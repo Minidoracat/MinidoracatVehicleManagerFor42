@@ -5073,30 +5073,61 @@ send(OW, "commonlib", "loadVehicle", { trailer = tr3.id, vehicle = car3.id })
 tr3.keyId = 9999
 fire("OnTick")
 check(rTr3.recordState == "ORPHANED", "拖車 keyId 變成記下以外的值：不認")
--- Autotsar 拖車只有一格：拖吊零件有物品而且載著受保護紀錄時再裝一台，連車主也擋（CARRIER_FULL；舊版 tsarslib 會蓋掉原本那台）。
--- 載的不是受保護的車、或拖吊零件沒有物品（sqlId 對上舊紀錄的空拖車）照原版。Autotsar 裝車 adapter 同一個判定
+-- Autotsar 拖車只有一格：拖吊零件有物品而且載著受保護紀錄時再裝一台，連車主也擋（CARRIER_FULL，權限與距離通過後才判）。
+-- 載的不是受保護的車、或拖吊零件沒有物品（sqlId 對上舊紀錄的空拖車）照原版；帳本不能寫（RECOVERY）時零件有物品就擋。
+-- Autotsar 裝車 adapter 同一個判定
 local trF = vehicle(57, 507, 7507, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
 local carF, carF2 = vehicle(58, 508, 7508, "Base.CarNormal", 1, 1), vehicle(59, 509, 7509, "Base.CarNormal", 1, 1)
-claim(OW, trF); claim(OW, carF)
+local rTrF = rec(claim(OW, trF).oid)
+claim(OW, carF)
 send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF.id })
 fire("OnTick")
 local wF = trF.parts.ATAVehicleWrecker
 wF:setInventoryItem(instanceItem("Base.ATAVehicleWrecker")) -- 替身不放物品：照 exchangePartsVehicleToTrailer 補上
 check(carF.removed and #O.carriedBy(trF) == 1, "前提：車主把綁定車裝上自己的 Autotsar 拖車")
-local function fullDenied()
-    for key in pairs(O.R.denyAgg) do if key:find("CMD:commonlib.loadVehicle", 1, true) and key:find("CARRIER_FULL", 1, true) then return true end end
+-- 這個人送 commonlib.loadVehicle 被拒、原因是 reason（oid＝拒絕時帶的紀錄）
+local function loadDenied(p, reason, oid)
+    local pre = tostring(O.principal(p)) .. "|CMD:commonlib.loadVehicle|" .. (oid and tostring(oid) .. "|" or "")
+    for key in pairs(O.R.denyAgg) do
+        if key:sub(1, #pre) == pre and key:sub(-#reason - 1) == "|" .. reason then return true end
+    end
     return false
 end
-check(send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF2.id }) == nil and not carF2.removed and fullDenied(),
+check(send(OW, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF2.id }) == nil and not carF2.removed and loadDenied(OW, "CARRIER_FULL"),
     "拖車已載著受保護的車：再裝一台（沒綁定的車）連車主也擋")
+check(send(ST, "commonlib", "loadVehicle", { trailer = trF.id, vehicle = carF2.id }) == nil and loadDenied(ST, "NOT_AUTHORIZED", rTrF.oid)
+    and not loadDenied(ST, "CARRIER_FULL"), "沒有拖車 TOW 的人先被權限擋下（NOT_AUTHORIZED），看不到 CARRIER_FULL")
+check(send(OW, "commonlib", "loadVehicle", { trailer = trF.id + 0.5, vehicle = carF2.id }) == nil and loadDenied(OW, "BAD_ID")
+    and not loadDenied(OW, "GATE_ERROR"), "拖車 id 不是整數：BAD_ID，不是防火牆錯誤（GATE_ERROR）")
 vclass("ATAISLoadVehicle", { "complete" })
 G.install("F4full")
 intent(OW, "ATAISLoadVehicle", trF)
 local fullA, c0 = A("ATAISLoadVehicle", { character = OW, trailer = trF, vehicle = carF2 }), calls("ATAISLoadVehicle.complete")
 check(stage(fullA, "complete") == false and fullA._mvmReason == "CARRIER_FULL" and calls("ATAISLoadVehicle.complete") == c0,
     "Autotsar 裝車 adapter：拖車已載著受保護的車 → 擋，原 complete 不跑")
+-- 拖吊零件是 ATA2VehicleWrecker 也一樣。拖車紀錄被擋不了的流程結束後（open-issues），拖車沒綁定、仍載著受保護的車：
+-- 陌生人對拖車與自己的車都有權限，仍擋（check 不看 guarded）
+local trA2 = vehicle(79, 612, 7612, "Base.TestWrecker", 1, 1, { "Engine", "ATA2VehicleWrecker" })
+local carA2, looseA2 = vehicle(80, 613, 7613, "Base.CarNormal", 1, 1), vehicle(83, 614, 7614, "Base.CarNormal", 1, 1)
+local rTrA2 = rec(claim(OW, trA2).oid)
+claim(OW, carA2)
+send(OW, "commonlib", "loadVehicle", { trailer = trA2.id, vehicle = carA2.id })
+fire("OnTick")
+trA2.parts.ATA2VehicleWrecker:setInventoryItem(instanceItem("Base.ATA2VehicleWrecker"))
+O.setState(rTrA2, "RELEASED", "TEST")
+check(carA2.removed and O.lookup(trA2) ~= "AUTHORIZED" and #O.carriedBy(trA2) == 1
+    and send(ST, "commonlib", "loadVehicle", { trailer = trA2.id, vehicle = looseA2.id }) == nil and not looseA2.removed
+    and loadDenied(ST, "CARRIER_FULL"), "ATA2 拖吊零件、拖車紀錄已結束：陌生人往上裝自己的車也擋（CARRIER_FULL）")
+local fullB = A("ATAISLoadVehicle", { character = ST, trailer = trA2, vehicle = looseA2 })
+check(stage(fullB, "complete") == false and fullB._mvmReason == "CARRIER_FULL" and calls("ATAISLoadVehicle.complete") == c0,
+    "Autotsar 裝車 adapter：同上，陌生人也擋")
 local trL, looseL = vehicle(60, 510, 7510, "Base.TestWrecker", 1, 1, { "Engine", "ATA2VehicleWrecker" }), vehicle(77, 517, 7517, "Base.CarNormal", 1, 1)
 trL.parts.ATA2VehicleWrecker:setInventoryItem(instanceItem("Base.ATA2VehicleWrecker"))
+local looseR = vehicle(84, 615, 7615, "Base.CarNormal", 1, 1)
+O.R.status = "RECOVERY_REQUIRED" -- 帳本不能寫：新裝的車不會記在拖車上
+local recRefused = send(ST, "commonlib", "loadVehicle", { trailer = trL.id, vehicle = looseR.id }) == nil and not looseR.removed
+O.R.status = "READY"
+check(recRefused and loadDenied(ST, "CARRIER_FULL"), "帳本不能寫（RECOVERY）時：拖吊零件有物品就算載著，擋")
 check(not MVM.CommandGate.trailerFull(trL) and send(ST, "commonlib", "loadVehicle", { trailer = trL.id, vehicle = looseL.id }) ~= nil,
     "拖車載的不是受保護的車：照原版（不擋）")
 wF:setInventoryItem(nil)
@@ -6919,7 +6950,7 @@ local want = { "IGUI_MVM_Reason_RENT_LOCKED", "IGUI_MVM_Reason_GUARD_FULL", "IGU
     "IGUI_MVM_State_RELEASED_RENT_EXPIRED", "IGUI_MVM_State_LOCKED", "IGUI_MVM_Product_" .. MVM.ECON_PRODUCT,
     "IGUI_MVM_Product_" .. MVM.GUARD_PRODUCT }
 -- 玩家正常操作會被伺服器拒絕（enforcement）的原因：提示要寫出原因
-for _, code in ipairs({ "TOO_FAR", "CARRIER_UNBOUND", "CARRIER_LOADED", "QUARANTINED", "NOT_READY" }) do want[#want + 1] = "IGUI_MVM_Reason_" .. code end
+for _, code in ipairs({ "TOO_FAR", "CARRIER_UNBOUND", "CARRIER_LOADED", "CARRIER_FULL", "QUARANTINED", "NOT_READY" }) do want[#want + 1] = "IGUI_MVM_Reason_" .. code end
 for i = 1, 3 do want[#want + 1] = "IGUI_MVM_ClaimRisk_" .. i; want[#want + 1] = "IGUI_MVM_Disclosure_" .. i end
 for _, lang in ipairs({ "CH", "CN", "EN", "JP" }) do
     local fh = io.open(MEDIA .. "/shared/Translate/" .. lang .. "/IG_UI.json")
