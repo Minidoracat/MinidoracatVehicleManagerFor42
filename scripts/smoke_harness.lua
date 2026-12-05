@@ -9033,6 +9033,7 @@ local onE = #O.carriedBy(backE)
 local okE, whyE = API.canTransferStored(SE, pack(backE))
 check(onE == 1 and rCE.carrierOid == rTE.oid and rCE.carrierSqlId == backE.sqlId and not okE and whyE == "CARRIER_HAS_CARGO",
     "升級前就收著的載貨拖車：放出來時接上貨，換號後照樣算載著，再收起來不能換手")
+do -- 拖吊零件記的貨與帳本缺欄位（區塊內 local，避免超過 200 個 local 的上限）
 -- 貨記下的拖車紀錄已結束、缺鑰匙（比不出是不是同一台）；同號的空拖吊車收起、換號放回：不算載著，貨不接過去、編號不跟著搬
 local oldT, rOT = claimed(SE, 264, 7664, 76064, "Base.TestWrecker")
 local cargoF, rCF = claimed(SE, 265, 7665, 76065)
@@ -9053,6 +9054,26 @@ for pid, md in pairs(sET.parts) do backF.parts[pid].md = deepcopy(md) end
 O.lookup(backF)
 check(rCF.carrierSqlId == 7664 and onF == 0 and packedF == rOT.oid and rCF.carrierOid == rOT.oid and rET.sqlIdHint == backF.sqlId,
     "貨記下的拖車紀錄缺鑰匙、同號空拖吊車收起又換號放回：不算載著，貨不接過去、編號不跟著搬")
+-- 舊版的貨（只記 sqlId）紀錄缺鑰匙（開服重建索引時隔離）：真正載著車的拖吊車收起又換號放回，貨照樣跟著、照算載著
+local trlG = vehicle(268, 7668, 76068, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
+trlG.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
+trlG.parts.ATAVehicleWrecker.md.scriptName, trlG.parts.ATAVehicleWrecker.md.keyId = "Base.CarNormal", 76069
+local rTG = rec(claim(SE, trlG).oid)
+local cargoG, rCG = claimed(SE, 269, 7669, 76069)
+pack(cargoG)
+rCG.carrierSqlId, rCG.keyIdHint, rCG.recordState = 7668, nil, "QUARANTINED"
+local sTG = pack(trlG)
+local packedG = rCG.carrierOid
+nextSql = nextSql + 1
+local backG = vehicle(270, nextSql, 76068, "Base.TestWrecker", 1, 1, { "Engine", "ATAVehicleWrecker" })
+backG.parts.ATAVehicleWrecker:setInventoryItem(instanceItem("Base.ATAVehicleWrecker"))
+for pid, md in pairs(sTG.parts) do backG.parts[pid].md = deepcopy(md) end
+O.lookup(backG)
+local onG = #O.carriedBy(backG)
+rCG.keyIdHint, rCG.recordState = 76069, "ACTIVE"
+check(packedG == rTG.oid and rTG.sqlIdHint == backG.sqlId and rCG.carrierSqlId == backG.sqlId and onG == 1,
+    "舊版的貨紀錄缺鑰匙（隔離）：真正的拖吊車收起又換號放回，貨照樣跟著、照算載著")
+end
 
 -- 重啟（rebuildIndex）後：轉出的紀錄照樣接得回、舊見證的重問照樣認得
 local c5, r5 = claimed(SE, 217, 7617, 76017)
