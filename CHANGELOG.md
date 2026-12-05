@@ -24,7 +24,7 @@
 
 - **Autotsar 拖吊車載著綁定的車時，要先卸下才能再裝**（伺服器裝了 Tsar's Common Library）：強化了拖吊車裝車的伺服器端驗證。拖吊車上已經載著綁定的車時，車主也要先卸下才能再裝別台，畫面會提示原因。
 
-> 技術要點：新的拒絕原因 `CARRIER_FULL`，在權限與距離檢查之後判，只看 Autotsar 的兩種拖吊零件（`ATAVehicleWrecker`／`ATA2VehicleWrecker`）有物品而且載著受保護的車；拖吊車上載的是沒綁定的車、MSW 多槽拖車都照舊。帳本在 RECOVERY 時，拖吊零件有物品就一律不能再裝。
+> 技術要點：新的拒絕原因 `CARRIER_FULL`，在權限與距離檢查之後判，只看 Autotsar 的兩種拖吊零件（`ATAVehicleWrecker`／`ATA2VehicleWrecker`）有物品而且載著受保護的車；拖吊車上載的是沒綁定的車、MSW 多槽拖車都照舊。帳本在 RECOVERY 時記不了車載在哪台拖車上，拖車或被裝的車有綁定就不能整台裝車（Autotsar 與 MSW 都回 `RECOVERY_REQUIRED`），兩台都沒綁定照舊。
 
 ## [42.22.2-0.17.1] - 2026-12-04
 

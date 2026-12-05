@@ -71,35 +71,38 @@ local function tows(field)
     end
 end
 
--- 綁定的車只能裝上已綁定的載具（使用者裁定 2026-10-03）：被裝的車有紀錄、拖車沒有 → CARRIER_UNBOUND。否則別人卸不下車，
--- 但 attachTrailer 只看兩台活車、拖行巡檢只看被拖的車，整台拖車連車能被掛走。「有紀錄」＝O.lookup 第二回傳（同 O.canUse）。
--- 指令防火牆的 load 與 Autotsar 裝車 adapter 共用
-function CG.carrierUnbound(tr, v)
+-- 整台車裝上去、之後接回的裝車（指令防火牆 load 的 mark 與 Autotsar 裝車 adapter 共用）：
+-- (1) 帳本不能寫（RECOVERY）時，拖車或被裝的車有紀錄就拒絕（RECOVERY_REQUIRED）：O.noteLoad 記不了 keyId 延續與「在哪台拖車上」，
+--     恢復後拖車會被判成 sqlId 被別台車用了，載著的車也不算在拖車上。
+-- (2) 綁定的車只能裝上已綁定的載具（使用者裁定 2026-10-03）：被裝的車有紀錄、拖車沒有 → CARRIER_UNBOUND。否則別人卸不下車，
+--     但 attachTrailer 只看兩台活車、拖行巡檢只看被拖的車，整台拖車連車能被掛走。
+-- 「有紀錄」＝O.lookup 第二回傳（同 O.canUse）
+function CG.loadRefusal(tr, v)
     local O = MVM.Own
-    if tr == nil or v == nil then return nil end
+    if not tr or not v then return nil end
     local _, rv = O.lookup(v)
-    if rv == nil then return nil end
     local _, rt = O.lookup(tr)
-    if rt == nil then return "CARRIER_UNBOUND" end
+    if not O.ready() and (rv ~= nil or rt ~= nil) then return "RECOVERY_REQUIRED" end
+    if rv ~= nil and rt == nil then return "CARRIER_UNBOUND" end
     return nil
 end
 
 -- Autotsar 拖車只有一格（ATAVehicleWrecker／ATA2VehicleWrecker 有物品＝載著車）：載著受保護紀錄時不能再裝別台，連車主也擋
--- （CARRIER_FULL）；載的不是受保護的車照原版，MSW 多槽拖車沒有這兩個零件。帳本不能寫時（RECOVERY）新裝的車不會記在拖車上，
--- 零件有物品就一律算載著。指令防火牆的 load 與 Autotsar 裝車 adapter 共用，都在權限與距離通過後才判
+-- （CARRIER_FULL）；載的不是受保護的車照原版，MSW 多槽拖車沒有這兩個零件。指令防火牆的 load 與 Autotsar 裝車 adapter 共用，
+-- 都在權限與距離通過後才判
 local WRECKERS = { "ATAVehicleWrecker", "ATA2VehicleWrecker" }
 function CG.trailerFull(tr)
     if not tr then return false end -- nil 或 BAD（交給 decide 回 BAD_ID）
     for _, id in ipairs(WRECKERS) do
         local w = tr:getPartById(id)
-        if w ~= nil and w:getInventoryItem() ~= nil then return not MVM.Own.ready() or #MVM.Own.carriedBy(tr) > 0 end
+        if w ~= nil and w:getInventoryItem() ~= nil then return #MVM.Own.carriedBy(tr) > 0 end
     end
     return false
 end
 
 -- 裝車：拖車與被裝的車各要 TOW；受保護時以拖車為錨點量距離、被裝的車也要在拖車附近。被裝的車自己還載著受保護的紀錄
 -- （拖車再被裝上另一台拖車）一律拒絕：卸下時那些紀錄找不到原拖車。check 在權限與距離都通過後才判（沒權限的人只看到
--- NOT_AUTHORIZED）：拖車已載著受保護紀錄（CARRIER_FULL），以及 mark 的「拖車要已綁定」（CARRIER_UNBOUND）。
+-- NOT_AUTHORIZED）：拖車已載著受保護紀錄（CARRIER_FULL），以及 mark 的 CG.loadRefusal（RECOVERY_REQUIRED、CARRIER_UNBOUND）。
 -- mark＝放行時記 keyId 延續與「在哪台拖車上」，只有這種（整台車裝上去、之後接回）要求拖車已綁定
 -- （W900 貨櫃轉移不還原 keyId 與見證、不會接回，不記也不要求，見 O.noteLoad）
 local function load(field, mark)
@@ -108,7 +111,7 @@ local function load(field, mark)
         if v and #MVM.Own.carriedBy(v) > 0 then return nil, nil, "CARRIER_LOADED" end
         local out = { { vehicle = tr, action = "TOW" }, { vehicle = v, action = "TOW" } }
         out.anchor, out.loaded = tr, v
-        out.check = function() return CG.trailerFull(tr) and "CARRIER_FULL" or mark and CG.carrierUnbound(tr, v) or nil end
+        out.check = function() return CG.trailerFull(tr) and "CARRIER_FULL" or mark and CG.loadRefusal(tr, v) or nil end
         return out, mark and function() MVM.Own.noteLoad(tr, v) end or nil
     end
 end
