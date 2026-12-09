@@ -60,7 +60,7 @@ Claiming stops other players from driving, opening or stripping your car; damage
 [h3]Repairs[/h3]
 [list]
 [*] [b]How often[/b]: about every 10 seconds the server repairs damage, puts back broken windows and clears the broken glass.
-[*] [b]Tampered durability[/b]: durability lowered directly by a cheating client or another mod is repaired at the next check too.
+[*] [b]Tampered durability[/b]: durability lowered directly by a cheating client or another mod is repaired at the next check too; wear a cooperating mod applies on purpose (e.g. Tesla battery wear) is kept.
 [*] [b]Not restored[/b]: fuel, battery charge and cargo; parts removed or windows smashed by the owner or someone with permission.
 [/list]
 [h3]Attacks and notices[/h3]
