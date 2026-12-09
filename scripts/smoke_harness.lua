@@ -5973,8 +5973,10 @@ end)(); -- 分號：下一個情境也是 IIFE
 -- 共用工具放全域表 GH（主 chunk 區域變數已滿 200）
 GH = {}
 -- 受保全測試車：引擎沒有原件（durability 5）、電池 durability 0（保全不碰）、車窗原件（durability 3）、車門原件（durability 4）
-function GH.car(id, x, y)
-    local v = vehicle(id, 800 + id, 8800 + id, "Base.CarNormal", x or 1, y or 1, { "Engine", "Battery", "WindowFrontLeft", "DoorFrontLeft" })
+function GH.car(id, x, y, extra)
+    local names = { "Engine", "Battery", "WindowFrontLeft", "DoorFrontLeft" }
+    for _, n in ipairs(extra or {}) do names[#names + 1] = n end
+    local v = vehicle(id, 800 + id, 8800 + id, "Base.CarNormal", x or 1, y or 1, names)
     local p = v.parts
     p.Engine.cond, p.Engine.dur = 90, 5
     p.Battery:setInventoryItem(instanceItem("Base.CarBattery1", 0))
@@ -6143,7 +6145,7 @@ pt.Battery.cond, pt.DoorFrontLeft.cond = 59, 50
 P.adjust(gv, "Battery", -1)
 GH.tick(P.RESTORE_MS)
 check(pt.Battery.cond == 59 and base.Battery.cond == 59, "adjust(-1) 後 restore：電池不補回 60")
-check(pt.DoorFrontLeft.cond == 80, "adjust 不重記其他零件：同時被打的車門照樣補回 80（改用 touch 會整台重記、車門留 50）")
+check(pt.DoorFrontLeft.cond == 80, "adjust 不重記其他零件：同時被打的車門照樣補回 80")
 -- 電池先被撞 59→50（還沒還原）、再磨損到 49：只扣磨損那 1 點，撞擊的照補
 pt.Battery.cond = 49
 P.adjust(gv, "Battery", -1)
@@ -6169,6 +6171,156 @@ P.adjust(gv, "Battery", -5)
 check(base.Battery.cond == 58, "換過電池：adjust 無事")
 GH.tick(P.RESTORE_MS)
 check(pt.Battery.cond == 70 and base.Battery.cond == 70 and base.Battery.itemId == b2.id, "換過電池：restore 改認新電池為基準")
+end)();
+
+(function()
+out("情境 G1c：動作防護放行的 complete 只把改到的零件寫進停車保全基準（多人伺服器）；單機照舊整台重記")
+boot()
+serverMode = true
+local P = MVM.Parked
+SB.ParkedGuard = MVM.GUARD.ALL
+local OW, MB = player("acown", 1, 1), player("acmem", 1, 1)
+local keep = { ISSmashVehicleWindow, ISFixVehiclePartAction, ISRefuelFromLiqudTanker, ISOpenVehicleDoor }
+local inComplete, fixSet -- 開門的 complete 裡另外做的事（Tesla 哨兵結算磨損、其他 MOD 補回自己的損傷）；修理直接設的值
+vclass("ISOpenVehicleDoor", { "update", "complete" }, { complete = function(a) if inComplete then inComplete(a) end return true end })
+vclass("ISSmashVehicleWindow", { "complete" }, { complete = function(a)
+    a.part.item, a.part.cond = nil, 0
+    a.vehicle.square.glass = a.vehicle.square.glass or { kind = "IsoBrokenGlass" } -- 碎玻璃落在車那一格
+    return true
+end })
+vclass("ISFixVehiclePartAction", { "complete" }, { complete = function(a) -- 修一半缺的（FixingManager.fixItem 的修復量跟缺多少成正比）
+    local p = a.vehiclePart
+    p.cond = fixSet or p.cond + math.floor((100 - p.cond) / 2)
+    return true
+end })
+vclass("ISRefuelFromLiqudTanker", { "complete", "serverStop" },
+    { complete = function(a) a.tank.cond = a.tank.cond - 10; return true end })
+G.install("G1c")
+local gv = GH.car(83, nil, nil, { "WindowFrontRight", "WindowRearLeft" })
+local pt = gv.parts
+for _, w in ipairs({ pt.WindowFrontRight, pt.WindowRearLeft }) do
+    w.window = {}
+    w:setInventoryItem(instanceItem("Base.FrontWindow1", 3))
+end
+local r = rec(claim(OW, gv).oid)
+cmd(OW, "addMember", { expectedOid = r.oid, username = "acmem", actionBits = MVM.ACTIONS.PASSENGER })
+local function act(p, cls, fields)
+    intent(p, cls, gv, (fields.part or fields.vehiclePart):getId())
+    fields.character, fields.vehicle = p, gv
+    return stage(A(cls, fields), "complete")
+end
+GH.tick()
+check(GH.armed(gv), "布防")
+local base = P.R.tracked[83].base
+-- 只有搭乘權限的成員開門（沒動到零件）：動作前被撞、還沒補回的車門照補
+pt.DoorFrontLeft.cond = 50
+check(act(MB, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true, "搭乘權限的成員開門：放行")
+GH.tick(P.RESTORE_MS)
+check(pt.DoorFrontLeft.cond == 80, "開門沒動到零件：不重記，動作前被撞的車門照樣補回 80")
+-- 車主砸自己的窗：車窗改認（不換新玻璃），動作前被撞的引擎照補
+pt.Engine.cond = 40
+check(act(OW, "ISSmashVehicleWindow", { part = pt.WindowFrontLeft }) == true, "車主砸自己的窗：放行")
+GH.tick(P.RESTORE_MS)
+check(pt.WindowFrontLeft.item == nil and pt.WindowFrontLeft.cond == 0 and pt.Engine.cond == 90,
+    "砸窗：車窗保持打破（原件不見改認，不補新玻璃），沒動到的引擎照樣補回 90")
+-- 之後另一扇窗被打掉、保全補窗：授權砸窗留下的碎玻璃改認了，不跟著清
+pt.WindowFrontRight.item, pt.WindowFrontRight.cond, gv.square.removed = nil, 0, {}
+GH.tick(P.RESTORE_MS)
+check(pt.WindowFrontRight.item ~= nil and gv.square.glass ~= nil and #gv.square.removed == 0, "補另一扇窗：授權砸窗留下的碎玻璃不清")
+-- 反過來：別人先打破一扇（碎玻璃已在），還沒補回時車主砸另一扇：同一份碎玻璃也是車主留下的，補窗時不清
+P.R.tracked[83].glass0 = false -- 布防時車下沒有碎玻璃
+pt.WindowFrontRight.item, pt.WindowFrontRight.cond, gv.square.removed = nil, 0, {}
+check(act(OW, "ISSmashVehicleWindow", { part = pt.WindowRearLeft }) == true, "別人打破的窗還沒補回，車主砸另一扇：放行")
+GH.tick(P.RESTORE_MS)
+check(pt.WindowFrontRight.item ~= nil and pt.WindowRearLeft.item == nil and #gv.square.removed == 0, "補回別人打破的窗：車主砸窗那份碎玻璃不清")
+-- 車主修有待補損傷的車門：修復量跟缺多少有關，基準不超過原本（加差值會變 100）
+pt.DoorFrontLeft.cond = 60
+check(act(OW, "ISFixVehiclePartAction", { vehiclePart = pt.DoorFrontLeft }) == true and pt.DoorFrontLeft.cond == 80, "車主修有待補損傷的車門：放行")
+GH.tick(P.RESTORE_MS)
+check(pt.DoorFrontLeft.cond == 80 and base.DoorFrontLeft.cond == 80, "修有待補損傷的車門：基準留 80（不加差值成 100）")
+-- 沒有待補損傷時修理：基準跟著修好的值
+check(act(OW, "ISFixVehiclePartAction", { vehiclePart = pt.DoorFrontLeft }) == true, "車主修完好的車門：放行")
+GH.tick(P.RESTORE_MS)
+check(pt.DoorFrontLeft.cond == 90 and base.DoorFrontLeft.cond == 90, "修車門：基準跟著修好的 90")
+-- 目標零件被設成終值（原版拆引擎零件設 0）：待補的損傷不會讓它又有耐久
+pt.DoorFrontLeft.cond, fixSet = 40, 0
+check(act(OW, "ISFixVehiclePartAction", { vehiclePart = pt.DoorFrontLeft }) == true, "目標零件設成 0：放行")
+fixSet = nil
+GH.tick(P.RESTORE_MS)
+check(pt.DoorFrontLeft.cond == 0 and base.DoorFrontLeft.cond == 0, "目標零件設成 0：基準 0，restore 不補（差值法會留 90−40＝50）")
+-- also 是同一台（油罐車就是這台）：油罐那邊的差值只算一次
+local bat0 = base.Battery.cond
+check(act(OW, "ISRefuelFromLiqudTanker", { part = pt.Engine, tank = pt.Battery }) == true, "同一台車當油罐車：放行")
+check(base.Battery.cond == bat0 - 10, "also 與目標同一台：油罐（電池）差值只算一次（−10，不是 −20）")
+-- 主車沒綁定（沒布防）、油罐車（also）布防中：油罐那邊照樣結算
+local other, bat1 = GH.car(86), base.Battery.cond
+intent(OW, "ISRefuelFromLiqudTanker", other, "Engine")
+intent(OW, "ISRefuelFromLiqudTanker", gv) -- also 的車另外要一份 intent
+check(stage(A("ISRefuelFromLiqudTanker", { character = OW, part = other.parts.Engine, tank = pt.Battery, vehicle = other }), "complete") == true,
+    "主車沒綁定、油罐車是自己的：放行")
+check(base.Battery.cond == bat1 - 10, "主車沒布防、油罐車布防中：油罐（電池）照樣結算 −10")
+-- 同一個 snap 結算兩次：第二次無事
+local s, eng = P.snap(gv), base.Engine.cond
+pt.Engine.cond = pt.Engine.cond - 5
+P.settle(s); P.settle(s)
+check(base.Engine.cond == eng - 5, "同一個 snap 結算兩次：差值只算一次")
+-- 本 MOD 的包裝被別的 MOD 包住後重包：只有最外層比對
+local ours = ISOpenVehicleDoor.complete
+ISOpenVehicleDoor.complete = function(self) return ours(self) end
+G.install("G1c-rewrap")
+inComplete = function() pt.Engine.cond = pt.Engine.cond - 10 end
+local e0 = base.Engine.cond
+check(act(OW, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true, "雙層包裝下車主開門：放行")
+check(base.Engine.cond == e0 - 10, "雙層包裝：其他零件的差值只算一次（−10，不是 −20）")
+-- 動作裡其他零件回升（其他 MOD 補回自己記下的損傷）：基準不超過原本
+pt.Engine.cond = base.Engine.cond - 20
+local e1 = base.Engine.cond
+inComplete = function() pt.Engine.cond = e1 end
+check(act(OW, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true and base.Engine.cond == e1, "其他零件在動作裡補回：基準不變（差值法會 +20）")
+-- 動作防護包住的 complete 裡另有 P.adjust（Tesla 開門時結算用電磨損 1 點）：同一筆不能被 adjust 與 settle 各算一次
+inComplete = function() pt.Battery.cond = pt.Battery.cond - 1; P.adjust(gv, "Battery", -1) end
+local b0 = base.Battery.cond
+check(act(OW, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true, "車主開門（complete 裡結算磨損）：放行")
+check(base.Battery.cond == b0 - 1 and #P.R.tracked[83].open == 0, "complete 裡的 adjust：基準只少 1（settle 不再加一次），settle 後沒有未結的 snap")
+-- 動作重設其他零件的 durability（裝件、修理）：下一次檢查就拉高，不等 10 秒的補回
+inComplete = function() pt.WindowFrontRight:setDurability(3) end
+check(act(OW, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true, "車主開門（complete 重設車窗 durability）：放行")
+inComplete = nil
+GH.tick()
+check(pt.WindowFrontRight.dur == P.BIG, "動作重設的 durability：下一次檢查就拉高")
+-- adjust 的邊界：同 id 的別台車、超過 int 範圍的整數
+local twin, bb = setmetatable({}, { __index = gv }), base.Battery.cond
+check(pcall(P.adjust, twin, "Battery", -1) and base.Battery.cond == bb, "同 id 的別台車：adjust 無事、不丟錯")
+P.adjust(gv, "Battery", 2147483648)
+check(base.Battery.cond == 100, "超過 int 範圍的整數：照樣夾到 100")
+-- complete 裡同時有一般修改與會被夾住的 adjust：snap 只扣基準實際變的量
+base.Battery.cond, pt.Battery.cond = 10, 10
+inComplete = function() pt.Battery.cond = 30; P.adjust(gv, "Battery", -20) end -- 先修到 50、再磨損 20
+check(act(OW, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true and base.Battery.cond == 30, "adjust 夾到 0：基準是實際的 30（不是 40）")
+base.Battery.cond, pt.Battery.cond = 95, 95
+inComplete = function() pt.Battery.cond = 100; P.adjust(gv, "Battery", 10) end
+check(act(OW, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true and base.Battery.cond == 100, "adjust 夾到 100：基準 100（不是 95）")
+inComplete = nil
+-- 動作中解除又重新布防（基準重記）：舊 snap 不結算到新基準上
+inComplete = function()
+    SB.ParkedGuard = MVM.GUARD.OFF; GH.tick()
+    SB.ParkedGuard = MVM.GUARD.ALL; GH.tick()
+    pt.Engine.cond = pt.Engine.cond - 10
+end
+local e2 = pt.Engine.cond
+check(act(OW, "ISOpenVehicleDoor", { part = pt.DoorFrontLeft }) == true and P.R.tracked[83].base ~= base, "動作中解除又重新布防：放行，基準換了一份")
+inComplete = nil
+check(P.R.tracked[83].base.Engine.cond == e2, "舊 snap 不結算到新基準上（新基準是重新布防時的值）")
+-- 單機（身分是 local:0，用沒綁定的車看走哪條路）：整台 touch，不比對（perform 在 complete 之前，比對不到）
+serverMode = false
+local loose, touch, snap, seen = GH.car(84), P.touch, P.snap, {}
+P.touch = function(v) seen[#seen + 1] = "touch"; return touch(v) end
+P.snap = function(v, t) seen[#seen + 1] = "snap"; return snap(v, t) end
+local ok = stage(A("ISOpenVehicleDoor", { character = OW, part = loose.parts.DoorFrontLeft, vehicle = loose }), "complete")
+P.touch, P.snap = touch, snap
+check(ok == true and #seen == 1 and seen[1] == "touch", "單機：放行的動作照舊整台 touch，不比對")
+serverMode = true
+ISSmashVehicleWindow, ISFixVehiclePartAction, ISRefuelFromLiqudTanker, ISOpenVehicleDoor = keep[1], keep[2], keep[3], keep[4]
 end)();
 
 (function()

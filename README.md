@@ -151,6 +151,7 @@ Steam 伺服器上，本 MOD 會確認「帳號名稱」和「登入的 Steam �
 - `listOwned(playerNum)` → 陣列或 `nil`（客戶端）：這位玩家車隊裡看得到、還沒結束的車，每筆 `{ oid, script, name?, keyId?, x?, y?, z?, ageMs?, mine }`（`script` 是完整車型，例 `Base.CarNormal`；位置只給車主與有 `TRACK` 的人，有 10 秒內的即時位置就用它，`ageMs` 是位置多舊；`mine` 是自己綁的）。只讀已收到的車隊資料，不另外向伺服器查詢；還沒收到時回 `nil`。
 - `getLocalClaimProjection(playerNum, vehicle)`（客戶端）：這台已載入車輛在本機車隊資料裡的那一列；別人的車回 `role = "OTHER"` 的簡表，沒綁定回 `nil`。
 - `MinidoracatVehicleManager.clientMenuHooks`（客戶端）：陣列，放 `function(player, sub, vehicle, row)`；本 MOD 建車外右鍵「車輛管理」子選單（只給第一位本機玩家）時，在自己的選項之後依序呼叫，`sub` 是那個子選單、`row` 是 `getLocalClaimProjection` 的結果（可能是 `nil`）。在 `OnGameStart` 之後再加，避免載入順序問題。
+- `MinidoracatVehicleManager.Parked.adjust(vehicle, partId, delta)`（伺服器）：你的 MOD 合法改了某個零件的耐久（例：用電磨損）之後，在同一段程式裡馬上呼叫（中間隔一次補回，那次改動就會被補掉）：開著防破壞的車只把這個零件的防破壞基準加上 `delta`（有限整數，負的是降低；結果夾在 0..100），其他零件照常補回。車沒開防破壞或防破壞暫停中（有人在車上、被拖、召喚中；重新開始時以當下車況為基準）、零件換過、`delta` 不是整數時什麼都不做。偵測：`local parked = MinidoracatVehicleManager and MinidoracatVehicleManager.Parked`，再看 `parked and type(parked.adjust) == "function"`（沒裝本 MOD 時根表是 `nil`）。
 
 本 MOD 在場時，AutoDrive 的召喚 `MinidoracatAutoDriveAPI.startSummon(player, vehicle, opts)`（伺服器）先照 `canUse(player, vehicle, "DRIVE")` 判；不准時回 `false, <本 MOD 的翻譯鍵>`（用 `getText` 顯示），不會呼叫 AutoDrive（缺 `player` 或 `vehicle` 時照樣交給 AutoDrive 拒絕）。召喚途中召喚者失去 `DRIVE`（例如分享被收回）時，約一秒內以停止碼 `AUTH` 停掉召喚。召喚中（`summonInfo(vehicle)` 有值）的車不套用防破壞。
 

@@ -186,3 +186,6 @@ end
 -- canTransferStored(player, stored) -> allowed, reasonCode／transferStored(stored, toPlayer, context?) -> result, reasonCode
 --   server only（OwnershipSystem.lua）：收在別的 MOD 裡的車（stored＝{ script, keyId, parts＝{ [零件 id]＝零件 modData } }）換手；
 --   契約見 README「給其他 MOD 的介面」。
+-- MinidoracatVehicleManager.Parked.adjust(vehicle, partId, delta)
+--   server only（ParkedGuard.lua）：別的 MOD 合法改了單一零件耐久之後呼叫，防破壞的基準只加 delta（有限整數，夾 0..100）；
+--   契約見 README「給其他 MOD 的介面」。

@@ -10,6 +10,7 @@
 -- 依順序前 limit 台生效（ON），其餘 OVER。limit＝基本（guardOverrides 或沙盒）＋付費；順序見 ranked。
 -- 追蹤：生車、綁定成功、每 SCAN_MS 掃已載入車（O.R.bySqlId 先篩）→ discover；授權突變後 touch → 下次檢查重記基準；
 -- 授權的單一零件耐久變更（對外 API，例 Tesla 電池用電磨損）改呼叫 adjust → 只改那個零件的基準，其他零件的損傷照樣補回；
+-- 多人伺服器上 ActionGuards 放行的 complete 前後 snap／settle → 只把動作改到的零件寫進基準；
 -- 不看權限放行、可能換件的指令之前 soon → 下次檢查就復原（換上的件改認）。
 -- 實機 API 驗證：E2E weapon-mp（vm-weapon-1005b，scenarios/weapon-mp/E2EScenarioServer.lua 的 snapshot／wpBoost／wpRestore）
 if isClient() then return end
@@ -289,15 +290,76 @@ end
 
 -- 授權的單一零件耐久變更之後呼叫（例：Tesla 高電壓電池的用電磨損）：布防中的車只把這個零件的基準耐久加上 delta
 --（負＝降低），其他零件的基準與下一次復原照舊。O(1)；沒追蹤、沒布防、換過件的車無事。
--- 對外 API（Tesla 依賴，名稱與參數順序不能改）。delta 只收整數：condition 是 int，小數基準會讓 restore 每次都補、每次都記
+-- 對外 API（Tesla 依賴，名稱與參數順序不能改）。delta 只收有限整數：condition 是 int，小數基準會讓 restore 每次都補、每次都記
 function P.adjust(vehicle, partId, delta)
     local e = vehicle and R.tracked[vehicle:getId()]
     local b = e and e.v == vehicle and e.base and e.base[partId]
-    if b == nil or type(delta) ~= "number" or delta % 1 ~= 0 then return end -- NaN、±inf 的 % 1 也不是 0
+    if not b or not MVM.isInt(delta) then return end -- 同 id 的別台車：b 是 false
     local part = vehicle:getPartById(partId)
     local item = part and part:getInventoryItem()
     if (item and item:getID() or -1) ~= b.itemId then return end -- 換過件：下次 restore 改認
-    b.cond = math.max(0, math.min(100, b.cond + delta))
+    local old = b.cond
+    b.cond = math.max(0, math.min(100, old + delta))
+    -- 在動作防護包住的 complete 裡呼叫（例：開門時 Tesla 結算用電磨損）：未結的 snap 也算進基準實際變的量，settle 才不會再算一次
+    for _, s in ipairs(e.open or {}) do
+        local was = s.parts[partId]
+        if was and was.itemId == b.itemId then was.cond = was.cond + b.cond - old end
+    end
+end
+
+-- 授權動作（多人伺服器上 ActionGuards 放行的 complete）之前呼叫：布防中的車記下各零件的耐久與原件 id，動作後交給 P.settle。
+-- target＝動作的目標零件 id（沒有就 nil）。沒追蹤、沒布防回 nil。同一台車一個動作只能 snap 一次（兩個 snap 各自結算會把差值算兩次）。
+-- 未結的 snap 掛在 e.open，P.adjust 要扣掉自己那筆。原 complete 丟錯時 settle 沒跑、snap 留在 e.open：
+-- 只留最近 8 個（動作不會疊這麼深），留著的舊 snap 不會再被 settle，只是多算 adjust
+function P.snap(vehicle, target)
+    local e = vehicle and R.tracked[vehicle:getId()]
+    if not (e and e.v == vehicle and e.base) then return nil end
+    local parts = {}
+    for i = 0, vehicle:getPartCount() - 1 do
+        local part = vehicle:getPartByIndex(i)
+        local item = part:getInventoryItem()
+        parts[part:getId()] = { cond = part:getCondition(), itemId = item and item:getID() or -1 }
+    end
+    local s = { e = e, base = e.base, parts = parts, target = target }
+    e.open = e.open or {}
+    if #e.open >= 8 then table.remove(e.open, 1) end
+    e.open[#e.open + 1] = s
+    return s
+end
+
+-- 動作之後：只把這次改到的零件寫進基準。換件或零件被拿掉 → 那個零件改認目前的；
+-- 掉耐久：目標零件改認目前的（原版拆引擎零件直接設 0），其他零件把差值加進基準（同 adjust）；
+-- 回升（修理、其他 MOD 補回自己的損傷）：基準最多拉到目前值，不加差值（修復量跟缺多少有關，加差值會超過正常修理）。
+-- 沒改到的零件照舊補回；動作打破車窗時，車下的碎玻璃改認。下一次檢查就跑補回（裝件、修理會重設其他零件的 durability）。
+-- 動作中解除或停止追蹤的車無事
+function P.settle(s)
+    local e = s and s.e
+    if e == nil then return end
+    s.e = nil -- 只結算一次
+    for i = #(e.open or {}), 1, -1 do
+        if e.open[i] == s then table.remove(e.open, i) end
+    end
+    if e.base ~= s.base or R.tracked[e.id] ~= e then return end -- 動作中解除、重記或停止追蹤
+    local v, broke = e.v, false
+    for i = 0, v:getPartCount() - 1 do
+        local part = v:getPartByIndex(i)
+        local id = part:getId()
+        local was, b = s.parts[id], e.base[id]
+        if was and b then
+            local item = part:getInventoryItem()
+            local itemId, cond = item and item:getID() or -1, part:getCondition()
+            if itemId ~= was.itemId then
+                b.cond, b.itemId, b.full = cond, itemId, item and item:getFullType() or ""
+            elseif cond < was.cond then
+                b.cond = id == s.target and cond or math.max(0, b.cond + cond - was.cond)
+            elseif cond > was.cond and cond > b.cond then
+                b.cond = cond
+            end
+            if cond < was.cond and part:getWindow() then broke = true end -- VehicleWindow.hit 一定把耐久設 0
+        end
+    end
+    if broke and hasGlass(v) then e.glass0 = true end
+    e.nextRestore = 0
 end
 
 -- 不看權限放行、可能換件的指令之前呼叫（damnlib 補預設零件）：下一次檢查就跑補回，換上的件早點改認基準、拉高 durability，

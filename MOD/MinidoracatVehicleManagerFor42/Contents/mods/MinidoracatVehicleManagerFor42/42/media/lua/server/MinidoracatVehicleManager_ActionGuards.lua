@@ -4,7 +4,8 @@
 --   3. 虛擬鑰匙三個 adapter（發動／解鎖／開門免警報，Phase 0 gate 15 實證）
 --   4. AutoDrive 裝置槽唯一突變點 MDAD.applyDeviceChange（Phase 0 gate 25 實證）；召喚 MinidoracatAutoDriveAPI.startSummon 要 DRIVE
 --   5. 佔座 watchdog 與拖掛對帳（事後偵測，D 級）
---   6. 放行的 complete／裝置槽變更之後通知停車保全重記基準（MVM.Parked.touch）
+--   6. 放行的 complete 之後通知停車保全：多人伺服器只把動作改到的零件寫進基準（MVM.Parked.snap／settle），
+--      單機與裝置槽變更整台重記（MVM.Parked.touch）
 --   7. Project RV Interior 的車內房間（要 CARGO）：單人掛它的 preEnter 擋進入（多人的進入由指令防火牆判）；
 --      多人伺服器掛 postEnter 記下綁定車的房間，watchdog 把房間裡沒有權限的人請出去（室內巡查）
 -- 未受保護的車（無紀錄）一律照原版走，不要求 intent。
@@ -251,13 +252,31 @@ local SPECIAL = {
     end },
 }
 
--- complete 放行後通知停車保全這台車（與 also 的車）是授權改的：下次檢查重記基準，不當成被破壞而復原。
--- 目標在原函式之前取（原函式可能把車移出世界）
-local function touchAll(spec, a)
-    if MVM.Parked == nil then return nil end
-    local list = { spec.vehicleOf(a) }
-    for _, extra in ipairs(spec.also or {}) do list[#list + 1] = extra.vehicleOf(a) end
-    return list
+-- complete 放行：通知停車保全這台車（與 also 的車）是授權改的，不當成被破壞而復原。目標在原函式之前取（原函式可能把車移出世界）。
+-- 多人伺服器：原函式前後比對（P.snap／settle），只把改到的零件寫進基準，其他零件待補回的損傷照樣補回。
+-- 單機照舊整台 touch：perform 在 complete 之前（IsoGameCharacter.java:9185-9188），在 perform 改車的動作比對不到
+local function parkedBefore(spec, a)
+    local P = MVM.Parked
+    if P == nil then return nil end
+    local main, list = spec.vehicleOf(a), {}
+    local function add(v)
+        if v == nil then return end
+        for _, x in ipairs(list) do if x == v then return end end -- also 可能是同一台：比對兩次會把差值算兩次
+        list[#list + 1] = v
+    end
+    add(main)
+    for _, extra in ipairs(spec.also or {}) do add(extra.vehicleOf(a)) end
+    if not isServer() then return list end
+    local part = spec.partOf and spec.partOf(a) or nil
+    local snaps = {}
+    for _, v in ipairs(list) do snaps[#snaps + 1] = P.snap(v, v == main and part and part:getId() or nil) end
+    return snaps
+end
+
+local function parkedAfter(list)
+    for _, x in ipairs(list or {}) do
+        if isServer() then MVM.Parked.settle(x) else MVM.Parked.touch(x) end
+    end
 end
 
 -- 單機拒絕後自己停下這一串（多人由伺服器回拒絕、客戶端 forceStop，LuaTimedActionNew.java:99-100）。
@@ -282,10 +301,15 @@ local function makeWrapper(spec, stage, orig)
             return
         end
         if spec.onAllow then spec.onAllow(a) end
-        local touched = stage == "complete" and touchAll(spec, a) or nil
+        -- 只有最外層比對：本 MOD 的包裝被別的 MOD 包住後重包（G.install），同一個動作會經過兩層，內層再比對會把差值算兩次
+        local parked = stage == "complete" and not a._mvmParked and parkedBefore(spec, a) or nil
+        if parked then a._mvmParked = true end
         local r
         if special then r = special(a, orig) else r = orig(a, ...) end
-        for _, v in ipairs(touched or {}) do MVM.Parked.touch(v) end
+        if parked then
+            a._mvmParked = nil
+            parkedAfter(parked)
+        end
         return r
     end
 end
