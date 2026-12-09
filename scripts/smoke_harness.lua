@@ -335,12 +335,17 @@ local function vehicle(id, sqlId, keyId, script, x, y, partIds)
     function v:getX() return self.x end
     function v:getY() return self.y end
     function v:getZ() return self.z end
-    -- 所在格子的樓層：floor 沒設就跟 z；noSquare＝移出世界、沒有格子（IsoMovingObject.java:743）。z 可設成物理高度（公尺），
-    -- 模擬伺服器收到物理封包後、下一次 update 前的 getZ()（VehiclePhysicsPacket.java:147-160）
-    function v:getCurrentSquare()
+    -- 車的樓層（movingSq，只在 postupdate 寫）：floor 沒設就跟 z；noSquare＝沒有 movingSq（剛載入還沒 postupdate、移出世界）。
+    -- z 可設成物理高度（公尺），模擬伺服器收到物理封包後、下一次 update 前的 getZ()（VehiclePhysicsPacket.java:147-160）。
+    -- loading＝區塊剛載入：current 是 0 樓那格（VehiclesDB2.java:503-511），讀 current 的寫法會錯
+    function v:getMovingSquare()
         if self.noSquare then return nil end
         local f = self.floor or math.floor(self.z)
         return { getZ = function() return f end }
+    end
+    function v:getCurrentSquare()
+        if self.loading then return { getZ = function() return 0 end } end
+        return self:getMovingSquare()
     end
     function v:getPartById(pid) return self.parts[pid] end
     function v:getPartCount() return #self.order end
@@ -5814,7 +5819,7 @@ local r = rec(claim(OW, car).oid)
 OW.x = 303
 check(claim(OW, tr).ok == true, "前置：綁定拖車")
 OW.x = 300
--- 二樓（樓層 1）：格子是 1，getZ() 可能是 2.43～2.67；三樓是 5.0～5.09
+-- 二樓（樓層 1）：movingSq 是 1，getZ() 可能是 2.43～2.67；三樓是 5.0～5.09
 local function at(v, floor, z) v.floor, v.z = floor, z end
 local function fix() return send(OW, "vehicle", "fixPart", { vehicle = car.id, part = "Engine", condition = 100 }).vehicle == car.id end
 OW.z = 1; at(car, 1, 2.55)
@@ -5827,20 +5832,29 @@ local f3 = fix()
 OW.z = 0
 local f4 = fix()
 check(f1 and f2 and not f3 and not f4 and denied("TOO_FAR"),
-    "防火牆：車的 getZ() 是 2.55（二樓）、5.05（三樓）時照格子的樓層放行；車主差一層（站三樓、一樓）拒絕（TOO_FAR）")
+    "防火牆：車的 getZ() 是 2.55（二樓）、5.05（三樓）時照 movingSq 的樓層放行；車主差一層（站三樓、一樓）拒絕（TOO_FAR）")
+-- 物理高度剛好是整數：三樓 5.0、13 樓以上被 setZ 截成 31
+OW.z = 2; at(car, 2, 5.0)
+local i1 = fix()
+OW.z = 13; at(car, 13, 31)
+local i2 = fix()
+OW.z = 5; at(car, 2, 5.0)
+local i3 = fix()
+check(i1 and i2 and not i3, "物理高度剛好是整數（三樓 5.0、13 樓截成 31）：照 movingSq 放行，站在第 5 層的人拒絕")
 car.noSquare = true
 OW.z = 1; at(car, nil, 1.4)
 local n1 = fix()
 OW.z = 0
 local n2 = fix()
-car.noSquare = nil
-check(n1 and not n2, "車沒有格子（移出世界）：退回 getZ() 取整，同層放行、差一層拒絕")
--- 區塊剛載入、還沒跑 postupdate：格子是 0 樓那格，getZ() 是讀檔的整數樓層
-OW.z = 1; at(car, 0, 1)
+check(n1 and not n2, "車沒有 movingSq（移出世界）：退回 getZ() 取整，同層放行、差一層拒絕")
+-- 區塊剛載入、還沒跑 postupdate：沒有 movingSq、current 是 0 樓那格，getZ() 是讀檔的樓層
+car.loading = true
+OW.z = 1; at(car, nil, 1)
 local w1 = fix()
 OW.z = 0
 local w2 = fix()
-check(w1 and not w2, "區塊剛載入（格子還是 0 樓、getZ() 是整數 1）：照 getZ()，二樓車主放行、一樓拒絕")
+car.noSquare, car.loading = nil, nil
+check(w1 and not w2, "區塊剛載入（沒有 movingSq、current 是 0 樓、getZ() 1）：照 getZ()，二樓車主放行、一樓拒絕")
 -- 裝車：被裝的車的位置也看格子（CG.within 的 z 傳 CG.floor）
 OW.x, OW.y, OW.z = 303, 301, 1
 local function loadCmd() return send(OW, "commonlib", "loadVehicle", { trailer = tr.id, vehicle = loose.id }).trailer == tr.id end

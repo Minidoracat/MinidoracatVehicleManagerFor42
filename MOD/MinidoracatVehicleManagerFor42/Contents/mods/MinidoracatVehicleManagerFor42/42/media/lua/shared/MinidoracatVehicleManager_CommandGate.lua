@@ -319,17 +319,14 @@ local function once(key, msg)
     MVM.log(msg)
 end
 
--- 車所在的樓層。getZ() 平常是整數樓層（BaseVehicle.update() 換回 zi，BaseVehicle.java:3402-3410；讀檔也是存下的樓層），
--- 但伺服器收到車的物理封包時會設成物理高度（公尺，VehiclePhysicsPacket.java:147-160），到下一次 update() 之間二樓的車讀到
--- 2.4～2.7：這時看所在格子（IsoMovingObject.getCurrentSquare，伺服器在 BaseVehicle.postupdate 寫，:3803-3806）。
--- 整數時不看格子：區塊剛載入、還沒跑 postupdate 的車，格子一律是 0 樓那格（VehiclesDB2.java:507-509）。
--- 移出世界時沒有格子（IsoMovingObject.java:743），退回 getZ() 取整
--- shortcut: 物理高度剛好是整數（或 13 樓以上被 setZ 截成 31）時會被當成樓層，和剛載入分不出來；有實例再改看引擎換算
+-- 車所在的樓層看 movingSq（IsoMovingObject.getMovingSquare，車只在 BaseVehicle.postupdate 寫，BaseVehicle.java:3803-3806），
+-- 不看 getZ()：伺服器收到車的物理封包時會設成物理高度（公尺，VehiclePhysicsPacket.java:147-160），到下一次 update()（:3402-3410）
+-- 之間二樓的車讀到 2.4～2.7，高度也可能剛好是整數，13 樓以上被 setZ 截成 31（IsoMovingObject.java:529-535）。
+-- 也不看 current：區塊剛載入時它是 0 樓那格（VehiclesDB2.java:503-511），客戶端同步時也被設成 0 樓（VehicleManager.java:335-340）。
+-- 還沒有 movingSq（剛載入、還沒 postupdate）或移出世界（IsoMovingObject.java:744）時退回 getZ() 取整：這時它是讀檔或生車的樓層
 function CG.floor(v)
-    local z = v:getZ()
-    if z == math.floor(z) then return z end
-    local sq = v:getCurrentSquare()
-    return sq ~= nil and sq:getZ() or math.floor(z)
+    local sq = v:getMovingSquare()
+    return sq ~= nil and sq:getZ() or math.floor(v:getZ())
 end
 
 -- (x, y, z) 在車 o 的車身 d 格內、同一樓層（z＝nil 不比樓層；z 是別台車的位置時傳 CG.floor）；NaN 一律不算近。量到車身矩形（引擎 getClosestPointOnExtents：
