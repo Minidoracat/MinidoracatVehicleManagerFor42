@@ -108,7 +108,7 @@ local BUILTIN = {
               if not (CG.within(tr, p:getX(), p:getY(), p:getZ(), CG.NEAR) and CG.within(v, p:getX(), p:getY(), p:getZ(), CG.NEAR)) then
                   return "TOO_FAR"
               end
-              if not CG.within(tr, v:getX(), v:getY(), v:getZ(), CG.LAUNCH_NEAR) then return "TOO_FAR" end
+              if not CG.within(tr, v:getX(), v:getY(), CG.floor(v), CG.LAUNCH_NEAR) then return "TOO_FAR" end
           end
           if CG.trailerFull(tr) then return "CARRIER_FULL" end
           return CG.loadRefusal(tr, v)

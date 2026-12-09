@@ -335,6 +335,13 @@ local function vehicle(id, sqlId, keyId, script, x, y, partIds)
     function v:getX() return self.x end
     function v:getY() return self.y end
     function v:getZ() return self.z end
+    -- 所在格子的樓層：floor 沒設就跟 z；noSquare＝移出世界、沒有格子（IsoMovingObject.java:743）。z 可設成物理高度（公尺），
+    -- 模擬伺服器收到物理封包後、下一次 update 前的 getZ()（VehiclePhysicsPacket.java:147-160）
+    function v:getCurrentSquare()
+        if self.noSquare then return nil end
+        local f = self.floor or math.floor(self.z)
+        return { getZ = function() return f end }
+    end
     function v:getPartById(pid) return self.parts[pid] end
     function v:getPartCount() return #self.order end
     function v:getPartByIndex(i) return self.order[i + 1] end
@@ -5782,6 +5789,73 @@ getSpecificPlayer, MVM.clientProjection = realSP, realProj
 check(found == tr and none == nil, "車隊視窗（見證失效）找身邊的同型拖車：站在拖車前段側邊 1.5 格找得到、4 格找不到")
 Events.OnClientCommand.Remove(stand)
 end)(); -- 分號：下一個情境也是 IIFE
+
+(function()
+out("情境 F9：車的 getZ() 是物理高度（公尺）時樓層看所在格子（防火牆、裝車、Autotsar 裝車 adapter、綁定距離）")
+boot()
+local seen = nil
+local function stand(m, _, _, args) if m == "vehicle" or m == "commonlib" then seen = args end end
+Events.OnClientCommand.Add(stand)
+local function send(p, m, c, args) nowMs = nowMs + 2100; seen = nil; fire("OnClientCommand", m, c, p, args); return seen or {} end
+local function denied(text) for key in pairs(O.R.denyAgg) do if key:find(text, 1, true) then return true end end return false end
+local function clear() for key in pairs(O.R.denyAgg) do O.R.denyAgg[key] = nil end end
+local OW = player("fzow", 300, 301)
+local car = vehicle(94, 9401, 9904, "Base.CarNormal", 300, 300)
+local tr = vehicle(95, 9501, 9905, "Base.TrailerWrecker", 303, 300)
+local loose = vehicle(96, 9601, 9906, "Base.CarNormal", 306, 300)
+local r = rec(claim(OW, car).oid)
+OW.x = 303
+check(claim(OW, tr).ok == true, "前置：綁定拖車")
+OW.x = 300
+-- 二樓（樓層 1）：格子是 1，getZ() 可能是 2.43～2.67；三樓是 5.0～5.09
+local function at(v, floor, z) v.floor, v.z = floor, z end
+local function fix() return send(OW, "vehicle", "fixPart", { vehicle = car.id, part = "Engine", condition = 100 }).vehicle == car.id end
+OW.z = 1; at(car, 1, 2.55)
+local f1 = fix()
+OW.z = 2; at(car, 2, 5.05)
+local f2 = fix()
+clear()
+at(car, 1, 2.55)
+local f3 = fix()
+OW.z = 0
+local f4 = fix()
+check(f1 and f2 and not f3 and not f4 and denied("TOO_FAR"),
+    "防火牆：車的 getZ() 是 2.55（二樓）、5.05（三樓）時照格子的樓層放行；車主差一層（站三樓、一樓）拒絕（TOO_FAR）")
+car.noSquare = true
+OW.z = 1; at(car, nil, 1)
+local n1 = fix()
+OW.z = 0
+local n2 = fix()
+car.noSquare = nil
+check(n1 and not n2, "車沒有格子（移出世界）：退回 getZ() 取整，同層放行、差一層拒絕")
+-- 裝車：被裝的車的位置也看格子（CG.within 的 z 傳 CG.floor）
+OW.x, OW.y, OW.z = 303, 301, 1
+local function loadCmd() return send(OW, "commonlib", "loadVehicle", { trailer = tr.id, vehicle = loose.id }).trailer == tr.id end
+local spec = nil
+for _, s in ipairs(MVM.ADAPTERS) do if s.class == "ATAISLoadVehicle" then spec = s end end
+local function adapt() return spec.check({ character = OW, trailer = tr, vehicle = loose }, true) ~= "TOO_FAR" end
+local function both() return loadCmd() and adapt() end
+at(tr, 1, 1); at(loose, 1, 2.55)
+local l1 = both()
+at(tr, 1, 2.43); at(loose, 1, 1)
+local l2 = both()
+at(loose, 1, 2.55)
+local l3 = both()
+clear()
+at(loose, 2, 2)
+local l4, a4 = loadCmd(), adapt()
+check(l1 and l2 and l3 and not l4 and not a4 and denied("CMD:commonlib.loadVehicle"),
+    "裝車（commonlib.loadVehicle 與 ATAISLoadVehicle adapter）：拖車或被裝的車 getZ() 是公尺時照格子放行，被裝的車在上一層拒絕")
+-- 綁定距離（Server.lua near）
+OW.x, OW.y, OW.z = 300, 301, 2
+at(car, 1, 2.55)
+local u1 = cmd(OW, "unclaim", { vehicleId = car.id, expectedOid = r.oid, expectedEpoch = r.epoch })
+OW.z = 1
+local u2 = cmd(OW, "unclaim", { vehicleId = car.id, expectedOid = r.oid, expectedEpoch = r.epoch })
+check(u1 and u1.reason == "TOO_FAR" and u2 and u2.ok == true and r.recordState == "RELEASED",
+    "綁定距離：車 getZ() 2.55、格子二樓，車主在三樓解除被拒（TOO_FAR）、二樓解除成功")
+Events.OnClientCommand.Remove(stand)
+end)();
 
 (function()
 out("情境 PS：公開分享（所有人）")

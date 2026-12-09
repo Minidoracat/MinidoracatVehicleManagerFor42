@@ -319,14 +319,22 @@ local function once(key, msg)
     MVM.log(msg)
 end
 
--- (x, y, z) 在車 o 的車身 d 格內、同一樓層（z＝nil 不比樓層）；NaN 一律不算近。量到車身矩形（引擎 getClosestPointOnExtents：
+-- 車所在的樓層看所在格子（IsoMovingObject.getCurrentSquare，伺服器在 BaseVehicle.postupdate 寫，BaseVehicle.java:3803-3806），
+-- 不看 getZ()：伺服器收到車的物理封包時 getZ() 是物理高度（公尺，VehiclePhysicsPacket.java:147-160），要等下一次
+-- BaseVehicle.update()（:3402-3410）才換回樓層，二樓的車讀到 2.4～2.7。移出世界時沒有格子（IsoMovingObject.java:743），退回 getZ()
+function CG.floor(v)
+    local sq = v:getCurrentSquare()
+    return sq ~= nil and sq:getZ() or math.floor(v:getZ())
+end
+
+-- (x, y, z) 在車 o 的車身 d 格內、同一樓層（z＝nil 不比樓層；z 是別台車的位置時傳 CG.floor）；NaN 一律不算近。量到車身矩形（引擎 getClosestPointOnExtents：
 -- 腳本 extents＋centerOfMassOffset、依車身朝向，BaseVehicle.java:5005-5031），不是物理原點：半掛拖車的原點在車身後段，
 -- tsarslib 拖車選單與引擎自動脫鉤都從牽引車駕駛座送（W900＋貨櫃拖車掛正時駕駛座離拖車原點 9.9～11.4 格、離車身 1.3～2.7 格）。
--- 指令防火牆、Autotsar adapter、打車回報與綁定距離（Server.lua near、F.findLoaded）共用
+-- 指令防火牆、Autotsar adapter、打車回報與綁定距離（Server.lua near、F.findLoaded）共用；o 都是車
 local closest = nil
 function CG.within(o, x, y, z, d)
     if type(x) ~= "number" or type(y) ~= "number" or x ~= x or y ~= y or o == nil then return false end
-    if z ~= nil and (type(z) ~= "number" or math.floor(z) ~= math.floor(o:getZ())) then return false end
+    if z ~= nil and (type(z) ~= "number" or math.floor(z) ~= CG.floor(o)) then return false end
     closest = closest or Vector2f.new() -- Java 的輸出參數，值不用
     return o:getClosestPointOnExtents(x, y, closest) <= d * d
 end
@@ -359,7 +367,7 @@ function CG.decide(rule, module, command, player, args)
     local anchor, spawn = targets.anchor, targets.spawn
     if guarded and anchor then
         if not near(player, anchor, CG.NEAR) then return false, "TOO_FAR" end
-        if targets.loaded and not CG.within(anchor, targets.loaded:getX(), targets.loaded:getY(), targets.loaded:getZ(), CG.LAUNCH_NEAR) then
+        if targets.loaded and not CG.within(anchor, targets.loaded:getX(), targets.loaded:getY(), CG.floor(targets.loaded), CG.LAUNCH_NEAR) then
             return false, "TOO_FAR"
         end
         if spawn and not CG.within(anchor, spawn[1], spawn[2], spawn[3], CG.LAUNCH_NEAR) then return false, "BAD_POS" end
