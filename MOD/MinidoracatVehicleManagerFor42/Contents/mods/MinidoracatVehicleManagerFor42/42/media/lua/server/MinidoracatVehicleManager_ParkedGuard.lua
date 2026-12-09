@@ -9,6 +9,7 @@
 -- 模式（沙盒 ParkedGuard）每次檢查重讀：OFF 不保全、ALL 所有綁定車、SLOTS 依保全名額：車主沒關掉的車（rec.guard ~= false）
 -- 依順序前 limit 台生效（ON），其餘 OVER。limit＝基本（guardOverrides 或沙盒）＋付費；順序見 ranked。
 -- 追蹤：生車、綁定成功、每 SCAN_MS 掃已載入車（O.R.bySqlId 先篩）→ discover；授權突變後 touch → 下次檢查重記基準；
+-- 授權的單一零件耐久變更（對外 API，例 Tesla 電池用電磨損）改呼叫 adjust → 只改那個零件的基準，其他零件的損傷照樣補回；
 -- 不看權限放行、可能換件的指令之前 soon → 下次檢查就復原（換上的件改認）。
 -- 實機 API 驗證：E2E weapon-mp（vm-weapon-1005b，scenarios/weapon-mp/E2EScenarioServer.lua 的 snapshot／wpBoost／wpRestore）
 if isClient() then return end
@@ -284,6 +285,19 @@ end
 function P.touch(vehicle)
     local e = vehicle and R.tracked[vehicle:getId()]
     if e and e.v == vehicle then e.touched = true end
+end
+
+-- 授權的單一零件耐久變更之後呼叫（例：Tesla 高電壓電池的用電磨損）：布防中的車只把這個零件的基準耐久加上 delta
+--（負＝降低），其他零件的基準與下一次復原照舊。O(1)；沒追蹤、沒布防、換過件的車無事。
+-- 對外 API（Tesla 依賴，名稱與參數順序不能改）。delta 只收整數：condition 是 int，小數基準會讓 restore 每次都補、每次都記
+function P.adjust(vehicle, partId, delta)
+    local e = vehicle and R.tracked[vehicle:getId()]
+    local b = e and e.v == vehicle and e.base and e.base[partId]
+    if b == nil or type(delta) ~= "number" or delta % 1 ~= 0 then return end -- NaN、±inf 的 % 1 也不是 0
+    local part = vehicle:getPartById(partId)
+    local item = part and part:getInventoryItem()
+    if (item and item:getID() or -1) ~= b.itemId then return end -- 換過件：下次 restore 改認
+    b.cond = math.max(0, math.min(100, b.cond + delta))
 end
 
 -- 不看權限放行、可能換件的指令之前呼叫（damnlib 補預設零件）：下一次檢查就跑補回，換上的件早點改認基準、拉高 durability，

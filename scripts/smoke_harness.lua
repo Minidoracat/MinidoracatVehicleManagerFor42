@@ -6125,6 +6125,53 @@ SB.ParkedGuard = MVM.GUARD.ALL
 end)();
 
 (function()
+out("情境 G1b：Parked.adjust（授權的單一零件耐久變更，例 Tesla 電池用電磨損）")
+boot()
+local P = MVM.Parked
+SB.ParkedGuard = MVM.GUARD.ALL
+local OW = player("aown", 1, 1)
+local gv = GH.car(81)
+local pt = gv.parts
+pt.Battery.cond = 60
+claim(OW, gv)
+P.adjust(gv, "Battery", -10) -- 已追蹤、還沒布防
+GH.tick()
+local base = P.R.tracked[81].base
+check(GH.armed(gv) and base.Battery.cond == 60, "沒布防時 adjust 無事：布防基準照當下的 60")
+-- 用電磨損 60→59＋adjust(-1)，同時車門 80→50 還沒還原
+pt.Battery.cond, pt.DoorFrontLeft.cond = 59, 50
+P.adjust(gv, "Battery", -1)
+GH.tick(P.RESTORE_MS)
+check(pt.Battery.cond == 59 and base.Battery.cond == 59, "adjust(-1) 後 restore：電池不補回 60")
+check(pt.DoorFrontLeft.cond == 80, "adjust 不重記其他零件：同時被打的車門照樣補回 80（改用 touch 會整台重記、車門留 50）")
+-- 電池先被撞 59→50（還沒還原）、再磨損到 49：只扣磨損那 1 點，撞擊的照補
+pt.Battery.cond = 49
+P.adjust(gv, "Battery", -1)
+GH.tick(P.RESTORE_MS)
+check(pt.Battery.cond == 58, "撞擊後再磨損：restore 補到 58（基準 59 − 磨損 1），撞擊損傷不被洗掉")
+-- 不合法的參數、沒這個零件、沒追蹤：基準不動
+P.adjust(gv, "Battery", 0 / 0)
+P.adjust(gv, "Battery", -0.5)
+P.adjust(gv, "Battery", -math.huge)
+P.adjust(gv, "Battery", "-1")
+P.adjust(gv, "GasTank", -1)
+P.adjust(nil, "Battery", -1)
+P.adjust(GH.car(82), "Battery", -1)
+check(base.Battery.cond == 58 and P.R.tracked[82] == nil, "delta 為 NaN／小數／inf／字串、基準沒有這個零件、沒追蹤的車：adjust 無事")
+P.adjust(gv, "Battery", -1000)
+check(base.Battery.cond == 0, "adjust 夾在 0..100")
+P.adjust(gv, "Battery", 58)
+-- 換過電池：adjust 無事，下次 restore 改認新電池為基準
+local b2 = instanceItem("Base.CarBattery2", 0)
+pt.Battery:setInventoryItem(b2)
+pt.Battery.cond = 70
+P.adjust(gv, "Battery", -5)
+check(base.Battery.cond == 58, "換過電池：adjust 無事")
+GH.tick(P.RESTORE_MS)
+check(pt.Battery.cond == 70 and base.Battery.cond == 70 and base.Battery.itemId == b2.id, "換過電池：restore 改認新電池為基準")
+end)();
+
+(function()
 out("情境 G2：保全名額 SLOTS（setGuard、排名 ON／OVER、管理指令、總表）")
 boot()
 local P = MVM.Parked
