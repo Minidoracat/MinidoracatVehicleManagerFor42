@@ -324,6 +324,7 @@ end
 -- 2.4～2.7：這時看所在格子（IsoMovingObject.getCurrentSquare，伺服器在 BaseVehicle.postupdate 寫，:3803-3806）。
 -- 整數時不看格子：區塊剛載入、還沒跑 postupdate 的車，格子一律是 0 樓那格（VehiclesDB2.java:507-509）。
 -- 移出世界時沒有格子（IsoMovingObject.java:743），退回 getZ() 取整
+-- shortcut: 物理高度剛好是整數（或 13 樓以上被 setZ 截成 31）時會被當成樓層，和剛載入分不出來；有實例再改看引擎換算
 function CG.floor(v)
     local z = v:getZ()
     if z == math.floor(z) then return z end
