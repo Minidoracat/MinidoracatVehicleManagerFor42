@@ -4,8 +4,8 @@
 --   3. 虛擬鑰匙三個 adapter（發動／解鎖／開門免警報，Phase 0 gate 15 實證）
 --   4. AutoDrive 裝置槽唯一突變點 MDAD.applyDeviceChange（Phase 0 gate 25 實證）；召喚 MinidoracatAutoDriveAPI.startSummon 要 DRIVE
 --   5. 佔座 watchdog 與拖掛對帳（事後偵測，D 級）
---   6. 放行的 complete 之後通知停車保全：多人伺服器只把動作改到的零件寫進基準（MVM.Parked.snap／settle），
---      單機與裝置槽變更整台重記（MVM.Parked.touch）
+--   6. 放行的 complete、AutoDrive 換裝置之後通知停車保全：多人伺服器（換裝置不分單機多人）只把改到的零件寫進基準
+--      （MVM.Parked.snap／settle），單機的 complete 整台重記（MVM.Parked.touch）
 --   7. Project RV Interior 的車內房間（要 CARGO）：單人掛它的 preEnter 擋進入（多人的進入由指令防火牆判）；
 --      多人伺服器掛 postEnter 記下綁定車的房間，watchdog 把房間裡沒有權限的人請出去（室內巡查）
 -- 未受保護的車（無紀錄）一律照原版走，不要求 intent。
@@ -366,8 +366,10 @@ function G.wrapAutoDrive()
                 return false, MDAD.FAIL_GENERIC or "UI_MinidoracatAutoDrive_InstallFailed"
             end
         end
+        local P = MVM.Parked
+        local s = P and vehicle and P.snap(vehicle, nil) or nil
         local r1, r2 = orig(player, vehicle, kind, install, itemId)
-        if MVM.Parked then MVM.Parked.touch(vehicle) end -- 授權換裝置：停車保全重記基準
+        if s then P.settle(s) end -- 授權換裝置：只把改到的零件寫進停車保全基準
         return r1, r2
     end
     R.marks[w] = true

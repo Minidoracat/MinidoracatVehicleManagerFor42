@@ -5,7 +5,7 @@
 -- 就安靜結束。伺服器上的 sendClientCommand 直接觸發本機 OnClientCommand（LuaManager.java:8872-8874）：TimedAction 的
 -- complete 回送（ATAISLoadVehicle.lua:45、ISOpenTent.lua:46）也經過這裡，判定與 adapter 相同（同一人、同一台車）。
 -- 沒有規則的指令立刻放行；目標都不受保護照原版；受保護的目標要有權限、送指令的人要在附近。
--- 放行後通知停車保全目標車是授權改的（MVM.Parked.touch）；拒絕砸窗與客戶端回報打到車（CG.onHit）時問停車保全這台車有沒有布防
+-- 放行後請停車保全在處理器跑完後比對目標車（MVM.Parked.pend：只把改到的零件寫進基準）；拒絕砸窗與客戶端回報打到車（CG.onHit）時問停車保全這台車有沒有布防
 -- （提示攻擊者、通知車主）
 require "MinidoracatVehicleManager_API"
 require "MinidoracatVehicleManager_Actions"
@@ -34,11 +34,12 @@ local function on(field, action)
 end
 local function one(action) return on("vehicle", action) end
 
--- 送指令的人坐在這台車上：他的客戶端自動送的（Autotsar 車內燈開燈失敗）只要 PASSENGER（佔座由 watchdog 管），否則要 outside
-local function seated(field, outside)
+-- 送指令的人坐在這台車上：他的客戶端自動送的（Autotsar 車內燈開燈失敗）只要 PASSENGER（佔座由 watchdog 管），否則要 outside。
+-- part＝處理器設成定值的零件（停車保全改認目前值）
+local function seated(field, outside, part)
     return function(p, a)
         local v = veh(a[field])
-        return { { vehicle = v, action = (v and p:getVehicle() == v) and "PASSENGER" or outside } }
+        return { { vehicle = v, action = (v and p:getVehicle() == v) and "PASSENGER" or outside, part = part } }
     end
 end
 
@@ -208,16 +209,16 @@ local function partInstall(_, a)
     return { { vehicle = v, action = "REPAIR" } }
 end
 
--- 規則：(player, args) → 目標清單 { vehicle＝活車 或 rec＝帳本紀錄, action＝動作碼或清單 }, 放行後要做的事, 一律拒絕的原因。
--- 目標清單可帶 anchor／loaded／spawn（距離錨點）、check（權限、距離都通過後的額外條件，回拒絕原因或 nil）
+-- 規則：(player, args) → 目標清單 { vehicle＝活車 或 rec＝帳本紀錄, action＝動作碼或清單, part＝處理器把耐久設成定值的零件 id },
+-- 放行後要做的事, 一律拒絕的原因。目標清單可帶 anchor／loaded／spawn（距離錨點）、check（權限、距離都通過後的額外條件，回拒絕原因或 nil）
 -- 與 quiet（權限不足時不提示送指令的人；照樣拒絕、照樣記 DENY，其他拒絕原因照常提示）
--- 目標清單 nil＝放行（不看權限、距離，也不 touch 停車保全）：只用在送指令的人已自證、或另有伺服器驗證接手的情況（例：坐在這台車上開自己座位的門）；
+-- 目標清單 nil＝放行（不看權限、距離，也不通知停車保全）：只用在送指令的人已自證、或另有伺服器驗證接手的情況（例：坐在這台車上開自己座位的門）；
 -- 可能換件的規則自己呼叫 MVM.Parked.soon（例 partInstall）
 local RULES = {
     -- 原版 server/Vehicles/VehicleCommands.lua（行號是 42.22.2）。用玩家目前座位的指令由座位防護涵蓋；UseMechanicsCheat 系列只有管理員能用。
     -- fixPart／setTirePressure／setDoorOpen 是 42.21 以前的原版處理器（42.22 刪除；versionMin 涵蓋的舊版伺服器仍有，規則留著）
     vehicle = {
-        fixPart = one("REPAIR"), -- 42.21 :28-58 設定零件耐久
+        fixPart = function(_, a) return { { vehicle = veh(a.vehicle), action = "REPAIR", part = a.part } } end, -- 42.21 :28-58 設定零件耐久
         setContainerContentAmount = amount("amount", false), -- :44-57（damnlib CTIS 也用它補胎壓，DAMN_Parts.lua:463-469）
         setTirePressure = amount("psi", true), -- 42.21 :132-148
         setDoorOpen = function(p, a) -- 42.21 :150-167（damnlib 另以同一指令同步門動畫，DAMN_Server.lua:37-44）
@@ -247,7 +248,7 @@ local RULES = {
         loadVehicle = load("vehicle", true), -- :955-978
         launchVehicle = unload(true, "x", "y"), -- :980-1101（生車座標 x, y 由客戶端決定）
         installTuning = one("REPAIR"), uninstallTuning = one("SALVAGE"), -- :858-885
-        bulbSmash = seated("vehicle", "SALVAGE"), -- :832-841（正常呼叫者是車內開燈失敗，ISCommonMenu.lua:469-486）
+        bulbSmash = seated("vehicle", "SALVAGE", "LightCabin"), -- :832-841 車內燈設 0（正常呼叫者是車內開燈失敗，ISCommonMenu.lua:469-486）
         cabinlightsOn = one("PASSENGER"), -- :887-903
         usePortableMicrowave = one("CARGO"), -- :935-953
     },
@@ -270,7 +271,7 @@ local RULES = {
             local armor = part and part:getTable("armor") or nil
             local want = type(armor) == "table" and (armor.logic == "rLib" or armor.logic == "RotatorsLib") and tonumber(armor.condition) or nil
             local auto = want ~= nil and a.condition == want and isDriver(p, v)
-            return { { vehicle = v, action = auto and "DRIVE" or "REPAIR" } }
+            return { { vehicle = v, action = auto and "DRIVE" or "REPAIR", part = a.part } }
         end,
         setTrailerPhysicsDisabled = one("TOW"), -- :185-207
         toggleFreezer = one("CARGO"), toggleFridge = one("CARGO"), -- :66-183
@@ -368,10 +369,11 @@ function CG.decide(rule, module, command, player, args)
     end
     local why = targets.check and targets.check() or nil
     if why then return false, why end
-    if onAllow then onAllow() end
+    -- 停車保全先 snap 再做放行後的事：只讀零件，丟錯時整道指令拒絕，不留下一半
     if MVM.Parked then
-        for _, t in ipairs(targets) do if t.vehicle then MVM.Parked.touch(t.vehicle) end end
+        for _, t in ipairs(targets) do if t.vehicle then MVM.Parked.pend(t.vehicle, t.part) end end
     end
+    if onAllow then onAllow() end
     return true
 end
 

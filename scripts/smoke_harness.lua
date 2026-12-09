@@ -2491,7 +2491,11 @@ end
 -- ===== Phase 2：動作防護 =====
 MDAD = { FAIL_GENERIC = "UI_FAIL", applied = 0 }
 function MDAD.getDevicePart(v, kind) return v:getPartById(kind == "nav" and "MDADGPS" or "MDADAutopilot") end
-function MDAD.applyDeviceChange(player, vehicle, kind, install) MDAD.applied = MDAD.applied + 1; return true end
+function MDAD.applyDeviceChange(player, vehicle, kind, install, itemId)
+    MDAD.applied = MDAD.applied + 1
+    if MDAD.onApply then MDAD.onApply(vehicle, kind, install, itemId) end -- 情境要裝置槽動作真的改零件時設
+    return true
+end
 fire("OnServerStarted")
 
 local function A(cls, fields) fields.Type = cls; return fields end
@@ -6321,6 +6325,114 @@ P.touch, P.snap = touch, snap
 check(ok == true and #seen == 1 and seen[1] == "touch", "單機：放行的動作照舊整台 touch，不比對")
 serverMode = true
 ISSmashVehicleWindow, ISFixVehiclePartAction, ISRefuelFromLiqudTanker, ISOpenVehicleDoor = keep[1], keep[2], keep[3], keep[4]
+end)();
+
+(function()
+out("情境 G1d：指令防火牆與 AutoDrive 換裝置放行後只把改到的零件寫進停車保全基準")
+boot()
+serverMode = true
+local P, CG = MVM.Parked, MVM.CommandGate
+SB.ParkedGuard = MVM.GUARD.ALL
+local OW, MB = player("cgown", 1, 1), player("cgmem", 1, 1)
+local gv = GH.car(87, nil, nil, { "MDADGPS", "LightCabin" })
+gv.parts.LightCabin:setInventoryItem(instanceItem("Base.LightBulb", 2))
+local pt = gv.parts
+local r = rec(claim(OW, gv).oid)
+cmd(OW, "addMember", { expectedOid = r.oid, username = "cgmem", actionBits = MVM.ACTIONS.PASSENGER })
+-- 防火牆放行後同一個事件裡才跑處理器（handler）
+local function send(p, m, c, args, handler)
+    local ok = CG.decide(CG.RULES[m][c], m, c, p, args)
+    if ok and handler then handler() end
+    return ok
+end
+GH.tick()
+check(GH.armed(gv), "布防")
+local base = P.R.tracked[87].base
+-- 只改狀態的指令（成員把鑰匙插上車門）：動作前被撞、還沒補回的引擎照補
+pt.Engine.cond = 40
+check(send(MB, "vehicle", "putKeyOnDoor", { vehicle = gv.id }) == true, "搭乘權限的成員插鑰匙：放行")
+GH.tick(P.RESTORE_MS)
+check(pt.Engine.cond == 90 and base.Engine.cond == 90, "只改狀態的指令：不重記，引擎照樣補回 90")
+-- 會改零件的指令（車主修車門）：車門寫進基準，其他零件待補的損傷照補
+pt.Engine.cond = 40
+check(send(OW, "vehicle", "fixPart", { vehicle = gv.id, part = "DoorFrontLeft", condition = 100 },
+    function() pt.DoorFrontLeft.cond = 100 end) == true, "車主修車門：放行")
+GH.tick(P.RESTORE_MS)
+check(base.DoorFrontLeft.cond == 100 and pt.Engine.cond == 90, "修車門的指令：車門基準 100，引擎照樣補回 90")
+-- 同一個 tick 內同一台車兩道指令：兩筆都算、各算一次
+local d0 = base.DoorFrontLeft.cond
+local hit10 = function() pt.DoorFrontLeft.cond = pt.DoorFrontLeft.cond - 10 end
+check(send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, hit10) and send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, hit10),
+    "同一 tick 兩道指令：放行")
+MVM.Parked.tick() -- 不推時間：結算在 TICK_MS 節流之前，每個 tick 都跑
+check(base.DoorFrontLeft.cond == d0 - 20 and P.R.tracked[87].pending == nil, "同一 tick 兩道指令：下一個 tick 就結算，基準 −20（各算一次）")
+-- 指令等結算時另有動作防護的 snap／settle：動作那筆不被指令再算一次，指令那筆也不被吃掉
+local e0 = base.Engine.cond
+send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, function() pt.Engine.cond = pt.Engine.cond - 10 end)
+local s = P.snap(gv, nil)
+pt.Engine.cond = pt.Engine.cond - 5
+P.settle(s)
+GH.tick()
+check(base.Engine.cond == e0 - 15, "指令 −10 與動作 −5 疊在同一 tick：基準 −15")
+-- 照發生順序結算：指令扣到 80、同一 tick 的動作修到 85 → 基準 85（合在一起算是 80）
+base.DoorFrontLeft.cond, pt.DoorFrontLeft.cond = 90, 90
+send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, function() pt.DoorFrontLeft.cond = 80 end)
+s = P.snap(gv, nil)
+pt.DoorFrontLeft.cond = 85
+P.settle(s)
+GH.tick()
+check(base.DoorFrontLeft.cond == 85, "指令扣、動作修：照順序結算，基準 85")
+-- 待補 40 時兩道指令：先修到 70、再扣到 60 → 基準 80（合在一起算是 90）
+base.DoorFrontLeft.cond, pt.DoorFrontLeft.cond = 90, 50
+send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, function() pt.DoorFrontLeft.cond = 70 end)
+send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, function() pt.DoorFrontLeft.cond = 60 end)
+GH.tick()
+check(base.DoorFrontLeft.cond == 80, "先修後扣的兩道指令：照順序結算，基準 80")
+-- 動作裡先修、再送只改狀態的指令（較晚開、較晚結）：修好的不被指令那份退回
+base.DoorFrontLeft.cond, pt.DoorFrontLeft.cond = 70, 70
+s = P.snap(gv, nil)
+pt.DoorFrontLeft.cond = 80
+send(OW, "vehicle", "putKeyOnDoor", { vehicle = gv.id })
+P.settle(s)
+GH.tick()
+check(base.DoorFrontLeft.cond == 80, "動作裡修好後送指令：基準 80（不退回 70）")
+-- 同上，指令在動作裡扣：待補的損傷不變成基準
+base.Engine.cond, pt.Engine.cond = 90, 50
+s = P.snap(gv, nil)
+pt.Engine.cond = 70
+send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, function() pt.Engine.cond = 65 end)
+P.settle(s)
+GH.tick()
+check(base.Engine.cond == 85, "動作裡修、指令再扣 5：基準 85（攻擊者的 20 點不變成基準）")
+-- 動作裡送的指令扣了 5（較晚開）：動作只算到指令開的那一刻，扣 5 只算一次
+base.Engine.cond, pt.Engine.cond = 80, 80
+s = P.snap(gv, nil)
+send(OW, "VRO_vehicle", "doFix", { vehicleId = gv.id }, function() pt.Engine.cond = 75 end)
+P.settle(s)
+GH.tick()
+check(base.Engine.cond == 75, "動作裡的指令扣 5：基準 75（不是 70）")
+-- 兩層 snap（裡面那層先結）：外層扣掉裡層已算的那筆
+base.Engine.cond, pt.Engine.cond = 80, 80
+local outer = P.snap(gv, nil)
+s = P.snap(gv, nil)
+pt.Engine.cond = 75
+P.settle(s); P.settle(outer)
+check(base.Engine.cond == 75, "兩層 snap：裡層扣 5，外層不再算一次（基準 75）")
+-- 把零件設成定值的指令（車內燈打破設 0）：那個零件改認 0，待補的不加回去
+base.LightCabin.cond, pt.LightCabin.cond = 90, 40
+check(send(OW, "commonlib", "bulbSmash", { vehicle = gv.id }, function() pt.LightCabin.cond = 0 end) == true, "車主打破車內燈：放行")
+GH.tick(P.RESTORE_MS)
+check(base.LightCabin.cond == 0 and pt.LightCabin.cond == 0, "車內燈設 0：基準 0，不補回（差值法會留 50）")
+-- AutoDrive 換裝置：換上的裝置改認，待補的引擎照補
+local eb = base.Engine.cond
+pt.Engine.cond = eb - 30
+MDAD.onApply = function(v, _, _, itemId) if itemId == 77 then v.parts.MDADGPS:setInventoryItem(instanceItem("Base.Radio", 1)) end end
+check(MDAD.applyDeviceChange(OW, gv, "nav", true, 77) == true, "車主裝 GPS：放行")
+MDAD.onApply = nil
+local gps = pt.MDADGPS.item
+check(gps ~= nil, "換裝置：要裝的物品轉給 AutoDrive")
+GH.tick(P.RESTORE_MS)
+check(base.MDADGPS.itemId == gps:getID() and pt.Engine.cond == eb and base.Engine.cond == eb, "換裝置：GPS 改認新件，引擎照樣補回")
 end)();
 
 (function()

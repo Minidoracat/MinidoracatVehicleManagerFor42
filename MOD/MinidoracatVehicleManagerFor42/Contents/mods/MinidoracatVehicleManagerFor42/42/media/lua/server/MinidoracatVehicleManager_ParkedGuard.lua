@@ -8,10 +8,10 @@
 --   3. 解除（有授權者上車、被拖、AutoDrive 召喚中、紀錄結束、模式不保全）：把拉高的 durability 寫回原值
 -- 模式（沙盒 ParkedGuard）每次檢查重讀：OFF 不保全、ALL 所有綁定車、SLOTS 依保全名額：車主沒關掉的車（rec.guard ~= false）
 -- 依順序前 limit 台生效（ON），其餘 OVER。limit＝基本（guardOverrides 或沙盒）＋付費；順序見 ranked。
--- 追蹤：生車、綁定成功、每 SCAN_MS 掃已載入車（O.R.bySqlId 先篩）→ discover；授權突變後 touch → 下次檢查重記基準；
+-- 追蹤：生車、綁定成功、每 SCAN_MS 掃已載入車（O.R.bySqlId 先篩）→ discover；單機 ActionGuards 放行後 touch → 下次檢查重記基準；
 -- 授權的單一零件耐久變更（對外 API，例 Tesla 電池用電磨損）改呼叫 adjust → 只改那個零件的基準，其他零件的損傷照樣補回；
--- 多人伺服器上 ActionGuards 放行的 complete 前後 snap／settle → 只把動作改到的零件寫進基準；
--- 不看權限放行、可能換件的指令之前 soon → 下次檢查就復原（換上的件改認）。
+-- 多人伺服器上 ActionGuards 放行的 complete、AutoDrive 換裝置前後 snap／settle → 只把改到的零件寫進基準；
+-- 指令防火牆放行時 pend（處理器之後才改車：下一個 tick 開頭結算）；不看權限放行、可能換件的指令之前 soon → 下次檢查就復原（換上的件改認）。
 -- 實機 API 驗證：E2E weapon-mp（vm-weapon-1005b，scenarios/weapon-mp/E2EScenarioServer.lua 的 snapshot／wpBoost／wpRestore）
 if isClient() then return end
 require "MinidoracatVehicleManager_API"
@@ -36,7 +36,7 @@ P.PER_TICK = 40
 -- tracked：車輛 id → { v, id, oid, due, nextRestore, base（布防中才有）, glass0, touched, gone }；byOid：oid → 同一個 entry。
 -- order／cursor：輪詢順序（新追蹤的接在尾端，不再追蹤的標 gone、累積夠多才壓縮；dead＝標 gone 的數量）。
 -- overSeen：車主上次的 OVER 台數（變多才通知）。memo：一次 tick 內的車主排名快取
-P.R = { tracked = {}, byOid = {}, order = {}, overSeen = {}, attackNotified = {}, repairNotified = {}, errors = {},
+P.R = { tracked = {}, byOid = {}, order = {}, overSeen = {}, attackNotified = {}, repairNotified = {}, errors = {}, pending = {},
     lastTick = 0, lastScan = 0, cursor = 1, dead = 0, memo = nil }
 local R = P.R
 
@@ -282,7 +282,8 @@ local function check(e, t)
     return false
 end
 
--- 授權突變之後呼叫（ActionGuards、AutoDrive、指令防火牆）：O(1)，沒追蹤的車無事
+-- 單機的動作防護放行 complete 之後呼叫（perform 在 complete 之前，比對不到）：O(1)，沒追蹤的車無事。
+-- 下一次檢查整台重記，其他零件還沒補回的損傷也會變成基準：能比對的路徑用 snap／settle、pend
 function P.touch(vehicle)
     local e = vehicle and R.tracked[vehicle:getId()]
     if e and e.v == vehicle then e.touched = true end
@@ -307,13 +308,15 @@ function P.adjust(vehicle, partId, delta)
     end
 end
 
--- 授權動作（多人伺服器上 ActionGuards 放行的 complete）之前呼叫：布防中的車記下各零件的耐久與原件 id，動作後交給 P.settle。
--- target＝動作的目標零件 id（沒有就 nil）。沒追蹤、沒布防回 nil。同一台車一個動作只能 snap 一次（兩個 snap 各自結算會把差值算兩次）。
--- 未結的 snap 掛在 e.open，P.adjust 要扣掉自己那筆。原 complete 丟錯時 settle 沒跑、snap 留在 e.open：
--- 只留最近 8 個（動作不會疊這麼深），留著的舊 snap 不會再被 settle，只是多算 adjust
+-- 授權改車之前呼叫（多人伺服器上 ActionGuards 放行的 complete、AutoDrive 換裝置、P.pend）：布防中的車記下各零件的耐久與原件 id，
+-- 改完交給 P.settle。target＝目標零件 id（掉耐久時改認目前值；沒有就 nil）。沒追蹤、沒布防回 nil。
+-- 同一台車還有等 tick 結算的指令（e.pending）就先結算它：基準照發生順序更新（修理只拉到較大值，合在一起算會不同），
+-- 待結的指令因此一定排在 e.open 最後、不會被擠掉。未結的 snap 依開的順序掛在 e.open，settle 與 P.adjust 要把自己那筆扣進去。
+-- 原 complete 丟錯時 settle 沒跑、snap 留在 e.open：只留最近 8 個（動作不會疊這麼深），留著的舊 snap 不會再被 settle
 function P.snap(vehicle, target)
     local e = vehicle and R.tracked[vehicle:getId()]
     if not (e and e.v == vehicle and e.base) then return nil end
+    if e.pending then P.settle(e.pending) end
     local parts = {}
     for i = 0, vehicle:getPartCount() - 1 do
         local part = vehicle:getPartByIndex(i)
@@ -331,13 +334,15 @@ end
 -- 掉耐久：目標零件改認目前的（原版拆引擎零件直接設 0），其他零件把差值加進基準（同 adjust）；
 -- 回升（修理、其他 MOD 補回自己的損傷）：基準最多拉到目前值，不加差值（修復量跟缺多少有關，加差值會超過正常修理）。
 -- 沒改到的零件照舊補回；動作打破車窗時，車下的碎玻璃改認。下一次檢查就跑補回（裝件、修理會重設其他零件的 durability）。
--- 動作中解除或停止追蹤的車無事
+-- 動作中解除或停止追蹤的車無事。還有較晚開、還沒結的 snap（例：complete 裡送的指令）時，只算到它開的那一刻，之後的交給它
 function P.settle(s)
     local e = s and s.e
     if e == nil then return end
     s.e = nil -- 只結算一次
-    for i = #(e.open or {}), 1, -1 do
-        if e.open[i] == s then table.remove(e.open, i) end
+    if e.pending == s then e.pending = nil end
+    local at, open = 1, e.open or {} -- s 在 e.open 的位置：排在前面的較早開，從 at 起是較晚開的
+    for i = #open, 1, -1 do
+        if open[i] == s then table.remove(open, i); at = i end
     end
     if e.base ~= s.base or R.tracked[e.id] ~= e then return end -- 動作中解除、重記或停止追蹤
     local v, broke = e.v, false
@@ -348,14 +353,25 @@ function P.settle(s)
         if was and b then
             local item = part:getInventoryItem()
             local itemId, cond = item and item:getID() or -1, part:getCondition()
-            if itemId ~= was.itemId then
-                b.cond, b.itemId, b.full = cond, itemId, item and item:getFullType() or ""
+            for j = at, #open do
+                local later = open[j].parts[id]
+                if later then itemId, cond = later.itemId, later.cond; break end
+            end
+            if itemId ~= was.itemId then -- 型別只有目前那件知道；之後又換的話較晚的 snap 會再改認
+                b.cond, b.itemId = cond, itemId
+                b.full = itemId == -1 and "" or item and item:getID() == itemId and item:getFullType() or b.full
             elseif cond < was.cond then
                 b.cond = id == s.target and cond or math.max(0, b.cond + cond - was.cond)
             elseif cond > was.cond and cond > b.cond then
                 b.cond = cond
             end
             if cond < was.cond and part:getWindow() then broke = true end -- VehicleWindow.hit 一定把耐久設 0
+            -- 這段改動已算進基準：較早開、還沒結的 snap 扣掉這筆，不再算一次（同 adjust）
+            for j = 1, at - 1 do
+                local ow = open[j].parts[id]
+                if ow and itemId ~= was.itemId then open[j].parts[id] = { cond = cond, itemId = itemId }
+                elseif ow and ow.itemId == itemId then ow.cond = ow.cond + cond - was.cond end
+            end
         end
     end
     if broke and hasGlass(v) then e.glass0 = true end
@@ -367,6 +383,13 @@ end
 function P.soon(vehicle)
     local e = vehicle and R.tracked[vehicle:getId()]
     if e and e.v == vehicle and e.base ~= nil then e.nextRestore = 0 end
+end
+
+-- 指令防火牆放行時呼叫：處理器在這之後才改車（同一個 OnClientCommand 事件），先 snap、下一個 tick 開頭再結算。
+-- target 同 P.snap（把零件設成定值的指令）。同一台車在結算前又放行別的指令：snap 先結算前一道
+function P.pend(vehicle, target)
+    local s = P.snap(vehicle, target)
+    if s then s.e.pending, R.pending[#R.pending + 1] = s, s end
 end
 
 -- 開始追蹤一台已綁定（AUTHORIZED）的車；是否布防由每秒檢查決定
@@ -427,6 +450,14 @@ function P.scan(t)
 end
 
 function P.tick()
+    if #R.pending > 0 then -- 指令防火牆放行的指令：那次 OnClientCommand 的處理器都跑完了，每個 tick 都結算（不等 TICK_MS）
+        local list = R.pending
+        R.pending = {}
+        for _, s in ipairs(list) do
+            local ok, err = pcall(P.settle, s)
+            if not ok then MVM.log("parked guard settle failed: " .. tostring(err)) end
+        end
+    end
     local t = now()
     if MVM.recent(t, R.lastTick, P.TICK_MS) or O.state() == nil then return end
     R.lastTick = t
