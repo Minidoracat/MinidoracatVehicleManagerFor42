@@ -135,7 +135,7 @@
       "wid": "3171167894",
       "mod_id": "damnlib",
       "name": "that DAMN Library",
-      "acked_time_updated": 1796151968,
+      "acked_time_updated": 1796756525,
       "affects": [
         "CG.RULES.that_damn_lib.setPartModData（一律拒絕）",
         "CG.RULES.that_damn_lib.silentPartInstall／updatePartConditions／savePartsCondition",
@@ -152,7 +152,9 @@
         "mods/damnlib/42.20/media/lua/server/Commands/DAMN_Armor.lua",
         "mods/damnlib/42.20/media/lua/shared/DAMN_Parts.lua",
         "mods/damnlib/42.20/media/lua/client/DAMN_Armor_Client.lua",
-        "mods/damnlib/42.20/media/lua/shared/Kludges/VanillaDoorAnimationSync.lua"
+        "mods/damnlib/42.20/media/lua/shared/Kludges/VanillaDoorAnimationSync.lua",
+        "mods/damnlib/42.20/media/lua/client/DAMN_Client.lua",
+        "mods/damnlibGlass/42.20/media/lua/server/Fixes/DAMN_PartSorting.lua"
       ]
     },
     {
