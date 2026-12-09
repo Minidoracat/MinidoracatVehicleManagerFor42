@@ -5797,7 +5797,14 @@ local seen = nil
 local function stand(m, _, _, args) if m == "vehicle" or m == "commonlib" then seen = args end end
 Events.OnClientCommand.Add(stand)
 local function send(p, m, c, args) nowMs = nowMs + 2100; seen = nil; fire("OnClientCommand", m, c, p, args); return seen or {} end
-local function denied(text) for key in pairs(O.R.denyAgg) do if key:find(text, 1, true) then return true end end return false end
+local function denied(...) local need = { ... }
+    for key in pairs(O.R.denyAgg) do
+        local all = true
+        for _, text in ipairs(need) do if not key:find(text, 1, true) then all = false end end
+        if all then return true end
+    end
+    return false
+end
 local function clear() for key in pairs(O.R.denyAgg) do O.R.denyAgg[key] = nil end end
 local OW = player("fzow", 300, 301)
 local car = vehicle(94, 9401, 9904, "Base.CarNormal", 300, 300)
@@ -5822,19 +5829,25 @@ local f4 = fix()
 check(f1 and f2 and not f3 and not f4 and denied("TOO_FAR"),
     "防火牆：車的 getZ() 是 2.55（二樓）、5.05（三樓）時照格子的樓層放行；車主差一層（站三樓、一樓）拒絕（TOO_FAR）")
 car.noSquare = true
-OW.z = 1; at(car, nil, 1)
+OW.z = 1; at(car, nil, 1.4)
 local n1 = fix()
 OW.z = 0
 local n2 = fix()
 car.noSquare = nil
 check(n1 and not n2, "車沒有格子（移出世界）：退回 getZ() 取整，同層放行、差一層拒絕")
+-- 區塊剛載入、還沒跑 postupdate：格子是 0 樓那格，getZ() 是讀檔的整數樓層
+OW.z = 1; at(car, 0, 1)
+local w1 = fix()
+OW.z = 0
+local w2 = fix()
+check(w1 and not w2, "區塊剛載入（格子還是 0 樓、getZ() 是整數 1）：照 getZ()，二樓車主放行、一樓拒絕")
 -- 裝車：被裝的車的位置也看格子（CG.within 的 z 傳 CG.floor）
 OW.x, OW.y, OW.z = 303, 301, 1
 local function loadCmd() return send(OW, "commonlib", "loadVehicle", { trailer = tr.id, vehicle = loose.id }).trailer == tr.id end
 local spec = nil
 for _, s in ipairs(MVM.ADAPTERS) do if s.class == "ATAISLoadVehicle" then spec = s end end
-local function adapt() return spec.check({ character = OW, trailer = tr, vehicle = loose }, true) ~= "TOO_FAR" end
-local function both() return loadCmd() and adapt() end
+local function adapt() return spec.check({ character = OW, trailer = tr, vehicle = loose }, true) end
+local function both() return loadCmd() and adapt() == nil end
 at(tr, 1, 1); at(loose, 1, 2.55)
 local l1 = both()
 at(tr, 1, 2.43); at(loose, 1, 1)
@@ -5844,8 +5857,8 @@ local l3 = both()
 clear()
 at(loose, 2, 2)
 local l4, a4 = loadCmd(), adapt()
-check(l1 and l2 and l3 and not l4 and not a4 and denied("CMD:commonlib.loadVehicle"),
-    "裝車（commonlib.loadVehicle 與 ATAISLoadVehicle adapter）：拖車或被裝的車 getZ() 是公尺時照格子放行，被裝的車在上一層拒絕")
+check(l1 and l2 and l3 and not l4 and a4 == "TOO_FAR" and denied("CMD:commonlib.loadVehicle", "|TOO_FAR"),
+    "裝車（commonlib.loadVehicle 與 ATAISLoadVehicle adapter）：拖車或被裝的車 getZ() 是公尺時照格子放行，被裝的車在上一層拒絕（TOO_FAR）")
 -- 綁定距離（Server.lua near）
 OW.x, OW.y, OW.z = 300, 301, 2
 at(car, 1, 2.55)
