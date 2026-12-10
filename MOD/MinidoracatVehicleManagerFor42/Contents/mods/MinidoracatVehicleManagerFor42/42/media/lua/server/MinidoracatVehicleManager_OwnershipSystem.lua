@@ -797,7 +797,7 @@ function O.onPermanentlyRemove(vehicle)
             rec.carrierSqlId, rec.carrierOid = nil, nil
         end
         attachLegacyCargo(rec, sqlId, vehicle)
-        rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = vehicle:getX(), vehicle:getY(), vehicle:getZ(), t
+        rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = vehicle:getX(), vehicle:getY(), MVM.CommandGate.floor(vehicle), t
         O.bump(rec)
         O.audit("INFO", "REMOVED_FROM_WORLD", { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser, vehicle = sqlId,
             x = rec.lastKnownX, y = rec.lastKnownY, z = rec.lastKnownZ })
@@ -845,7 +845,7 @@ local function adopt(vehicle, host, w, sqlId, keyId, script)
             O.bump(r)
         end
     end
-    rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = vehicle:getX(), vehicle:getY(), vehicle:getZ(), now()
+    rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = vehicle:getX(), vehicle:getY(), MVM.CommandGate.floor(vehicle), now()
     O.bump(rec)
     O.audit("INFO", "REATTACHED", { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser, vehicle = sqlId,
         reason = "sqlId " .. s(from) .. "->" .. s(sqlId), x = rec.lastKnownX, y = rec.lastKnownY, z = rec.lastKnownZ })
@@ -958,7 +958,7 @@ function O.newRecord(owner, vehicle, host)
         claimedAtMs = t, sqlIdHint = sqlId, keyIdHint = keyId, vehicleScript = script,
         witnessPartId = host and host:getId() or nil, customName = "", grants = {}, factionShare = false,
         factionState = "NONE", factionActionBits = 0, publicBits = 0,
-        lastKnownX = vehicle:getX(), lastKnownY = vehicle:getY(), lastKnownZ = vehicle:getZ(), lastKnownAtMs = t,
+        lastKnownX = vehicle:getX(), lastKnownY = vehicle:getY(), lastKnownZ = MVM.CommandGate.floor(vehicle), lastKnownAtMs = t,
         lastObservedSqlIdAtMs = t, pendingReleaseAtMs = 0, releaseDueAtMs = 0, revision = 1 }
 end
 
@@ -1689,9 +1689,13 @@ function O.observeVehicle(vehicle)
     local host = O.hostPart(vehicle, rec.witnessPartId)
     local w = readWitness(host)
     if w ~= nil and w.oid == rec.oid and w.epoch == rec.epoch and w.owner ~= rec.ownerUser then writeWitness(vehicle, host, rec) end
-    local x, y = vehicle:getX(), vehicle:getY()
-    if math.abs(x - (rec.lastKnownX or 0)) + math.abs(y - (rec.lastKnownY or 0)) >= 2 then
-        rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = x, y, vehicle:getZ(), now()
+    -- 樓層只信 movingSq：剛生出、讀檔的車還沒跑 postupdate，getZ() 可能是存檔當下的物理高度（公尺），
+    -- 這時不記位置，等下一個 tick（Server.lua OnSpawnVehicleEnd 排的再看一次）或每 10 分鐘的掃描
+    local sq = vehicle:getMovingSquare()
+    if sq == nil then return end
+    local x, y, z = vehicle:getX(), vehicle:getY(), sq:getZ()
+    if math.abs(x - (rec.lastKnownX or 0)) + math.abs(y - (rec.lastKnownY or 0)) >= 2 or z ~= rec.lastKnownZ then
+        rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = x, y, z, now()
         O.bump(rec)
         if O.onRecordChanged then O.onRecordChanged(rec, nil) end
         if O.onPositionSaved then O.onPositionSaved(rec) end -- 位置日誌：崩潰沒存檔時用來補回（Export.lua）

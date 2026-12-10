@@ -810,12 +810,13 @@ do
     cmd(B, "adminList", {}, false)
     check(lastOf(ADM, "adminSnapshot").override == true and lastOf(B, "adminSnapshot").override == false,
         "adminSnapshot 回報自己的越權狀態")
-    rec(ack.oid).lastKnownZ, car.z = 2, 2
+    rec(ack.oid).lastKnownZ, car.z, car.floor = 0, 5.05, 2
     cmd(ADM, "adminList", {}, false)
     local arow = nil
     for _, r in ipairs(lastOf(ADM, "adminSnapshot").rows or {}) do if r.oid == ack.oid then arow = r end end
-    car.z = 0
-    check(arow and arow.lastKnownZ == 2, "管理頁的車輛列帶樓層（傳送過去要用；已載入的車是車現在的樓層）")
+    car.z, car.floor = 0, nil
+    check(arow and arow.lastKnownZ == 2,
+        "管理頁的車輛列帶樓層（傳送過去要用；已載入的車是車現在的 movingSq 樓層，getZ() 是公尺 5.05 時也是 2）")
     n0 = #logLines
     ok, why = O.canUse(ADM, car, "DRIVE")
     check(ok and why == "ADMIN" and logged("ADMIN_BYPASS", n0), "越權中：放行並寫 ADMIN_BYPASS")
@@ -1907,8 +1908,10 @@ nowMs = nowMs + 100; TK.tick()
 check(tracks(AO) == 1, "500 ms 內不重送")
 nowMs = nowMs + 600; TK.tick()
 check(tracks(AO) == 1, "沒移動不送")
-tcar.x = 4; nowMs = nowMs + 600; TK.tick()
-check(tracks(AO) == 2 and lastOf(AO, "trackDelta").x == 4, "移動 ≥1 格就送新位置")
+tcar.x, tcar.z, tcar.floor = 4, 5.05, 2; nowMs = nowMs + 600; TK.tick()
+check(tracks(AO) == 2 and lastOf(AO, "trackDelta").x == 4 and lastOf(AO, "trackDelta").z == 2,
+    "移動 ≥1 格就送新位置；樓層看 movingSq（getZ() 是公尺 5.05 時送 2）")
+tcar.z, tcar.floor = 0, nil
 nowMs = nowMs + 5100; TK.tick()
 check(tracks(AO) == 3, "5 秒心跳重送（剛取得權限的人也拿得到即時）")
 tcar.x = 40; tcar.seats[0] = nil; AO.vehicle = nil
@@ -4196,9 +4199,11 @@ l1 = mark()
 fire("OnSpawnVehicleEnd", back)
 local early = r.removedAtMs ~= nil
 carry(back, { oid = r.oid, epoch = r.epoch }) -- 拖車 MOD 生車之後才還原零件 modData
+back.z, back.floor = 2.67, 1 -- 卸下的車剛收到物理封包：getZ() 是公尺
 fire("OnTick")
-check(early and r.removedAtMs == nil and r.sqlIdHint == 555 and logged(l1, "REATTACHED", r.oid, "sqlId 101->555"),
-    "卸下的車（新 sqlId）在生車後下一個 tick 依見證接回")
+check(early and r.removedAtMs == nil and r.sqlIdHint == 555 and r.lastKnownZ == 1
+    and logged(l1, "REATTACHED", r.oid, "sqlId 101->555", "\t4,4,1\t"),
+    "卸下的車（新 sqlId）在生車後下一個 tick 依見證接回；位置的樓層看 movingSq（getZ() 2.67 記 1、稽核 4,4,1）")
 check(r.recordState == "ACTIVE" and O.canUse(OW, back, "DRIVE") and not O.canUse(ST, back, "DRIVE"),
     "接回時取消待釋放；車主可用、他人仍被拒")
 drow = lastOf(OW, "fleetDelta").upserts[1]
@@ -5881,6 +5886,34 @@ OW.z = 1
 local u2 = cmd(OW, "unclaim", { vehicleId = car.id, expectedOid = r.oid, expectedEpoch = r.epoch })
 check(u1 and u1.reason == "TOO_FAR" and u2 and u2.ok == true and r.recordState == "RELEASED",
     "綁定距離：車 getZ() 2.55、格子二樓，車主在三樓解除被拒（TOO_FAR）、二樓解除成功")
+-- 紀錄的樓層（lastKnownZ）：建紀錄、移動 2 格、移出世界都看 movingSq，不記公尺
+OW.x, OW.y, OW.z = 306, 301, 1
+at(loose, 1, 2.55)
+local rl = rec(claim(OW, loose).oid)
+local k1 = rl.lastKnownZ
+loose.x = 309; at(loose, 2, 5.05)
+O.observeVehicle(loose)
+local k2 = rl.lastKnownZ
+rl.lastKnownZ = 5.05 -- 改版前記下的公尺
+O.observeVehicle(loose)
+local rev = rl.revision
+O.observeVehicle(loose)
+local k3, same = rl.lastKnownZ, rl.revision == rev
+-- 剛生出、讀檔的車還沒有 movingSq：getZ() 可能是存檔當下的公尺，不記；下一個 tick 有了才記
+loose.noSquare, loose.x = true, 315; at(loose, nil, 2.55)
+fire("OnSpawnVehicleEnd", loose)
+local k4 = rl.lastKnownX == 309 and rl.lastKnownZ == 2
+fire("OnTick") -- 讀檔的車：第一個 OnTick 還沒跑 postupdate
+local k5 = rl.lastKnownX == 309 and rl.lastKnownZ == 2
+loose.noSquare = nil; at(loose, 1, 2.55)
+fire("OnTick")
+local k6 = rl.lastKnownX == 315 and rl.lastKnownZ == 1
+at(loose, 1, 2.67)
+loose:permanentlyRemove()
+check(k1 == 1 and k2 == 2 and rl.lastKnownZ == 1 and rl.removedAtMs ~= nil,
+    "紀錄的樓層：建紀錄（getZ() 2.55）記 1、移動後（5.05）記 2、移出世界（2.67）記 1")
+check(k3 == 2 and same, "帳本記著改版前的公尺（5.05）、車沒移動：下次觀測改回 movingSq 的樓層，之後不再重寫")
+check(k4 and k5 and k6, "剛生出、讀檔的車沒有 movingSq：生車與第一個 tick 不記位置（getZ() 2.55 不取整成 2），有了 movingSq 的下一個 tick 照它記")
 Events.OnClientCommand.Remove(stand)
 end)();
 

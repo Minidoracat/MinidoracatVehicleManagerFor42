@@ -392,7 +392,7 @@ function S.adminSnapshot(player)
         row.lock, row.lockUntilMs, row.lockKeepUntilMs = lockFields(rec)
         local v = rec.sqlIdHint and not rec.removedAtMs and O.AUTHORIZABLE[rec.recordState] and live[rec.sqlIdHint]
         if v and v:getKeyId() == rec.keyIdHint and v:getScriptName() == rec.vehicleScript then
-            row.lastKnownX, row.lastKnownY, row.lastKnownZ, row.lastKnownAtMs = v:getX(), v:getY(), v:getZ(), t
+            row.lastKnownX, row.lastKnownY, row.lastKnownZ, row.lastKnownAtMs = v:getX(), v:getY(), MVM.CommandGate.floor(v), t
         end
         rows[#rows + 1] = row
         local owner = rec.ownerUser
@@ -701,7 +701,7 @@ H.claim = function(player, who, a)
     if bad then return fail(bad) end
     local rec = O.createRecord(who, v, O.hostPart(v, nil))
     O.audit("INFO", "CLAIM", { actor = who, role = "OWNER", oid = rec.oid, epoch = rec.epoch, owner = who,
-        vehicle = rec.sqlIdHint, x = v:getX(), y = v:getY(), z = v:getZ() })
+        vehicle = rec.sqlIdHint, x = v:getX(), y = v:getY(), z = MVM.CommandGate.floor(v) })
     S.push(S.audience(rec), rec, false)
     if MVM.Parked then MVM.Parked.discover(v) end
     return { ok = true, oid = rec.oid }
@@ -1095,7 +1095,7 @@ H.adminDeleteVehicle = function(player, who, a)
         return r
     end
     if roomOccupied(ended) then return fail("VEHICLE_OCCUPIED") end
-    local x, y, z = v:getX(), v:getY(), v:getZ()
+    local x, y, z = v:getX(), v:getY(), MVM.CommandGate.floor(v)
     local ok, err = pcall(function() v:permanentlyRemove() end)
     if not ok then MVM.log("adminDeleteVehicle: permanentlyRemove raised oid=" .. rec.oid .. " err=" .. tostring(err)) end
     -- 以車實際在不在為準：別的 MOD 包住、刪掉後才出錯時車已經不在
@@ -1261,14 +1261,13 @@ Events.EveryOneMinute.Add(S.minute)
 -- :88-93 還原零件）：有「已移出世界」的紀錄（接回帶見證的車）或 MVCK 待轉項（車身 SQLID 是還原後才有）時，下一個 tick 再看一次。
 -- MSW 車身鍵啟用時也一律再看：收著時解除綁定的車（管理員釋出、閒置釋放、換手時對方名額滿）還原後帶著舊車主的鍵，要清掉。
 -- 停車保全在這兩處開始追蹤（還沒有 sqlId 的車由 ParkedGuard 每分鐘掃描補上）
-R.recheck = {}
+R.recheck, R.late = {}, {}
 Events.OnSpawnVehicleEnd.Add(function(vehicle)
     if O.state() == nil then return end
     O.observeVehicle(vehicle)
     if MVM.Parked then MVM.Parked.discover(vehicle) end
-    if O.hasOutOfWorld() or (O.claimTagsEnabled and O.claimTagsEnabled()) or (MVM.Migration and MVM.Migration.hasPending()) then
-        R.recheck[#R.recheck + 1] = vehicle
-    end
+    -- 一律下一個 tick 再看一次：生車當下還沒有 movingSq，O.observeVehicle 不記位置
+    R.recheck[#R.recheck + 1] = vehicle
 end)
 
 -- 授權裝車後的拖車（O.noteLoad）：下一個 tick 觀測，趁 keyId 認領期限內接受 Autotsar 改寫的 keyId
@@ -1276,14 +1275,20 @@ function O.observeSoon(vehicle) R.recheck[#R.recheck + 1] = vehicle end
 
 Events.OnTick.Add(function()
     O.endLoadWindow()
-    if #R.recheck == 0 then return end
-    local list = R.recheck
-    R.recheck = {}
+    if #R.recheck == 0 and #R.late == 0 then return end
+    local list, late = R.recheck, R.late
+    R.recheck, R.late = {}, {}
     for _, v in ipairs(list) do
         if not v:isRemovedFromWorld() then
             O.observeVehicle(v)
             if MVM.Parked then MVM.Parked.discover(v) end
+            -- 讀檔的車在同一幀的車輛更新之後才載入，第一個 OnTick 還沒跑 postupdate：沒有 movingSq 就再等一個 tick 記位置。
+            -- shortcut: 只多等一次，還沒有就等 10 分鐘掃描（O.scanLoaded）；之前 adopt／MVCK 轉正記的樓層可能是取整的公尺，到時才改回
+            if v:getMovingSquare() == nil then R.late[#R.late + 1] = v end
         end
+    end
+    for _, v in ipairs(late) do
+        if not v:isRemovedFromWorld() then O.observeVehicle(v) end
     end
 end)
 

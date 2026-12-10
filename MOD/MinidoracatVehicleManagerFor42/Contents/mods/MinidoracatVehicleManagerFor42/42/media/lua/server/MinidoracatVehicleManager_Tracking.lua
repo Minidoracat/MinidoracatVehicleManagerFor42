@@ -54,7 +54,7 @@ function T.sample(vehicle, force)
     local verdict, rec = O.lookup(vehicle)
     if rec == nil or verdict ~= "AUTHORIZED" then return end
     local t = now()
-    local x, y, z = vehicle:getX(), vehicle:getY(), vehicle:getZ()
+    local x, y, z = vehicle:getX(), vehicle:getY(), MVM.CommandGate.floor(vehicle)
     local last = T.last[rec.oid]
     if not force and last then
         local moved = math.abs(x - last.x) + math.abs(y - last.y) >= 1

@@ -210,7 +210,7 @@ local function restore(e)
     if #log == 0 then return end
     local rec = O.state().recordsByOid[e.oid]
     O.audit("WARN", "GUARD_RESTORE", { actor = "SYSTEM", role = "GUARD", oid = e.oid, owner = rec and rec.ownerUser,
-        reason = table.concat(log, " "), x = v:getX(), y = v:getY(), z = v:getZ() })
+        reason = table.concat(log, " "), x = v:getX(), y = v:getY(), z = MVM.CommandGate.floor(v) })
     local t = now()
     if rec and not MVM.recent(t, R.repairNotified[e.oid], P.NOTICE_MS) then
         R.repairNotified[e.oid] = t
