@@ -8535,7 +8535,7 @@ getCell = function() return { getGridSquare = function(_, x, y, z)
     ground.at = { x, y, z }
     return ground.sq
 end } end
-car.metersZ, ground.sq = true, car.sq
+car.metersZ, ground.sq, car.x, car.y = true, car.sq, 2.25, 1.75 -- 和玩家 (1, 1) 不同格、x≠y
 got = far(OW, car, "TruckBed")
 local at = ground.at
 ground.sq = nil
@@ -8543,8 +8543,8 @@ local noSq = far(OW, car, "TruckBed")
 car.sq.house = nil
 ground.sq = car.sq
 local okSq = far(OW, car, "TruckBed")
-car.metersZ, getCell = nil, cell
-check(got == nil and at and at[1] == math.floor(car:getX()) and at[2] == math.floor(car:getY()) and at[3] == 0 and noSq == nil and type(okSq) == "table",
+car.metersZ, getCell, car.x, car.y = nil, cell, 1, 1
+check(got == nil and at and at[1] == 2 and at[2] == 1 and at[3] == 0 and noSq == nil and type(okSq) == "table",
     "容器查不到格子：改查車目前 x、y 的地面格（在別人安全屋照擋、不在就照常），地面格也查不到就不給搬")
 car.sq.house, loose.sq.house = nil, nil
 local c0, a0 = calls, allowCalls
