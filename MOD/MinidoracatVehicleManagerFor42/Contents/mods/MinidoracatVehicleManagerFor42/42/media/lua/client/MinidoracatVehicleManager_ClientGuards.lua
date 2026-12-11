@@ -303,13 +303,7 @@ end
 -- Kahlua 把類別方法放在全域 __classmetatables[類別].__index（KahluaUtil.java:132-134、LuaJavaClassExposer.java:224-231），
 -- `BaseVehicle.class` 是公開的類別物件（LuaJavaClassExposer.java:287）。只影響 Lua 呼叫端；Java 內部的二次檢查不經過這裡。
 -- 這是玩家端防線：server 搬物品只檢查距離與容量（ItemTransactionPacket／TransactionManager.isConsistent），
--- 改過客戶端的人仍拿得到，與原版鎖車同級。
--- 只管有物品容器的零件（油箱、輪胎不管）：座位與置物箱要 PASSENGER，其餘（後車廂、車斗、拖車、MOD 貨箱）要 CARGO
-function MVM.containerAction(part)
-    if part == nil or part:getItemContainer() == nil then return nil end
-    if part:getContainerSeatNumber() >= 0 or part:getId() == "GloveBox" then return "PASSENGER" end
-    return "CARGO"
-end
+-- 改過客戶端的人仍拿得到，與原版鎖車同級。各容器要的動作碼見 MVM.containerAction（shared/…_Actions.lua）
 
 -- 自己坐著的座位一律列得出來：車上的人一個車上容器都列不出來時（分享被收回、租用到期鎖定時人還在車上），
 -- 原版物品欄每幀丟錯誤（ISInventoryPage.lua:533、1904 直接取最後一個容器鈕）

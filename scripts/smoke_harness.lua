@@ -8428,6 +8428,93 @@ check(AD.sessions[car2] == nil and G.R.summons[DR] == nil, "新的那台失權�
 MinidoracatAutoDriveAPI = nil
 end)();
 (function()
+out("情境 FM：Trucksmith 遠距搬運（包 Trucksmith.FarMove.resolve：別人的安全屋不給搬、綁定的車要容器的動作碼）")
+boot()
+local G, AC = MVM.Guards, MVM.ACTIONS
+Trucksmith = nil
+G.install("FM")
+Trucksmith = { FarMove = {} }
+G.install("FM")
+check(Trucksmith.FarMove.resolve == nil and G.R.wrapped["FarMove.resolve"] == nil, "沒裝 Trucksmith、或沒有 FarMove.resolve：不出錯、不加函式")
+-- 假 Trucksmith：resolve 照 a.vid／a.part 找車與容器，a.fail 時自己拒絕
+local cars, calls = {}, 0
+Trucksmith.FarMove.resolve = function(p, a)
+    calls = calls + 1
+    if a.fail then return nil, "too far" end
+    local v = cars[a.vid]
+    local pt = v.parts[a.part]
+    return { v = v, part = pt, box = pt:getItemContainer(), other = {} }
+end
+-- 安全屋：sq.house 是屋主，屋主以外的人不給搬（同 SafehouseAllowLoot=false 的 isSafehouseAllowLoot）
+local allowCalls = 0
+SafeHouse = { isSafehouseAllowLoot = function(sq, p)
+    allowCalls = allowCalls + 1
+    return sq == nil or sq.house == nil or sq.house == p:getUsername()
+end }
+G.install("FM")
+local OW, CG, PS, ST = player("fmown", 1, 1), player("fmcargo", 1, 1), player("fmpass", 1, 1), player("fmstr", 1, 1)
+local function fmCar(id)
+    local v = vehicle(id, 700 + id, 7700 + id, "Base.RKCAbrams", 1, 1, { "Engine", "Battery", "DoorFrontLeft", "TruckBed", "GloveBox" })
+    v.sq = {}
+    for _, pid in ipairs({ "TruckBed", "GloveBox" }) do
+        local box = { getSquare = function() return v.sq end }
+        v.parts[pid].getItemContainer = function() return box end
+        v.parts[pid].getContainerSeatNumber = function() return -1 end
+    end
+    cars[id] = v
+    return v
+end
+local car, loose = fmCar(81), fmCar(82)
+local r = rec(claim(OW, car).oid)
+check(cmd(OW, "addMember", { expectedOid = r.oid, username = "fmcargo", actionBits = AC.CARGO }).ok
+    and cmd(OW, "addMember", { expectedOid = r.oid, username = "fmpass", actionBits = AC.PASSENGER }).ok, "車主分享：fmcargo 後車廂、fmpass 搭乘")
+local resolve = Trucksmith.FarMove.resolve
+local function far(p, v, pid) return resolve(p, { vid = v.id, part = pid }) end
+local function denies(who)
+    local n = 0
+    for key, c in pairs(O.R.denyAgg) do if key:find(who .. "|", 1, true) == 1 then n = n + c end end
+    return n
+end
+check(type(far(OW, car, "TruckBed")) == "table" and type(far(OW, car, "GloveBox")) == "table", "車主：兩個容器都搬得")
+check(type(far(CG, car, "TruckBed")) == "table", "有後車廂權限的成員：搬得後車廂")
+local got, why = far(CG, car, "GloveBox")
+check(got == nil and type(why) == "string" and denies("fmcargo") == 1, "只有後車廂權限：置物箱（要搭乘）不給搬，記一筆拒絕")
+check(type(far(PS, car, "GloveBox")) == "table", "有搭乘權限的成員：搬得置物箱")
+got, why = far(PS, car, "TruckBed")
+check(got == nil and denies("fmpass") == 1, "只有搭乘權限：後車廂不給搬")
+local e0 = GH.count(ST, "enforcement")
+got, why = far(ST, car, "TruckBed")
+local enf = lastOf(ST, "enforcement")
+check(got == nil and type(why) == "string" and GH.count(ST, "enforcement") == e0 + 1 and enf.action == "TrucksmithFar"
+    and enf.reason == "NOT_AUTHORIZED" and enf.oid == r.oid and denies("fmstr") == 1, "陌生人搬綁定的車：拒絕、提示 NOT_AUTHORIZED、記一筆拒絕")
+check(type(far(ST, loose, "TruckBed")) == "table" and GH.count(ST, "enforcement") == e0 + 1, "沒綁定的車：照 Trucksmith，不提示")
+r.lock = "RENT"
+got = far(OW, car, "TruckBed")
+check(got == nil and lastOf(OW, "enforcement").reason == "RENT_LOCKED", "租用到期鎖住：車主也不給搬")
+r.lock = nil
+-- 安全屋：車停在 fmown 的安全屋裡
+loose.sq.house, car.sq.house = "fmown", "fmown"
+got, why = far(ST, loose, "TruckBed")
+check(got == nil and type(why) == "string" and GH.count(ST, "enforcement") == e0 + 1, "別人安全屋裡沒綁定的車：不給搬（Trucksmith 自己回失敗，本 MOD 不另提示）")
+check(type(far(OW, loose, "TruckBed")) == "table", "自己安全屋裡的車：照常")
+car.sq.house = "someoneelse"
+got = far(OW, car, "TruckBed")
+check(got == nil, "車主的綁定車停在別人的安全屋：同原版不給搬")
+car.sq.house, loose.sq.house = nil, nil
+local c0, a0 = calls, allowCalls
+got, why = resolve(ST, { vid = car.id, part = "TruckBed", fail = true })
+check(got == nil and why == "too far" and calls == c0 + 1 and allowCalls == a0, "Trucksmith 自己拒絕：原因原樣回傳，不再查安全屋與權限")
+local w1 = Trucksmith.FarMove.resolve
+G.install("again")
+check(Trucksmith.FarMove.resolve == w1, "重跑 install：不重包")
+local l0 = #logLines
+Trucksmith.FarMove.resolve = function(p, a) return { v = cars[a.vid], part = cars[a.vid].parts[a.part], box = cars[a.vid].parts[a.part]:getItemContainer() } end
+G.install("recheck")
+got = Trucksmith.FarMove.resolve(ST, { vid = car.id, part = "TruckBed" })
+check(got == nil and GH.logged(l0, "ADAPTER_REWRAPPED", "Trucksmith.FarMove.resolve"), "被換掉：重包並稽核，陌生人照樣被擋")
+Trucksmith, SafeHouse = nil, nil
+end)();
+(function()
 out("情境 RV：Project RV Interior 的掛鉤（多人伺服器只掛 postEnter、單人只掛一個 preEnter、沒有 CARGO 就取消）")
 boot()
 local G, AC = MVM.Guards, MVM.ACTIONS

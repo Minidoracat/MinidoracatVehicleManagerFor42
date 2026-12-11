@@ -178,4 +178,12 @@ function MVM.requiredActions(spec, action)
     return r
 end
 
+-- 車上物品容器要的動作碼（玩家端物品欄 MVM.storageAllowed 與伺服器的 Trucksmith 遠距搬運 G.wrapFarMove 共用）：
+-- 只管有物品容器的零件（油箱、輪胎回 nil）；座位與置物箱要 PASSENGER，其餘（後車廂、車斗、拖車、MOD 貨箱）要 CARGO
+function MVM.containerAction(part)
+    if part == nil or part:getItemContainer() == nil then return nil end
+    if part:getContainerSeatNumber() >= 0 or part:getId() == "GloveBox" then return "PASSENGER" end
+    return "CARGO"
+end
+
 for _, spec in ipairs(BUILTIN) do MinidoracatVehicleManagerAPI.registerActionAdapter(spec) end

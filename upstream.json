@@ -177,6 +177,21 @@
         "mods/modPROJECTRVInterior/42/media/lua/shared/RVHooks.lua",
         "mods/modPROJECTRVInterior/42/media/lua/shared/RVVehicleTypes.lua"
       ]
+    },
+    {
+      "wid": "3812497744",
+      "mod_id": "Trucksmith",
+      "name": "[RKC]TRUCKSMITH Vehicle",
+      "acked_time_updated": 1796658246,
+      "affects": [
+        "ActionGuards G.wrapFarMove（包 Trucksmith.FarMove.resolve：遠距搬運車上容器時套用原版的安全屋搜刮規則，綁定的車要該容器的動作碼 MVM.containerAction）"
+      ],
+      "recheck": "核對 common/media/lua/shared/Trucksmith_FarMove.lua：F.resolve 的簽名 (player, a) 與回傳 { v, part, box, other }／(nil, 原因)、伺服器開工（serverStart）與到時執行（run）是否仍都經過 F.resolve 且在呼叫當下查表、F 是否仍是全域 Trucksmith.FarMove，以及 ActionGuards 註解行號；有沒有新增不經 F.resolve 就搬車上容器的伺服器路徑（harness 情境 FM）。Trucksmith_Net.lua 的 OnClientCommand 分派方式；其他伺服器指令（GunSim、MilSmoke、MilLock、Arms、Armor、CrewGunServer）有沒有開始不看座位就改車或搬車上容器。",
+      "watch_files": [
+        "mods/Trucksmith/42/mod.info",
+        "mods/Trucksmith/common/media/lua/shared/Trucksmith_FarMove.lua",
+        "mods/Trucksmith/common/media/lua/shared/Trucksmith_Net.lua"
+      ]
     }
   ]
 }
