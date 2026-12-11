@@ -8,6 +8,7 @@
 --      （MVM.Parked.snap／settle），單機的 complete 整台重記（MVM.Parked.touch）
 --   7. Project RV Interior 的車內房間（要 CARGO）：單人掛它的 preEnter 擋進入（多人的進入由指令防火牆判）；
 --      多人伺服器掛 postEnter 記下綁定車的房間，watchdog 把房間裡沒有權限的人請出去（室內巡查）
+--   8. Trucksmith 的遠距搬運（包 Trucksmith.FarMove.resolve）：沒綁定的車也套原版的安全屋搜刮規則
 -- 未受保護的車（無紀錄）一律照原版走，不要求 intent。
 if isClient() then return end
 require "MinidoracatVehicleManager_API"
@@ -409,23 +410,27 @@ end
 -- 都先呼叫 Trucksmith.FarMove.resolve 找車與容器（2.7.4 shared/Trucksmith_FarMove.lua:273-293，呼叫點 :447、:474 執行當下查表），
 -- 包住它，套用原版搬物品對車上容器的檢查：容器所在格是別人的安全屋就拒絕（同原版
 -- TransactionManager.java:109-113，ItemContainer.getSquare 對車上容器回車的格子）；受保護的車要該容器的動作碼
--- （MVM.containerAction，同玩家端物品欄）。不走指令防火牆：Trucksmith 的 OnClientCommand 也在 shared 註冊（Trucksmith_Net.lua:228），
--- 誰先跑看 Mods= 順序。回 nil＋原因時 Trucksmith 自己回覆搬運失敗
+-- （MVM.containerAction，同玩家端物品欄）。車與零件從實際被搬的容器（r.box）反查，認不得就拒絕。
+-- 不走指令防火牆：到時執行那一步在 Trucksmith 自己的 OnTick，不經客戶端指令。回 nil＋原因時 Trucksmith 自己回覆搬運失敗
 function G.wrapFarMove()
     local F = type(Trucksmith) == "table" and Trucksmith.FarMove or nil
     if type(F) ~= "table" or type(F.resolve) ~= "function" or R.marks[F.resolve] then return end
     local orig = F.resolve
     local w = function(player, a)
         local r, why = orig(player, a)
-        if type(r) ~= "table" or r.box == nil or r.v == nil then return r, why end
-        if not SafeHouse.isSafehouseAllowLoot(r.box:getSquare(), player) then return nil, "safehouse (vehicle manager)" end
-        local act = MVM.containerAction(r.part)
-        if act ~= nil then
-            local ok, reason, rec = O.canUse(player, r.v, act, { op = "TrucksmithFar", mod = "Trucksmith" })
-            if rec ~= nil and not ok then
-                enforce(player, "TrucksmithFar", reason, rec.oid)
-                return nil, "not authorized (vehicle manager)"
-            end
+        if not r then return r, why end
+        local box = type(r) == "table" and r.box or nil
+        local part = box and box:getVehiclePart() or nil
+        local v = part and part:getVehicle() or nil
+        local act = v and MVM.containerAction(part) or nil
+        if act == nil then return nil, "unknown container (vehicle manager)" end
+        -- 車的 getZ() 有時是公尺，getSquare 可能查不到格子；安全屋只比 x、y（SafeHouse.java:144-155），改用車所在的格子
+        local sq = box:getSquare() or v:getMovingSquare() or getCell():getGridSquare(math.floor(v:getX()), math.floor(v:getY()), 0)
+        if not SafeHouse.isSafehouseAllowLoot(sq, player) then return nil, "safehouse (vehicle manager)" end
+        local ok, reason, rec = O.canUse(player, v, act, { op = "TrucksmithFar", mod = "Trucksmith" })
+        if rec ~= nil and not ok then
+            enforce(player, "TrucksmithFar", reason, rec.oid)
+            return nil, "not authorized (vehicle manager)"
         end
         return r, why
     end

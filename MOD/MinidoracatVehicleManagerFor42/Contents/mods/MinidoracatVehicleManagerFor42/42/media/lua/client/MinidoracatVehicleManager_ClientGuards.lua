@@ -302,7 +302,7 @@ end
 -- 名稱存在沒有 getter 的 VehicleScript 欄位（VehicleScript.java:2169-2173），無法逐一包，所以包 Java 方法表：
 -- Kahlua 把類別方法放在全域 __classmetatables[類別].__index（KahluaUtil.java:132-134、LuaJavaClassExposer.java:224-231），
 -- `BaseVehicle.class` 是公開的類別物件（LuaJavaClassExposer.java:287）。只影響 Lua 呼叫端；Java 內部的二次檢查不經過這裡。
--- 這是玩家端防線：server 搬物品只檢查距離與容量（ItemTransactionPacket／TransactionManager.isConsistent），
+-- 這是玩家端防線：server 搬物品只檢查距離、容量與安全屋搜刮權，不看車門與本 MOD 權限（TransactionManager.isConsistent），
 -- 改過客戶端的人仍拿得到，與原版鎖車同級。各容器要的動作碼見 MVM.containerAction（shared/…_Actions.lua）
 
 -- 自己坐著的座位一律列得出來：車上的人一個車上容器都列不出來時（分享被收回、租用到期鎖定時人還在車上），

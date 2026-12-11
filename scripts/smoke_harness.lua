@@ -8438,12 +8438,18 @@ G.install("FM")
 check(Trucksmith.FarMove.resolve == nil and G.R.wrapped["FarMove.resolve"] == nil, "沒裝 Trucksmith、或沒有 FarMove.resolve：不出錯、不加函式")
 -- 假 Trucksmith：resolve 照 a.vid／a.part 找車與容器，a.fail 時自己拒絕
 local cars, calls = {}, 0
+-- a.shape 模擬上游回傳形狀改變：boxOnly 只給容器、noBox 不給容器、foreign 容器不屬於車、wrongV 的 v 指到另一台車
 Trucksmith.FarMove.resolve = function(p, a)
     calls = calls + 1
     if a.fail then return nil, "too far" end
     local v = cars[a.vid]
     local pt = v.parts[a.part]
-    return { v = v, part = pt, box = pt:getItemContainer(), other = {} }
+    local box = pt:getItemContainer()
+    if a.shape == "boxOnly" then return { box = box } end
+    if a.shape == "noBox" then return { v = v, part = pt } end
+    if a.shape == "foreign" then return { v = v, part = pt, box = { getVehiclePart = function() return nil end, getSquare = box.getSquare } } end
+    if a.shape == "wrongV" then return { v = cars[a.other], part = cars[a.other].parts[a.part], box = box } end
+    return { v = v, part = pt, box = box, other = {} }
 end
 -- 安全屋：sq.house 是屋主，屋主以外的人不給搬（同 SafehouseAllowLoot=false 的 isSafehouseAllowLoot）
 local allowCalls = 0
@@ -8455,9 +8461,12 @@ G.install("FM")
 local OW, CG, PS, ST = player("fmown", 1, 1), player("fmcargo", 1, 1), player("fmpass", 1, 1), player("fmstr", 1, 1)
 local function fmCar(id)
     local v = vehicle(id, 700 + id, 7700 + id, "Base.RKCAbrams", 1, 1, { "Engine", "Battery", "DoorFrontLeft", "TruckBed", "GloveBox" })
-    v.sq = {}
+    v.sq = { getZ = function() return 0 end }
+    function v:getMovingSquare() return self.sq end
     for _, pid in ipairs({ "TruckBed", "GloveBox" }) do
-        local box = { getSquare = function() return v.sq end }
+        local pt = v.parts[pid]
+        -- metersZ：車的 getZ() 是公尺時 getSquare 查不到格子
+        local box = { getSquare = function() if v.metersZ then return nil end return v.sq end, getVehiclePart = function() return pt end }
         v.parts[pid].getItemContainer = function() return box end
         v.parts[pid].getContainerSeatNumber = function() return -1 end
     end
@@ -8488,6 +8497,25 @@ local enf = lastOf(ST, "enforcement")
 check(got == nil and type(why) == "string" and GH.count(ST, "enforcement") == e0 + 1 and enf.action == "TrucksmithFar"
     and enf.reason == "NOT_AUTHORIZED" and enf.oid == r.oid and denies("fmstr") == 1, "陌生人搬綁定的車：拒絕、提示 NOT_AUTHORIZED、記一筆拒絕")
 check(type(far(ST, loose, "TruckBed")) == "table" and GH.count(ST, "enforcement") == e0 + 1, "沒綁定的車：照 Trucksmith，不提示")
+local function shaped(p, v, shape, other) return resolve(p, { vid = v.id, part = "TruckBed", shape = shape, other = other }) end
+check(shaped(ST, car, "boxOnly") == nil and shaped(ST, car, "wrongV", loose.id) == nil and type(shaped(OW, car, "boxOnly")) == "table",
+    "目標從實際被搬的容器反查：只給容器照樣擋陌生人、v 指到別台沒綁定的車也擋；車主只給容器照常")
+got, why = shaped(OW, car, "noBox")
+check(got == nil and why == "unknown container (vehicle manager)" and shaped(OW, car, "foreign") == nil and shaped(ST, loose, "noBox") == nil,
+    "認不得的回傳（沒有容器、容器不屬於車）：一律拒絕，連沒綁定的車與車主也拒")
+local state = O.state
+local e1 = GH.count(ST, "enforcement")
+O.state = function() return nil end -- 帳本還沒就緒（開機窗口）
+got = far(ST, car, "TruckBed")
+loose.sq.house = "fmown"
+local shWhileDown = far(ST, loose, "TruckBed")
+loose.sq.house = nil
+O.state = state
+check(type(got) == "table" and GH.count(ST, "enforcement") == e1 and shWhileDown == nil, "帳本還沒就緒：權限照放行（同裝置槽）、不提示；安全屋照擋")
+local AM = player("fmadm", 1, 1, { admin = true })
+check(far(AM, car, "TruckBed") == nil, "沒開越權的管理員：不給搬")
+check(cmd(AM, "setAdminOverride", { enabled = true }).ok and type(far(AM, car, "TruckBed")) == "table", "開了越權的管理員：放行")
+cmd(AM, "setAdminOverride", { enabled = false })
 r.lock = "RENT"
 got = far(OW, car, "TruckBed")
 check(got == nil and lastOf(OW, "enforcement").reason == "RENT_LOCKED", "租用到期鎖住：車主也不給搬")
@@ -8495,11 +8523,15 @@ r.lock = nil
 -- 安全屋：車停在 fmown 的安全屋裡
 loose.sq.house, car.sq.house = "fmown", "fmown"
 got, why = far(ST, loose, "TruckBed")
-check(got == nil and type(why) == "string" and GH.count(ST, "enforcement") == e0 + 1, "別人安全屋裡沒綁定的車：不給搬（Trucksmith 自己回失敗，本 MOD 不另提示）")
+check(got == nil and type(why) == "string" and GH.count(ST, "enforcement") == e1, "別人安全屋裡沒綁定的車：不給搬（Trucksmith 自己回失敗，本 MOD 不另提示）")
 check(type(far(OW, loose, "TruckBed")) == "table", "自己安全屋裡的車：照常")
 car.sq.house = "someoneelse"
 got = far(OW, car, "TruckBed")
 check(got == nil, "車主的綁定車停在別人的安全屋：同原版不給搬")
+car.metersZ = true
+got = far(OW, car, "TruckBed")
+car.metersZ = nil
+check(got == nil, "容器查不到格子（車的 getZ() 是公尺）：改用車所在的格子，照樣不給搬")
 car.sq.house, loose.sq.house = nil, nil
 local c0, a0 = calls, allowCalls
 got, why = resolve(ST, { vid = car.id, part = "TruckBed", fail = true })
