@@ -420,13 +420,13 @@ function G.wrapFarMove()
         local r, why = orig(player, a)
         if not r then return r, why end
         local box = type(r) == "table" and r.box or nil
-        local part = box and box:getVehiclePart() or nil
+        local part = instanceof(box, "ItemContainer") and box:getVehiclePart() or nil
         local v = part and part:getVehicle() or nil
         local act = v and MVM.containerAction(part) or nil
         if act == nil then return nil, "unknown container (vehicle manager)" end
-        -- 車的 getZ() 有時是公尺，getSquare 可能查不到格子；安全屋只比 x、y（SafeHouse.java:144-155），改用車所在的格子
-        local sq = box:getSquare() or v:getMovingSquare() or getCell():getGridSquare(math.floor(v:getX()), math.floor(v:getY()), 0)
-        if not SafeHouse.isSafehouseAllowLoot(sq, player) then return nil, "safehouse (vehicle manager)" end
+        -- 車的 getZ() 有時是公尺，getSquare 可能查不到格子；安全屋只比 x、y（SafeHouse.java:144-155），改查車目前 x、y 的地面格，仍查不到就不給搬
+        local sq = box:getSquare() or getCell():getGridSquare(math.floor(v:getX()), math.floor(v:getY()), 0)
+        if not sq or not SafeHouse.isSafehouseAllowLoot(sq, player) then return nil, "safehouse (vehicle manager)" end
         local ok, reason, rec = O.canUse(player, v, act, { op = "TrucksmithFar", mod = "Trucksmith" })
         if rec ~= nil and not ok then
             enforce(player, "TrucksmithFar", reason, rec.oid)

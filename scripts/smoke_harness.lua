@@ -8438,7 +8438,7 @@ G.install("FM")
 check(Trucksmith.FarMove.resolve == nil and G.R.wrapped["FarMove.resolve"] == nil, "沒裝 Trucksmith、或沒有 FarMove.resolve：不出錯、不加函式")
 -- 假 Trucksmith：resolve 照 a.vid／a.part 找車與容器，a.fail 時自己拒絕
 local cars, calls = {}, 0
--- a.shape 模擬上游回傳形狀改變：boxOnly 只給容器、noBox 不給容器、foreign 容器不屬於車、wrongV 的 v 指到另一台車
+-- a.shape 模擬上游回傳形狀改變：boxOnly 只給容器、noBox 不給容器、foreign 容器不屬於車、notBox 的 box 不是物品容器、wrongV 的 v 指到另一台車
 Trucksmith.FarMove.resolve = function(p, a)
     calls = calls + 1
     if a.fail then return nil, "too far" end
@@ -8447,7 +8447,8 @@ Trucksmith.FarMove.resolve = function(p, a)
     local box = pt:getItemContainer()
     if a.shape == "boxOnly" then return { box = box } end
     if a.shape == "noBox" then return { v = v, part = pt } end
-    if a.shape == "foreign" then return { v = v, part = pt, box = { getVehiclePart = function() return nil end, getSquare = box.getSquare } } end
+    if a.shape == "foreign" then return { v = v, part = pt, box = { _cls = "ItemContainer", getVehiclePart = function() return nil end, getSquare = box.getSquare } } end
+    if a.shape == "notBox" then return { v = v, part = pt, box = { getVehiclePart = box.getVehiclePart, getSquare = box.getSquare } } end
     if a.shape == "wrongV" then return { v = cars[a.other], part = cars[a.other].parts[a.part], box = box } end
     return { v = v, part = pt, box = box, other = {} }
 end
@@ -8461,12 +8462,11 @@ G.install("FM")
 local OW, CG, PS, ST = player("fmown", 1, 1), player("fmcargo", 1, 1), player("fmpass", 1, 1), player("fmstr", 1, 1)
 local function fmCar(id)
     local v = vehicle(id, 700 + id, 7700 + id, "Base.RKCAbrams", 1, 1, { "Engine", "Battery", "DoorFrontLeft", "TruckBed", "GloveBox" })
-    v.sq = { getZ = function() return 0 end }
-    function v:getMovingSquare() return self.sq end
+    v.sq = {}
     for _, pid in ipairs({ "TruckBed", "GloveBox" }) do
         local pt = v.parts[pid]
         -- metersZ：車的 getZ() 是公尺時 getSquare 查不到格子
-        local box = { getSquare = function() if v.metersZ then return nil end return v.sq end, getVehiclePart = function() return pt end }
+        local box = { _cls = "ItemContainer", getSquare = function() if v.metersZ then return nil end return v.sq end, getVehiclePart = function() return pt end }
         v.parts[pid].getItemContainer = function() return box end
         v.parts[pid].getContainerSeatNumber = function() return -1 end
     end
@@ -8501,8 +8501,9 @@ local function shaped(p, v, shape, other) return resolve(p, { vid = v.id, part =
 check(shaped(ST, car, "boxOnly") == nil and shaped(ST, car, "wrongV", loose.id) == nil and type(shaped(OW, car, "boxOnly")) == "table",
     "目標從實際被搬的容器反查：只給容器照樣擋陌生人、v 指到別台沒綁定的車也擋；車主只給容器照常")
 got, why = shaped(OW, car, "noBox")
-check(got == nil and why == "unknown container (vehicle manager)" and shaped(OW, car, "foreign") == nil and shaped(ST, loose, "noBox") == nil,
-    "認不得的回傳（沒有容器、容器不屬於車）：一律拒絕，連沒綁定的車與車主也拒")
+check(got == nil and why == "unknown container (vehicle manager)" and shaped(OW, car, "foreign") == nil and shaped(ST, loose, "noBox") == nil
+    and select(2, shaped(OW, car, "notBox")) == "unknown container (vehicle manager)",
+    "認不得的回傳（沒有容器、容器不屬於車、不是物品容器）：一律拒絕，連沒綁定的車與車主也拒")
 local state = O.state
 local e1 = GH.count(ST, "enforcement")
 O.state = function() return nil end -- 帳本還沒就緒（開機窗口）
@@ -8528,10 +8529,23 @@ check(type(far(OW, loose, "TruckBed")) == "table", "自己安全屋裡的車：�
 car.sq.house = "someoneelse"
 got = far(OW, car, "TruckBed")
 check(got == nil, "車主的綁定車停在別人的安全屋：同原版不給搬")
-car.metersZ = true
+-- 容器查不到格子（車的 getZ() 是公尺）：改查車目前 x、y 的地面格
+local cell, ground = getCell, {}
+getCell = function() return { getGridSquare = function(_, x, y, z)
+    ground.at = { x, y, z }
+    return ground.sq
+end } end
+car.metersZ, ground.sq = true, car.sq
 got = far(OW, car, "TruckBed")
-car.metersZ = nil
-check(got == nil, "容器查不到格子（車的 getZ() 是公尺）：改用車所在的格子，照樣不給搬")
+local at = ground.at
+ground.sq = nil
+local noSq = far(OW, car, "TruckBed")
+car.sq.house = nil
+ground.sq = car.sq
+local okSq = far(OW, car, "TruckBed")
+car.metersZ, getCell = nil, cell
+check(got == nil and at and at[1] == math.floor(car:getX()) and at[2] == math.floor(car:getY()) and at[3] == 0 and noSq == nil and type(okSq) == "table",
+    "容器查不到格子：改查車目前 x、y 的地面格（在別人安全屋照擋、不在就照常），地面格也查不到就不給搬")
 car.sq.house, loose.sq.house = nil, nil
 local c0, a0 = calls, allowCalls
 got, why = resolve(ST, { vid = car.id, part = "TruckBed", fail = true })
