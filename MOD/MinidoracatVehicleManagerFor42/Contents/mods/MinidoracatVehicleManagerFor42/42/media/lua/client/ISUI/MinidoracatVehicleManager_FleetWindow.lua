@@ -1249,7 +1249,8 @@ function FleetWindow:layoutCard(lines, row, b)
             box:setLabel(label)
             box:setWidth(44 + measure(label, FS))
             place(box, 12, y + 2)
-            out[#out + 1] = { text = "", token = l.token, h = ch + 4 }
+            -- 字由開關的標籤畫（hidden）；card 仍留原句，E2E 照舊找得到保全狀態
+            out[#out + 1] = { text = l.text, token = l.token, h = ch + 4, hidden = true }
             y = y + ch + 4
             if slots then
                 if wrapSlots then
@@ -1301,7 +1302,7 @@ function FleetWindow:drawPage(el)
     y = y + 10
     for _, l in ipairs(self.card or {}) do
         local lh = l.h or (l.big and fontH(FM) + 4 or fh + 2)
-        if l.text ~= "" then text(el, l.text, 12, y + (l.ty or 0), l.token, l.big and FM or FS) end
+        if not l.hidden and l.text ~= "" then text(el, l.text, 12, y + (l.ty or 0), l.token, l.big and FM or FS) end
         y = y + lh
     end
     for _, h in ipairs(self.headings) do text(el, h.text, 0, h.y, h.token or "text") end
