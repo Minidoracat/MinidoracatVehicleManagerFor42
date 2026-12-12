@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "Dein Fahrzeug %1 wurde abgehängt: %2 hat sich ans Steuer des Zugfahrzeugs gesetzt.",
     "IGUI_MVM_Notice_AdminDeleted": "Ein Admin hat dein Fahrzeug %1 gelöscht. Die Beanspruchung ist beendet und der Platz wieder frei.",
     "IGUI_MVM_Notice_AdminReleased": "Ein Admin hat dein Fahrzeug %1 freigegeben. Der Platz ist wieder frei.",
-    "IGUI_MVM_WhatsNew": "Neues Fuhrparkfenster: erst Empfänger, dann Rechte wählen, Freigaben bearbeiten, Meldungen nach Art filtern. Fahrzeug-Slots mit Reitern.",
+    "IGUI_MVM_WhatsNew": "Neues Fuhrparkfenster: erst Empfänger, dann Rechte wählen, Geteiltes bearbeiten, Meldungen nach Art filtern. Fahrzeug-Slots mit Reitern.",
     "IGUI_MVM_FactionPaused_Title": "Fraktion %1 hat einen neuen Anführer",
     "IGUI_MVM_FactionPaused_TitleOther": "Fraktion %1: Teilen pausiert",
     "IGUI_MVM_FactionPaused_Count": "Teilen mit Fraktion pausiert für Fahrzeuge: %1",
