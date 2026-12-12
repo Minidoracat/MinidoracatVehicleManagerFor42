@@ -465,6 +465,7 @@ local function fit(s, w)
     end
     return s:sub(1, lo) .. "..."
 end
+local function place(ctrl, x, y) ctrl:setX(x); ctrl:setY(y); ctrl:setVisible(true); return x + ctrl.width + GAP end
 
 -- 清單列：選取狀態存在 list，cell 只是投影；文字在 bind 時算好，render 不配置。
 -- 管理頁的玩家列最左畫批次勾選框（BOX_W 寬的點擊區），再畫展開箭頭與右側「已用 / 上限」，車輛列縮排在玩家底下
@@ -545,6 +546,9 @@ function Body:scrollTo(control) self.fleet:scrollToControl(control) end
 local FleetWindow = {}
 FleetWindow.__index = FleetWindow
 MVM.FleetWindow = FleetWindow
+-- 各頁（FleetShare／FleetAdmin／FleetLog.lua）共用的外觀與排版小工具
+FleetWindow.theme = theme
+FleetWindow.util = { PAD = PAD, GAP = GAP, FS = FS, place = place, measure = measure, fit = fit }
 
 function FleetWindow.new()
     local self = setmetatable({ tab = "OWNED", query = "", selectedOid = nil, current = nil, pending = nil, message = nil,
@@ -574,6 +578,19 @@ function FleetWindow:field(width, placeholder, numbers)
     f:setVisible(false)
     self.body:addChild(f)
     return f
+end
+
+-- 登記成右欄控制項（換列時先全部隱藏、再由排版放出來）；mutating＝會送出變更，等待回覆或需要復原時停用。
+-- 還沒放進視窗的（例：Checkbox）先隱藏再加進內容區
+function FleetWindow:adopt(c, mutating)
+    if c.parent == nil then
+        c:setVisible(false)
+        self.body:addChild(c)
+    end
+    self.detailControls[#self.detailControls + 1] = c
+    if mutating then self.actionButtons[#self.actionButtons + 1] = c end
+    if self.detailSet then self.detailSet[c] = true end
+    return c
 end
 
 function FleetWindow:build()
@@ -693,84 +710,15 @@ function FleetWindow:build()
     self.overrideActive = getText("IGUI_MVM_Override_Active")
 
     self.btnRename = self:button(getText("IGUI_MVM_Btn_Rename"), FleetWindow.onRename)
-    self.userEntry = self:field(180, getText("IGUI_MVM_UserHint"))
-    self.btnAddMember = self:button(getText("IGUI_MVM_Btn_AddMember"), FleetWindow.onAddMember, "primary")
-    self.btnFaction = self:button(getText("IGUI_MVM_Btn_FactionOn"), FleetWindow.onFaction)
-    self.btnPublic = self:button(getText("IGUI_MVM_Btn_PublicOn"), FleetWindow.onPublic)
     self.btnTransfer = self:button(getText("IGUI_MVM_Btn_Transfer"), FleetWindow.onTransfer)
-    -- 新增分享時要給的權限：短名稱、寬度照標籤（欄數在 layoutDetail 依最寬的一個決定，各語系都不重疊）。
-    -- 切換時重排：標題列的「全選／全不選」跟著現在勾的狀態
-    self.checks = {}
-    for i, a in ipairs(SHAREABLE) do
-        local cb = UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_ActionShort_" .. a), theme = theme, target = self,
-            onChange = FleetWindow.onShareCheck })
-        cb.internal = a
-        cb:setVisible(false)
-        body:addChild(cb)
-        self.checks[i] = cb
-    end
-    self.btnCheckAll = self:button(getText("IGUI_MVM_Btn_CheckAll"), FleetWindow.onCheckAll)
-    self.btnCheckAll:setTooltip(getText("IGUI_MVM_CheckAll_Tip"))
-    -- 陣營分享暫停（「我的車」最上面那列）的恢復：全選／全不選、每台一個勾選（restoreBox 用到才建）、恢復 N 台
-    self.btnRestoreAll = self:button(getText("IGUI_MVM_Btn_CheckAll"), FleetWindow.onRestoreAll)
-    self.btnRestoreNone = self:button(getText("IGUI_MVM_Btn_CheckNone"), FleetWindow.onRestoreNone)
-    self.btnRestore = self:button(getText("IGUI_MVM_Btn_RestoreN", 0), FleetWindow.onRestore, "primary")
-    self.restoreBoxes, self.restorePick = {}, {}
-    -- 目前的分享：所有人、陣營、每位成員各一顆停止／移除鈕（x 圖示，標題「對象：權限」，提示寫動作）
-    self.btnPublicOff = self:button("", FleetWindow.onPublicOff, "normal", "close")
-    self.btnFactionOff = self:button("", FleetWindow.onFactionOff, "normal", "close")
-    self.memberButtons = {}
-    for i = 1, 16 do self.memberButtons[i] = self:button("", FleetWindow.onRemoveMember, "normal", "close") end
     self.btnUnclaim = self:button(getText("IGUI_MVM_Btn_Unclaim"), FleetWindow.onUnclaim, "danger")
     self.btnReport = self:button(getText("IGUI_MVM_Btn_ReportLost"), FleetWindow.onReportLost, "danger")
     self.btnCancel = self:button(getText("IGUI_MVM_Btn_CancelRelease"), FleetWindow.onCancelRelease, "primary")
     self.btnReissue = self:button(getText("IGUI_MVM_Btn_Reissue"), FleetWindow.onReissue, "primary")
     self.btnDismiss = self:button(getText("IGUI_MVM_Btn_Dismiss"), FleetWindow.onDismiss)
     self.btnMap = self:button(getText("IGUI_MVM_Btn_Map"), FleetWindow.onMap, "normal", "locate")
-    self.btnTeleport = self:button(getText("IGUI_MVM_Btn_Teleport"), FleetWindow.onTeleport, "normal", "pin")
     self.btnLook = self:button(getText("IGUI_MVM_Btn_Appearance"), FleetWindow.onAppearance, "normal", "sliders")
     self.btnLeave = self:button(getText("IGUI_MVM_Btn_Leave"), FleetWindow.onLeave, "danger")
-    self.btnAdminRelease = self:button(getText("IGUI_MVM_Btn_AdminRelease"), FleetWindow.onAdminRelease, "danger")
-    self.btnAdminDelete = self:button(getText("IGUI_MVM_Btn_AdminDelete"), FleetWindow.onAdminDelete, "danger", nil)
-    self.quotaEntry = self:field(80, nil, true)
-    self.btnQuota = self:button(getText("IGUI_MVM_Btn_Quota"), FleetWindow.onQuota, "primary")
-    self.btnQuotaDefault = self:button(getText("IGUI_MVM_Btn_QuotaDefault"), FleetWindow.onQuotaDefault)
-    -- 手把沒有勾選框可點：玩家詳情的「加入批次／移出批次」
-    self.btnPick = self:button(getText("IGUI_MVM_Btn_PickAdd"), FleetWindow.onPick)
-    self.btnPickShown = self:button(getText("IGUI_MVM_Btn_PickShown"), FleetWindow.onPickShown)
-    self.btnPickClear = self:button(getText("IGUI_MVM_Btn_PickClear"), FleetWindow.onPickClear)
-    self.batchEntry = self:field(80, "0-100", true)
-    self.btnBatch = self:button(getText("IGUI_MVM_Btn_BatchQuota"), FleetWindow.onBatchQuota)
-    self.btnBatchDefault = self:button(getText("IGUI_MVM_Btn_QuotaDefault"), FleetWindow.onBatchDefault)
-    self.defaultEntry = self:field(80, "0-20", true)
-    self.btnDefaultQuota = self:button(getText("IGUI_MVM_Btn_Apply"), FleetWindow.onDefaultQuota)
-    self.btnDefaultQuota:setTooltip(getText("IGUI_MVM_DefaultQuota_Tip"))
-    self.releaseEntry = self:field(80, "0-365", true)
-    self.btnReleaseDays = self:button(getText("IGUI_MVM_Btn_Apply"), FleetWindow.onReleaseDays)
-    self.btnReleaseDays:setTooltip(getText("IGUI_MVM_ReleaseDays_Tip"))
-    self.btnMigrate = self:button(getText("IGUI_MVM_Btn_ImportMVCK"), FleetWindow.onImportMVCK)
-    self.btnIdentity = self:button(getText("IGUI_MVM_Btn_ImportIdentity"), FleetWindow.onImportIdentity)
-    self.btnRebind = self:button("", FleetWindow.onRebindIdentity, "danger")
-    self.btnPaidSlots = self:button(getText("IGUI_MVM_Btn_PaidSettings"), FleetWindow.onPaidSlots, "normal", "settings")
-    self.btnPaidGuard = self:button(getText("IGUI_MVM_Btn_PaidGuardSettings"), FleetWindow.onPaidGuard, "normal", "settings")
-    self.overrideBox = UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_Override_Toggle"), theme = theme, target = self,
-        onChange = FleetWindow.onOverride })
-    self.overrideBox:setVisible(false)
-    body:addChild(self.overrideBox)
-    -- 停車保全模式（管理頁）：三顆 chip（框架 rev 11），亮起的是伺服器現在的值；按別顆先確認
-    self.guardChips = {}
-    for n = 1, 3 do
-        local c = self:button(getText("IGUI_MVM_GuardMode_" .. n), FleetWindow.onGuardMode, "chip")
-        c.internal, c._focusGroup = n, "guardMode"
-        c:setTooltip(getText("IGUI_MVM_GuardMode_Tip"))
-        self.guardChips[n] = c
-    end
-    self.guardSlotsEntry = self:field(80, "0-20", true)
-    self.btnGuardSlotsDefault = self:button(getText("IGUI_MVM_Btn_Apply"), FleetWindow.onGuardSlotsDefault)
-    self.btnGuardSlotsDefault:setTooltip(getText("IGUI_MVM_GuardSlots_Tip"))
-    self.guardQuotaEntry = self:field(80, nil, true)
-    self.btnGuardQuota = self:button(getText("IGUI_MVM_Btn_GuardQuota"), FleetWindow.onGuardQuota)
-    self.btnGuardQuotaDefault = self:button(getText("IGUI_MVM_Btn_QuotaDefault"), FleetWindow.onGuardQuotaDefault)
     -- 車主的停車保全開關（SLOTS 模式）：Checkbox 沒有 tooltip，借原版按鈕的畫法（ISButton.lua:316-346；
     -- 開關隱藏時 ISToolTip 自己收掉：ISToolTip.lua:58-61）
     self.guardBox = UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_Guard_Toggle"), theme = theme,
@@ -781,28 +729,14 @@ function FleetWindow:build()
     self.guardBox:setVisible(false)
     body:addChild(self.guardBox)
     self.btnGuardSlots = self:button(getText("IGUI_MVM_Btn_GuardSlots"), FleetWindow.onGuardSlots, "normal", "coins")
-    self.actionButtons = { self.btnRename, self.btnAddMember, self.btnFaction, self.btnPublic, self.btnTransfer, self.btnUnclaim,
-        self.btnReport, self.btnCancel, self.btnReissue, self.btnDismiss, self.btnLeave, self.btnAdminRelease, self.btnAdminDelete, self.btnQuota,
-        self.btnQuotaDefault, self.btnBatch, self.btnBatchDefault, self.btnDefaultQuota, self.btnReleaseDays, self.btnMigrate,
-        self.btnIdentity, self.btnRebind, self.overrideBox, self.btnPublicOff, self.btnFactionOff, self.guardBox,
-        self.btnGuardSlotsDefault, self.btnGuardQuota, self.btnGuardQuotaDefault, self.btnRestore }
-    self.detailControls = { self.btnRename, self.userEntry, self.btnAddMember, self.btnFaction, self.btnPublic,
-        self.btnTransfer, self.btnUnclaim, self.btnReport, self.btnCancel, self.btnReissue, self.btnDismiss, self.btnMap, self.btnTeleport,
-        self.btnLeave, self.btnAdminRelease, self.btnAdminDelete, self.quotaEntry, self.btnQuota, self.btnQuotaDefault, self.btnPick,
-        self.btnPickShown, self.btnPickClear, self.batchEntry, self.btnBatch, self.btnBatchDefault, self.defaultEntry,
-        self.btnDefaultQuota, self.releaseEntry, self.btnReleaseDays, self.btnMigrate, self.btnIdentity, self.btnRebind,
-        self.btnLook, self.overrideBox, self.btnPaidSlots, self.btnPublicOff, self.btnFactionOff, self.btnPaidGuard,
-        self.guardSlotsEntry, self.btnGuardSlotsDefault, self.guardQuotaEntry, self.btnGuardQuota, self.btnGuardQuotaDefault,
-        self.guardBox, self.btnGuardSlots, self.btnCheckAll, self.btnRestoreAll, self.btnRestoreNone, self.btnRestore }
-    for _, c in ipairs(self.guardChips) do
-        self.actionButtons[#self.actionButtons + 1] = c
-        self.detailControls[#self.detailControls + 1] = c
-    end
-    for _, cb in ipairs(self.checks) do self.detailControls[#self.detailControls + 1] = cb end
-    for _, b in ipairs(self.memberButtons) do
-        self.actionButtons[#self.actionButtons + 1] = b
-        self.detailControls[#self.detailControls + 1] = b
-    end
+    self.actionButtons = { self.btnRename, self.btnTransfer, self.btnUnclaim, self.btnReport, self.btnCancel, self.btnReissue,
+        self.btnDismiss, self.btnLeave, self.guardBox }
+    self.detailControls = { self.btnRename, self.btnTransfer, self.btnUnclaim, self.btnReport, self.btnCancel, self.btnReissue,
+        self.btnDismiss, self.btnMap, self.btnLeave, self.btnLook, self.guardBox, self.btnGuardSlots }
+    -- 各頁的控制項（FleetShare／FleetAdmin／FleetLog.lua）用 adopt 登記進上面兩張表
+    self:buildShare()
+    self:buildAdmin()
+    self:buildLog()
     self.detailSet, self.placed, self.focusList, self.focusPool = {}, {}, {}, {}
     for _, c in ipairs(self.detailControls) do
         self.detailSet[c] = true
@@ -929,21 +863,6 @@ function FleetWindow:rebuild()
     self:layoutDetail()
 end
 
--- 「紀錄」分頁打開時：已讀到最新一則（伺服器時間；合併的通知會更新最後一則的時間）。同一個時間只送一次，
--- ACK 成功才改本機的已讀時間（不樂觀更新）
-function FleetWindow:markNoticesRead(b)
-    local list = b and b.notices or {}
-    local t = list[#list] and list[#list].t or 0
-    if t <= (b and b.noticeRead or 0) or t == self.readSent then return end
-    self.readSent = t
-    C.request(getSpecificPlayer(0), "noticesRead", { upToMs = t }, function(ack)
-        if ack.ok and (b.noticeRead or 0) < t then b.noticeRead = t end
-        self.dirty = true
-    end)
-end
-
-local function place(ctrl, x, y) ctrl:setX(x); ctrl:setY(y); ctrl:setVisible(true); return x + ctrl.width + GAP end
-
 function FleetWindow:headingText(text, y)
     self.headings[#self.headings + 1] = { text = text, y = y }
     return y + self.fh + 4
@@ -963,149 +882,8 @@ function FleetWindow:flow(ctrls, y)
     return y + h + GAP
 end
 
--- 管理頁的列：「標題＋控制項」同一列，控制項對齊同一欄（這一組最寬的標題之後），放不下的列改成標題在上、
--- 控制項在下（左緣）。r.next＝同一列的第二排控制項；r.gap＝這一列前面多空一段（分組）。回傳下一段的 y
-function FleetWindow:toolRows(rows, y)
-    local x0, step, tm = self.detailX, self.ch + GAP, getTextManager()
-    local right = x0 + self.detailW - 8 -- 右緣留給放不下時的捲軸
-    local col = 0
-    for _, r in ipairs(rows) do col = math.max(col, tm:MeasureStringX(FS, r.title)) end
-    col = x0 + col + GAP * 2
-    local function width(list)
-        local w = 0
-        for i, c in ipairs(list) do w = w + c.width + (i > 1 and GAP or 0) end
-        return w
-    end
-    for _, r in ipairs(rows) do
-        if r.gap then y = y + PAD end
-        local inline = col + width(r.buttons) <= right
-        local x = inline and col or x0
-        if inline then
-            self.headings[#self.headings + 1] = { text = r.title, y = y + math.floor((self.ch - self.fh) / 2) }
-        else
-            y = self:headingText(r.title, y)
-        end
-        for _, c in ipairs(r.buttons) do x = place(c, x, y) end
-        y = y + step
-        if r.next then
-            x = (inline and col + width(r.next) <= right) and col or x0
-            for _, c in ipairs(r.next) do x = place(c, x, y) end
-            y = y + step
-        end
-    end
-    return y
-end
-
--- 管理頁詳情（資訊卡以下），全部一列一項、說明收進提示文字：選到的玩家（基本名額、保全名額）或車 → 批次 → 身分驗證
--- （Steam 伺服器）→ MVCK → 付費名額 → 全服預設名額 → 閒置解除天數 → 停車保全模式（＋全服保全名額）→ 越權。回傳內容底端 y
-function FleetWindow:layoutAdmin(row, b, y)
-    local rows = {}
-    if row ~= nil and row.kind == "PLAYER" then
-        local info = row.info
-        if info then
-            -- 預填目前基本名額；伺服器值變了（設定／恢復預設後的新快照）才重填，不蓋掉正在輸入的值
-            local fill = row.user .. ":" .. info.base
-            if self.quotaEntry.forKey ~= fill then self.quotaEntry.forKey = fill; self.quotaEntry:setText(tostring(info.base)) end
-            local r = { title = getText("IGUI_MVM_Section_Quota"), buttons = { self.quotaEntry, self.btnQuota } }
-            if info.custom then r.buttons[#r.buttons + 1] = self.btnQuotaDefault end
-            if F.pickable(row) then
-                self.btnPick:setTitle(getText(self.picked[row.user] and "IGUI_MVM_Btn_PickRemove" or "IGUI_MVM_Btn_PickAdd"))
-                r.buttons[#r.buttons + 1] = self.btnPick
-            end
-            rows[#rows + 1] = r
-            -- 保全名額（伺服器只在 SLOTS 模式給 guardBase）：同基本名額，-1＝恢復伺服器預設
-            if info.guardBase ~= nil then
-                local gfill = row.user .. ":" .. info.guardBase
-                if self.guardQuotaEntry.forKey ~= gfill then
-                    self.guardQuotaEntry.forKey = gfill
-                    self.guardQuotaEntry:setText(tostring(info.guardBase))
-                end
-                local g = { title = getText("IGUI_MVM_Section_GuardQuota"), buttons = { self.guardQuotaEntry, self.btnGuardQuota } }
-                if info.guardCustom then g.buttons[3] = self.btnGuardQuotaDefault end
-                rows[#rows + 1] = g
-            end
-        end
-    elseif row ~= nil then
-        -- 危險鈕（解除綁定、刪除車輛）一排，地圖與傳送放第二排：四顆同一排在窄視窗與長譯文時會超出
-        local r = { title = getText("IGUI_MVM_Section_Vehicle"), buttons = {} }
-        if not F.isHistory(row) and row.state ~= "PENDING_REBIND" then
-            r.buttons[1] = self.btnAdminRelease
-            -- 不在世界上的車（裝在拖車上、被移除）刪不到：只留解除綁定
-            if not row.removedAtMs then r.buttons[2] = self.btnAdminDelete end
-        end
-        if row.lastKnownX then
-            local can = MVM.clientCanTeleport(getSpecificPlayer(0))
-            self.btnTeleport:setEnabled(can)
-            self.btnTeleport:setTooltip(not can and getText("IGUI_MVM_Teleport_NoPerm_Tip") or nil)
-            local nav = { self.btnMap, self.btnTeleport }
-            if #r.buttons > 0 then r.next = nav else r.buttons = nav end
-        end
-        if #r.buttons > 0 then rows[#rows + 1] = r end
-    end
-    -- 伺服器工具：批次設定名額（全選目前清單常駐；有選取才多一排名額欄與送出按鈕）、身分驗證（只有 Steam
-    -- 伺服器；匯入前沿用帳號名判定，所以標題顯示是否已匯入）、MVCK 匯入、付費名額設定
-    local n = #F.pickedList(self.picked)
-    local batch = { title = getText("IGUI_MVM_Section_Batch", n), buttons = { self.btnPickShown }, gap = #rows > 0 }
-    if n > 0 then
-        batch.buttons[2] = self.btnPickClear
-        batch.next = { self.batchEntry, self.btnBatch, self.btnBatchDefault }
-    end
-    rows[#rows + 1] = batch
-    if b ~= nil and b.identitySteam then
-        local r = { title = getText(b.identityImported and "IGUI_MVM_Section_IdentityOn" or "IGUI_MVM_Section_IdentityPending"),
-            buttons = { self.btnIdentity } }
-        local c = b.identityConflicts and #b.identityConflicts or 0
-        if c > 0 then
-            self.btnRebind:setTitle(getText("IGUI_MVM_Btn_RebindIdentity", c))
-            r.buttons[2] = self.btnRebind
-        end
-        rows[#rows + 1] = r
-    end
-    if b ~= nil and b.migrationAvailable then
-        rows[#rows + 1] = { title = getText("IGUI_MVM_Section_MVCK"), buttons = { self.btnMigrate } }
-    end
-    local mode = b and b.adminGuardMode or MVM.guardModeFor(b)
-    local paid = { title = getText("IGUI_MVM_Section_PaidSlots"), buttons = { self.btnPaidSlots } }
-    if mode == MVM.GUARD.SLOTS then paid.buttons[2] = self.btnPaidGuard end
-    rows[#rows + 1] = paid
-    -- 全服設定：預填伺服器值，值變了才重填（不蓋掉正在輸入的值）
-    local def, days = b and b.adminDefaultQuota, b and b.adminReleaseDays
-    if def ~= nil and self.defaultEntry.forValue ~= def then self.defaultEntry.forValue = def; self.defaultEntry:setText(tostring(def)) end
-    if days ~= nil and self.releaseEntry.forValue ~= days then self.releaseEntry.forValue = days; self.releaseEntry:setText(tostring(days)) end
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_DefaultQuota"), buttons = { self.defaultEntry, self.btnDefaultQuota }, gap = true }
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_ReleaseDays"), buttons = { self.releaseEntry, self.btnReleaseDays } }
-    for n, c in ipairs(self.guardChips) do if c.setActive then c:setActive(n == mode) end end
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_Guard"), buttons = self.guardChips }
-    if mode == MVM.GUARD.SLOTS then
-        local slots = b and b.adminGuardSlots
-        if slots ~= nil and self.guardSlotsEntry.forValue ~= slots then
-            self.guardSlotsEntry.forValue = slots
-            self.guardSlotsEntry:setText(tostring(slots))
-        end
-        rows[#rows + 1] = { title = getText("IGUI_MVM_Section_GuardSlots"), buttons = { self.guardSlotsEntry, self.btnGuardSlotsDefault } }
-    end
-    self.overrideBox:setChecked(b ~= nil and b.adminOverride == true, true)
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_Override"), buttons = { self.overrideBox } }
-    return self:toolRows(rows, y)
-end
-
--- 權限開關：欄寬＝最寬的標籤，放得下幾欄就排幾欄（最多 4），任何語系都不重疊
-function FleetWindow:checkGrid(y)
-    local widest = 0
-    for _, cb in ipairs(self.checks) do widest = math.max(widest, cb.width) end
-    local usable = self.detailW - 8
-    local cols = math.max(1, math.min(4, math.floor((usable + GAP) / (widest + GAP * 2))))
-    local colW = math.floor(usable / cols)
-    for i, cb in ipairs(self.checks) do
-        local col = (i - 1) % cols
-        place(cb, self.detailX + col * colW, y)
-        if col == cols - 1 or i == #self.checks then y = y + cb.height + GAP end
-    end
-    return y
-end
-
--- 車主的車：動作列在最上面（最常用，也最不該被擠出視窗）→ 停車保全開關（SLOTS 模式）→ 目前分享給（所有人、陣營、
--- 成員各一顆停止鈕）→ 新增分享（先勾權限、再選對象）。回傳內容底端 y
+-- 車主的車：動作列在最上面（最常用，也最不該被擠出視窗）→ 停車保全開關（SLOTS 模式）→ 分享（FleetShare.lua 的
+-- layoutShareSection）。回傳內容底端 y
 function FleetWindow:layoutOwner(row, b, y)
     local near = F.findLoaded(row)
     self.nearVehicle = near
@@ -1132,99 +910,12 @@ function FleetWindow:layoutOwner(row, b, y)
         if b.guard and b.guard.economy == "READY" then g[2] = self.btnGuardSlots end
         y = self:flow(g, y) + PAD
     end
-    local shares = {}
-    local function share(btn, who, bits, tip)
-        btn:setTitle(getText("IGUI_MVM_ShareRow", who, F.actionsText(bits)))
-        btn:setTooltip(tip)
-        shares[#shares + 1] = btn
-    end
-    if (row.publicBits or 0) > 0 then
-        share(self.btnPublicOff, getText("IGUI_MVM_Everyone"), row.publicBits, getText("IGUI_MVM_StopPublic", F.actionsText(row.publicBits)))
-    end
-    if row.factionShare then
-        local who = getText(row.factionState == "SUSPENDED" and "IGUI_MVM_Share_FactionSuspended" or "IGUI_MVM_Share_Faction",
-            tostring(row.factionName or "?"))
-        share(self.btnFactionOff, who, row.factionActionBits or 0, getText("IGUI_MVM_StopFaction", F.actionsText(row.factionActionBits or 0)))
-    end
-    for i, g in ipairs(row.grants or {}) do
-        local mb = self.memberButtons[i]
-        if mb == nil then break end
-        mb.internal = g.user
-        share(mb, g.user, g.bits, getText("IGUI_MVM_Btn_RemoveMember", g.user, F.actionsText(g.bits)))
-    end
-    if #shares > 0 then
-        y = self:heading("IGUI_MVM_Section_Members", y)
-        -- 等寬兩欄（看起來是一張清單，不是長短不一的按鈕）；標題太長時截字，提示文字有全文
-        local cols = self.detailW >= 360 and 2 or 1
-        local colW = math.floor((self.detailW - 8 - GAP * (cols - 1)) / cols)
-        for i, c in ipairs(shares) do
-            c:setWidth(colW)
-            local col = (i - 1) % cols
-            place(c, self.detailX + col * (colW + GAP), y)
-            if col == cols - 1 or i == #shares then y = y + c.height + GAP end
-        end
-        y = y + PAD
-    end
-    y = self:shareHeading(y)
-    y = self:checkGrid(y)
-    return self:flow({ self.userEntry, self.btnAddMember, self.btnFaction, self.btnPublic }, y)
-end
-
--- 「新增分享」標題列：右側放「全選／全不選」（全部打開時變全不選），標題與按鈕同一列、不多佔一列；
--- 寬度不夠時標題在上、按鈕另起一列
-function FleetWindow:shareHeading(y)
-    local all = true
-    for _, cb in ipairs(self.checks) do if not cb:getChecked() then all = false end end
-    local btn = self.btnCheckAll
-    btn:setTitle(getText(all and "IGUI_MVM_Btn_CheckNone" or "IGUI_MVM_Btn_CheckAll"))
-    local title = getText("IGUI_MVM_Section_Share")
-    local right = self.detailX + self.detailW - 8 -- 右緣留給捲軸
-    if self.detailX + measure(title, FS) + GAP * 2 + btn.width > right then
-        return self:flow({ btn }, self:headingText(title, y))
-    end
-    self.headings[#self.headings + 1] = { text = title, y = y + math.floor((self.ch - self.fh) / 2) }
-    place(btn, right - btn.width, y)
-    return y + self.ch + GAP
-end
-
--- 陣營分享暫停（「我的車」最上面那列）：每台一個勾選（預設全勾，記在 restorePick、跨重排保留）、全選／全不選，
--- 按「恢復 N 台」一次送出（伺服器 restoreFactionShare）。勾選標籤＝車名＋原本給陣營的權限，太長截字
-function FleetWindow:layoutRestore(g, y)
-    y = self:heading("IGUI_MVM_Section_Restore", y)
-    y = self:flow({ self.btnRestoreAll, self.btnRestoreNone }, y)
-    local n, labelW = 0, self.detailW - 8 - 44 -- 44＝開關寬 36＋間距 8（Checkbox）
-    for i, row in ipairs(g.rows) do
-        local cb = self:restoreBox(i)
-        if self.restorePick[row.oid] == nil then self.restorePick[row.oid] = true end
-        local label = fit(F.displayName(row) .. getText("IGUI_MVM_Sep") .. F.actionsText(row.factionActionBits), labelW)
-        cb.internal = row.oid
-        cb:setLabel(label)
-        cb:setWidth(44 + measure(label, FS))
-        cb:setChecked(self.restorePick[row.oid], true)
-        place(cb, self.detailX, y)
-        y = y + cb.height + GAP
-        if self.restorePick[row.oid] then n = n + 1 end
-    end
-    self.btnRestore:setTitle(getText("IGUI_MVM_Btn_RestoreN", n))
-    return self:flow({ self.btnRestore }, y + GAP)
-end
-
--- 恢復清單的第 i 個勾選：用到才建，建好就登記成詳情控制項（隱藏、捲動、鍵盤目標都照其他詳情控制項）
-function FleetWindow:restoreBox(i)
-    local cb = self.restoreBoxes[i]
-    if cb then return cb end
-    cb = UI.Checkbox.new({ x = 0, y = 0, label = "", theme = theme, target = self, onChange = FleetWindow.onRestorePick })
-    cb:setVisible(false)
-    self.body:addChild(cb)
-    self.restoreBoxes[i] = cb
-    self.detailControls[#self.detailControls + 1] = cb
-    self.detailSet[cb] = true
-    return cb
+    return self:layoutShareSection(row, y)
 end
 
 function FleetWindow:layoutBody(row, b, y)
     if self.tab == "ADMIN" then return self:layoutAdmin(row, b, y) end
-    if self.tab == "LOG" then return y end
+    if self.tab == "LOG" then return self:layoutLog(row, b, y) end
     if row == nil or row.kind == "FPAUSED_SHARED" then return y end
     if row.kind == "FPAUSE" then return self:layoutRestore(row, y) end
     if row.state == "PENDING_REBIND" then -- MVCK 待轉：車被載入時自動轉正；車找不到（例：拖車裝卸後舊編號消失）時車主可以放棄、釋出名額
@@ -1488,111 +1179,12 @@ function FleetWindow:onTab(id)
     end
 end
 
-function FleetWindow:checkedBits()
-    local list = {}
-    for _, cb in ipairs(self.checks) do if cb:getChecked() then list[#list + 1] = cb.internal end end
-    return F.listToBits(list)
-end
-
 -- 改名：對話框裡改（清空＝恢復原始車名）
 function FleetWindow:onRename()
     local row = self.current; if not row then return end
     self:confirm("IGUI_MVM_RenamePrompt", F.modelName(row), function(w, name)
         w:send("rename", { expectedOid = row.oid, expectedEpoch = row.epoch, name = name or "" })
     end, { ok = "IGUI_MVM_Btn_Rename", input = { text = row.name or "", placeholder = F.modelName(row) } })
-end
-
--- 分享送出成功就清空權限開關（和帳號欄）：它們是「這次要給的權限」，留著會被當成這台車現在的分享
-function FleetWindow:sendShare(command, args)
-    self:send(command, args, function()
-        for _, cb in ipairs(self.checks) do cb:setChecked(false, true) end
-        if command == "addMember" then self.userEntry:setText("") end
-        return getText("IGUI_MVM_Done")
-    end)
-end
-
-function FleetWindow:onAddMember()
-    local row = self.current; if not row then return end
-    local user, bits = self.userEntry:getText() or "", self:checkedBits()
-    if user == "" or bits == 0 then return self:say("IGUI_MVM_NeedUserAndActions") end
-    self:sendShare("addMember", { expectedOid = row.oid, username = user, actionBits = bits })
-end
-
--- 陣營：開啟用勾選的權限；已開時再按＝改成勾選的權限
-function FleetWindow:onFaction()
-    local row = self.current; if not row then return end
-    local bits = self:checkedBits()
-    if bits == 0 then return self:say("IGUI_MVM_NeedActions") end
-    self:sendShare("setFactionShare", { expectedOid = row.oid, expectedEpoch = row.epoch, enabled = true, actionBits = bits })
-end
-
-function FleetWindow:onFactionOff()
-    local row = self.current; if not row then return end
-    self:send("setFactionShare", { expectedOid = row.oid, expectedEpoch = row.epoch, enabled = false, actionBits = 0 })
-end
-
--- 權限開關切換：重排（標題列的全選／全不選跟著變）
-function FleetWindow:onShareCheck() self:layoutDetail() end
-
--- 全選／全不選：全部打開時按＝全部關掉，否則全部打開（含拆零件、拖曳、查看位置；公開給所有人時仍只帶允許公開的）
-function FleetWindow:onCheckAll()
-    local all = true
-    for _, cb in ipairs(self.checks) do if not cb:getChecked() then all = false end end
-    for _, cb in ipairs(self.checks) do cb:setChecked(not all, true) end
-    self:layoutDetail()
-end
-
--- 恢復清單的勾選：記在 restorePick（oid → 是否恢復），重排更新「恢復 N 台」
-function FleetWindow:onRestorePick(checked, box)
-    if box and box.internal then self.restorePick[box.internal] = checked == true end
-    self:layoutDetail()
-end
-
-function FleetWindow:pickRestore(value)
-    local g = self.current; if not (g and g.kind == "FPAUSE") then return end
-    for _, row in ipairs(g.rows) do self.restorePick[row.oid] = value end
-    self:layoutDetail()
-end
-
-function FleetWindow:onRestoreAll() self:pickRestore(true) end
-function FleetWindow:onRestoreNone() self:pickRestore(false) end
-
--- 一次恢復勾選的車（伺服器逐台再驗：自己的、仍在同名陣營）；成功跳通知，有沒恢復的寫出台數與第一個原因。
--- 恢復過後剩下還暫停的車回到預設全勾（下次打開不是「恢復 0 台」）
-function FleetWindow:onRestore()
-    local g = self.current; if not (g and g.kind == "FPAUSE") then return end
-    local oids = {}
-    for _, row in ipairs(g.rows) do if self.restorePick[row.oid] then oids[#oids + 1] = row.oid end end
-    if #oids == 0 then return self:say("IGUI_MVM_Restore_PickOne") end
-    self:send("restoreFactionShare", { oids = oids }, function(ack)
-        if ack.ok then self.restorePick = {} end
-        local failed = ack.failed or 0
-        local text = failed > 0 and getText("IGUI_MVM_Restore_Partial", ack.restored or 0, failed, MVM.reasonText(ack.failReason))
-            or getText("IGUI_MVM_Restore_Done", ack.restored or 0)
-        MVM.notify(getSpecificPlayer(0), text, failed > 0)
-        return text
-    end)
-end
-
--- 公開給所有人：只帶得了公開允許的動作；先確認（陌生人也能用）
-function FleetWindow:onPublic()
-    local row = self.current; if not row then return end
-    local bits = F.publicBits(self:checkedBits())
-    if bits == 0 then return self:say("IGUI_MVM_NeedPublicActions") end
-    self:confirm("IGUI_MVM_ConfirmPublic", F.actionsText(bits), function(w)
-        w:sendShare("setPublicShare", { expectedOid = row.oid, expectedEpoch = row.epoch, actionBits = bits })
-    end, { ok = "IGUI_MVM_Btn_PublicOn" })
-end
-
-function FleetWindow:onPublicOff()
-    local row = self.current; if not row then return end
-    self:send("setPublicShare", { expectedOid = row.oid, expectedEpoch = row.epoch, actionBits = 0 })
-end
-
-function FleetWindow:onRemoveMember(button)
-    local row = self.current; if not row then return end
-    local user = button.internal
-    self:send("removeMember", { expectedOid = row.oid, username = user }, function() return getText("IGUI_MVM_MemberRemoved", user) end)
 end
 
 -- 轉讓：對話框裡輸入對方帳號（車要在身邊）
@@ -1655,149 +1247,16 @@ function FleetWindow:onMap()
     if ISWorldMap.IsAllowed() then ISWorldMap.ShowWorldMap(0, row.lastKnownX, row.lastKnownY, 20) end
 end
 
--- 管理員：傳送到這台車的位置（已載入的車是開管理頁當下的位置，其餘是最後出現或 MVCK 匯入時的位置）；
--- 原版管理員傳送指令，權限由伺服器判定，沒有權限時按鈕停用（鍵盤、手把仍可能觸發，這裡再擋一次）
-function FleetWindow:onTeleport()
-    local row = self.current; if not (row and row.lastKnownX) then return end
-    if not MVM.clientCanTeleport(getSpecificPlayer(0)) then return self:say("IGUI_MVM_Teleport_NoPerm_Tip", true) end
-    SendCommandToServer("/teleportto " .. math.floor(row.lastKnownX) .. "," .. math.floor(row.lastKnownY) .. ","
-        .. math.floor(row.lastKnownZ or 0))
-end
-
 function FleetWindow:copyCoords(value)
     if Clipboard and Clipboard.setClipboard and pcall(Clipboard.setClipboard, value) then
         self.message, self.messageBad = getText("IGUI_MVM_CoordsCopied", value), false
     end
 end
 
--- 越權開關：送出後以 server ACK／adminSnapshot 為準（layoutDetail 依 bucket 重設勾選狀態）
-function FleetWindow:onOverride(checked)
-    self:send("setAdminOverride", { enabled = checked == true }, function(ack)
-        return getText(ack.enabled and "IGUI_MVM_Override_OnToast" or "IGUI_MVM_Override_OffToast")
-    end)
-end
-
 -- 管理操作後重抓總表：同一連線依序處理，快照一定反映這次變更
 function FleetWindow:adminSend(command, args, okText)
     self:send(command, args, okText)
     C.request(getSpecificPlayer(0), "adminList", {})
-end
-
-function FleetWindow:onAdminRelease()
-    local row = self.current; if not row or row.kind == "PLAYER" then return end
-    self:confirm("IGUI_MVM_ConfirmAdminRelease", row.owner or getText("IGUI_MVM_Admin_NoOwner"), function(w)
-        w:adminSend("adminRecover", { expectedOid = row.oid, op = "RELEASE" })
-    end, { ok = "IGUI_MVM_Btn_AdminRelease", danger = true })
-end
-
--- 管理員刪車：伺服器自己找已載入的車，沒載入回 NOT_LOADED。不依載入狀態停用：客戶端認不出隔離中（沒見證）的車
-function FleetWindow:onAdminDelete()
-    local row = self.current; if not row or row.kind == "PLAYER" then return end
-    self:confirm("IGUI_MVM_ConfirmAdminDelete", { row.owner or getText("IGUI_MVM_Admin_NoOwner"), F.displayName(row) }, function(w)
-        w:adminSend("adminDeleteVehicle", { expectedOid = row.oid }, nil)
-    end, { ok = "IGUI_MVM_Btn_AdminDelete", danger = true })
-end
-
--- 名額欄的整數；超出範圍或不是整數回 nil
-local function wholeIn(field, lo, hi)
-    local n = tonumber(field:getText() or "")
-    if n == nil or n < lo or n > hi or n ~= math.floor(n) then return nil end
-    return n
-end
-
--- 基本名額（上限＝基本＋付費）；伺服器只收 0–100 的整數，-1＝恢復伺服器預設
-function FleetWindow:onQuota()
-    local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
-    local n = wholeIn(self.quotaEntry, 0, 100)
-    if n == nil then return self:say("IGUI_MVM_NeedQuotaRange") end
-    self:adminSend("adminSetQuota", { usernames = { row.user }, amount = n })
-end
-
-function FleetWindow:onQuotaDefault()
-    local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
-    self:adminSend("adminSetQuota", { usernames = { row.user }, amount = -1 })
-end
-
--- 批次選取變了：清單勾選框每幀讀 picked，詳情區的已選人數與按鈕要重排
-function FleetWindow:togglePick(row)
-    if not F.togglePick(self.picked, row) then return false end
-    self:layoutDetail()
-    return true
-end
-
-function FleetWindow:onPick() self:togglePick(self.current) end
-function FleetWindow:onPickShown() F.pickShown(self.picked, self.list:getItems()); self:layoutDetail() end
-function FleetWindow:onPickClear() F.clearPicks(self.picked); self:layoutDetail() end
-
--- 送出前確認；超過一次上限就請管理員改用全服預設名額
-function FleetWindow:batch(amount, textKey)
-    local users = F.pickedList(self.picked)
-    if #users == 0 then return end
-    if #users > F.BATCH_MAX then
-        self.message, self.messageBad = getText("IGUI_MVM_BatchTooMany", F.BATCH_MAX), true
-        return
-    end
-    self:confirm(textKey, { #users, amount }, function(w)
-        w:adminSend("adminSetQuota", { usernames = users, amount = amount }, function(ack)
-            return getText("IGUI_MVM_BatchDone", ack.count or #users)
-        end)
-    end, { ok = "IGUI_MVM_Btn_Apply" })
-end
-
-function FleetWindow:onBatchQuota()
-    local n = wholeIn(self.batchEntry, 0, 100)
-    if n == nil then return self:say("IGUI_MVM_NeedQuotaRange") end
-    self:batch(n, "IGUI_MVM_ConfirmBatchQuota")
-end
-
-function FleetWindow:onBatchDefault() self:batch(-1, "IGUI_MVM_ConfirmBatchReset") end
-
--- 全服預設名額＝沙盒 ClaimsPerPlayer（0–20）；伺服器存檔成功才回 ok
-function FleetWindow:onDefaultQuota()
-    local n = wholeIn(self.defaultEntry, 0, 20)
-    if n == nil then return self:say("IGUI_MVM_NeedDefaultRange") end
-    self:adminSend("adminSetDefaultQuota", { amount = n }, function(ack) return getText("IGUI_MVM_DefaultQuotaSaved", ack.amount) end)
-end
-
--- 閒置解除天數＝沙盒 InactivityReleaseDays（0–365，0＝不解除）；伺服器存檔成功才回 ok
-function FleetWindow:onReleaseDays()
-    local n = wholeIn(self.releaseEntry, 0, 365)
-    if n == nil then return self:say("IGUI_MVM_NeedReleaseRange") end
-    self:adminSend("adminSetReleaseDays", { amount = n }, function(ack) return getText("IGUI_MVM_ReleaseDaysSaved", ack.amount) end)
-end
-
--- 停車保全模式＝沙盒 ParkedGuard（1 關、2 全部綁定的車、3 依保全名額）：按亮著的那顆不動；換模式先確認，
--- 關閉是破壞性的（所有車又會被武器打壞）。伺服器存檔成功才回 ok
-function FleetWindow:onGuardMode(button)
-    local b = self:bucket()
-    local n, cur = button.internal, b and b.adminGuardMode or MVM.guardModeFor(b)
-    if n == cur then return end
-    local slots = n == MVM.GUARD.SLOTS and (b and b.adminGuardSlots or MVM.guardSlotsDefault()) or nil
-    self:confirm("IGUI_MVM_ConfirmGuardMode_" .. n, slots, function(w)
-        w:adminSend("adminSetGuardMode", { mode = n }, function(ack)
-            return getText("IGUI_MVM_GuardModeSaved", getText("IGUI_MVM_GuardMode_" .. tostring(ack.mode or n)))
-        end)
-    end, { ok = "IGUI_MVM_Btn_SetGuardMode", okArg = getText("IGUI_MVM_GuardMode_" .. n), danger = n == MVM.GUARD.OFF })
-end
-
--- 每位玩家的免費保全名額＝沙盒 GuardSlotsPerPlayer（0–20）；伺服器存檔成功才回 ok
-function FleetWindow:onGuardSlotsDefault()
-    local n = wholeIn(self.guardSlotsEntry, 0, 20)
-    if n == nil then return self:say("IGUI_MVM_NeedDefaultRange") end
-    self:adminSend("adminSetGuardSlots", { amount = n }, function(ack) return getText("IGUI_MVM_GuardSlotsSaved", ack.amount) end)
-end
-
--- 單一玩家的保全名額（0–100），-1＝恢復伺服器預設
-function FleetWindow:onGuardQuota()
-    local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
-    local n = wholeIn(self.guardQuotaEntry, 0, 100)
-    if n == nil then return self:say("IGUI_MVM_NeedQuotaRange") end
-    self:adminSend("adminSetGuardQuota", { usernames = { row.user }, amount = n })
-end
-
-function FleetWindow:onGuardQuotaDefault()
-    local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
-    self:adminSend("adminSetGuardQuota", { usernames = { row.user }, amount = -1 })
 end
 
 -- 車主的停車保全開關：送出後以 ACK 與重送的快照為準（layoutOwner 依列的 guard 重設勾選；名額滿等失敗時跳回）
@@ -1808,63 +1267,6 @@ function FleetWindow:onGuard(checked)
     end)
 end
 
-function FleetWindow:onImportMVCK()
-    self:confirm("IGUI_MVM_ConfirmImportMVCK", nil, function(w)
-        w:adminSend("adminMigration", { op = "IMPORT" }, function(ack)
-            return getText("IGUI_MVM_MVCKImported", ack.imported or 0, ack.rebound or 0, ack.pending or 0)
-        end)
-    end, { ok = "IGUI_MVM_Btn_Import" })
-end
-
--- 身分匯入：向伺服器要帳號清單（requestUsers 需 SeeNetworkUsers：RequestNetworkUsersPacket.java:15；沒有能力送出，
--- 伺服器會記成越權封包：PacketTypes.java:294-306，所以先在本機擋），收到後只取 isInWhitelist 的帳號。不在 whitelist 的列是在線的
--- 分割畫面／改名名字，封包配的是該連線的 SteamID（NetworkUsersPacket.java:35-47）。原版管理面板同樣讀 getUsers（ISUsersList.lua:156,268,376）
-local USERS_WAIT_MS = 30000
-function FleetWindow:onImportIdentity()
-    local p = getSpecificPlayer(0)
-    local role = p and p:getRole()
-    if not (role and role:hasCapability(Capability.SeeNetworkUsers)) then return self:say("IGUI_MVM_IdentityNeedUsers") end
-    self:confirm("IGUI_MVM_ConfirmImportIdentity", nil, function(w)
-        w.wantUsersAt = getTimestampMs()
-        requestUsers()
-    end, { ok = "IGUI_MVM_Btn_Import" })
-end
-
--- 事件是全域的（原版管理面板也會要清單）：只接自己 30 秒內要的那一次
-local function onUsersReceived()
-    local w = FleetWindow.instance
-    if w == nil or w.wantUsersAt == nil then return end
-    local asked = w.wantUsersAt
-    w.wantUsersAt = nil
-    if getTimestampMs() - asked > USERS_WAIT_MS then return end
-    local rows, users = {}, getUsers()
-    for i = 0, users:size() - 1 do
-        local u = users:get(i)
-        if u:isInWhitelist() then
-            local sid = u:getSteamid()
-            if type(sid) ~= "string" or sid:match("^7656119%d%d%d%d%d%d%d%d%d%d$") == nil then sid = "" end
-            rows[#rows + 1] = { u = u:getUsername(), s = sid }
-        end
-    end
-    w:adminSend("adminIdentity", { op = "IMPORT", rows = rows }, function(ack)
-        return getText("IGUI_MVM_IdentityImported", ack.bound or 0, ack.conflicts or 0, ack.reserved or 0, ack.missing or 0)
-    end)
-end
-Events.OnNetworkUsersReceived.Add(onUsersReceived)
-
--- 衝突改綁：確認框列出前 10 個帳號
-function FleetWindow:onRebindIdentity()
-    local b = self:bucket()
-    local names = b and b.identityConflicts or {}
-    if #names == 0 then return end
-    local shown = {}
-    for i = 1, math.min(#names, 10) do shown[i] = names[i] end
-    local list = table.concat(shown, ", ") .. (#names > 10 and ", ..." or "")
-    self:confirm("IGUI_MVM_ConfirmRebindIdentity", { #names, list }, function(w)
-        w:adminSend("adminIdentity", { op = "REBIND" }, function(ack) return getText("IGUI_MVM_IdentityRebound", ack.rebound or 0) end)
-    end, { ok = "IGUI_MVM_Btn_Rebind", danger = true })
-end
-
 function FleetWindow:onSlots()
     if MVM.BillingWindow then MVM.BillingWindow.open() else self:say("IGUI_MVM_NeedFramework") end
 end
@@ -1873,13 +1275,6 @@ function FleetWindow:onGuardSlots()
     if MVM.BillingWindow then MVM.BillingWindow.open(MVM.GUARD_PRODUCT) else self:say("IGUI_MVM_NeedFramework") end
 end
 
-function FleetWindow:onPaidSlots()
-    if MVM.PaidSlotsWindow then MVM.PaidSlotsWindow.open(self.win, MVM.ECON_PRODUCT) else self:say("IGUI_MVM_NeedFramework") end
-end
-
-function FleetWindow:onPaidGuard()
-    if MVM.PaidSlotsWindow then MVM.PaidSlotsWindow.open(self.win, MVM.GUARD_PRODUCT) else self:say("IGUI_MVM_NeedFramework") end
-end
 
 -- -------------------------------------------------------------- 外觀視窗 ---
 -- 每台車在地圖上的圖示、顏色與大小，只存在本機（MVM.Appearance）。車型圖示、色盤與滑桿需要框架 rev 9
