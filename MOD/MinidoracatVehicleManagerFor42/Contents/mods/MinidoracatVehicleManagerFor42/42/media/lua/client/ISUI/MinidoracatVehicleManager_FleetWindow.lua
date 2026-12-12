@@ -1223,7 +1223,10 @@ function FleetWindow:layoutDetail()
         -- 頁尾右側兩行：放不下就換行；越權中第二行讓給越權提示，說明截成一行
         local s, fw = getText("IGUI_MVM_Disclosure_" .. mode), self.body.width - self.detailX - PAD
         self.disclosureMode, self.disclosure = mode, s
-        self.disclosureLines, self.disclosureFit = UI.Text.wrap(s, fw, FS), fit(s, fw)
+        local dl = UI.Text.wrap(s, fw, FS)
+        -- 超過兩行：第二行接上其餘並截字（不無聲丟掉後半）
+        if #dl > 2 then dl = { dl[1], fit(table.concat(dl, " ", 2), fw) } end
+        self.disclosureLines, self.disclosureFit = dl, fit(s, fw)
     end
     for _, c in ipairs(self.detailControls) do c:setVisible(false) end
     self.headings, self.lines = {}, {}

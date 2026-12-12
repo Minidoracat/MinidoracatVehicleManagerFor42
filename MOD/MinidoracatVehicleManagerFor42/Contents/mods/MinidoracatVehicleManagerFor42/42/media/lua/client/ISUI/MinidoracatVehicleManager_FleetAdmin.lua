@@ -498,7 +498,7 @@ function FW:onGuardMode(button)
     if n == cur then return end
     local slots = n == MVM.GUARD.SLOTS and (b and b.adminGuardSlots or MVM.guardSlotsDefault()) or nil
     self:confirm("IGUI_MVM_ConfirmGuardMode_" .. n, slots, function(w)
-        w:adminSend("adminSetGuardMode", { mode = n }, function(ack)
+        w:adminSend("adminSetGuardMode", { mode = n, expected = b and b.adminGuardMode }, function(ack)
             return getText("IGUI_MVM_GuardModeSaved", getText("IGUI_MVM_GuardMode_" .. tostring(ack.mode or n)))
         end)
     end, { ok = "IGUI_MVM_Btn_SetGuardMode", okArg = getText("IGUI_MVM_GuardMode_" .. n), danger = n == MVM.GUARD.OFF })

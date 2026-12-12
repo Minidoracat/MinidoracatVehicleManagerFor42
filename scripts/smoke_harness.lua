@@ -3738,9 +3738,9 @@ do -- 名額合窗：開另一個商品只切分頁，原 pane 的確認頁、�
     end
     local econ, guard = pane(MVM.ECON_PRODUCT), pane(MVM.GUARD_PRODUCT)
     econ.body.shown = true
-    local selected, hidden
+    local selected, hidden, tabsOn
     local shell = { active = econ, win = { setVisible = function() end, bringToTop = function() end },
-        tabs = { setSelected = function(_, id) selected = id end,
+        tabs = { setSelected = function(_, id) selected = id end, setEnabled = function(_, on) tabsOn = on end,
             setItemVisible = function(_, id, v) if id == MVM.GUARD_PRODUCT then hidden = not v end end } }
     econ.shell, guard.shell = shell, shell
     local saved = { BW.shell, BW.instances, BW.instance, BW.new, MVM.guardModeFor }
@@ -3758,11 +3758,16 @@ do -- 名額合窗：開另一個商品只切分頁，原 pane 的確認頁、�
     guard.sheet = { kind = "renew" }
     -- 停車保全不走付費名額：防破壞分頁藏起來，正開著就切回綁定名額（確認頁照樣留著）
     MVM.guardModeFor = function() return MVM.GUARD.OFF end
+    -- 付款等回覆時分頁列鎖住（結果只寫進這一頁）；回覆到了再開
+    guard.busy = "purchase"
+    guard:tick()
+    local locked = tabsOn == false
+    guard.busy = nil
     guard:tick()
     local back = hidden and shell.active == econ and BW.instance == econ and guard.sheet ~= nil and econ.sheet ~= nil
     BW.shell, BW.instances, BW.instance, BW.new, MVM.guardModeFor = saved[1], saved[2], saved[3], saved[4], saved[5]
-    check(built == 0 and kept and switched and reopened and back,
-        "名額合窗：開另一個商品只切分頁、不動原 pane 的確認頁與付款鎖；再開同一個才回總覽；防破壞分頁隱藏時切回綁定名額")
+    check(built == 0 and kept and switched and reopened and back and locked and tabsOn == true,
+        "名額合窗：開另一個商品只切分頁、不動原 pane 的確認頁與付款鎖；再開同一個才回總覽；防破壞分頁隱藏時切回綁定名額；付款等回覆時鎖分頁列")
 end
 do -- 租用確認頁在窄視窗（長語言、大字級）不超出內容寬：開關標籤只放短句，每期金額另起一行換行
     local savedTM = getTextManager
@@ -7122,6 +7127,9 @@ local m = cmd(ADM, "adminSetGuardMode", { mode = MVM.GUARD.ALL })
 check(m.ok and m.mode == MVM.GUARD.ALL and SB.ParkedGuard == MVM.GUARD.ALL and SBOX.file.ParkedGuard == MVM.GUARD.ALL
     and lastOf(ST, "sandboxSync").parkedGuard == MVM.GUARD.ALL and lastOf(ST, "sandboxSync").guardSlots == 1
     and GH.logged(l1, "ADMIN_GUARD", "MODE 3->2", "sadm"), "管理員改保全模式：存沙盒檔、廣播 sandboxSync（parkedGuard／guardSlots）、稽核")
+check(cmd(ADM, "adminSetGuardMode", { mode = MVM.GUARD.OFF, expected = MVM.GUARD.SLOTS }).reason == "SETTING_CHANGED"
+    and SB.ParkedGuard == MVM.GUARD.ALL and cmd(ADM, "adminSetGuardMode", { mode = MVM.GUARD.ALL, expected = MVM.GUARD.ALL }).ok,
+    "保全模式帶確認框上的舊值：別的管理員先改了就回 SETTING_CHANGED、不寫入；舊值相符照常")
 check(cmd(ADM, "adminSetGuardSlots", { amount = 21 }).reason == "BAD_ARGS", "免費保全名額只收 0..20")
 local s = cmd(ADM, "adminSetGuardSlots", { amount = 4 })
 check(s.ok and s.amount == 4 and SB.GuardSlotsPerPlayer == 4 and SBOX.file.GuardSlotsPerPlayer == 4

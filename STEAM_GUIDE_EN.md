@@ -133,8 +133,8 @@ Set by admins:
 [/list]
 [h3]Viewing and managing[/h3]
 [list]
-[*] [b]See[/b]: your cars, cars shared with you and where they were last seen. Cars that need attention (locked, lost, faction sharing paused) are colored in the list, and their details say why at the top.
-[*] [b]Copy coordinates[/b]: click the coordinates in vehicle details to copy them and paste them to others.
+[*] [b]See[/b]: your cars, cars shared with you and where they were last seen. Cars that need attention (locked by an ended rental, quarantined, waiting to be unclaimed) are colored in the list; a locked car's details say why at the top.
+[*] [b]Copy coordinates[/b]: press "Copy coordinates" next to the coordinates in vehicle details to paste them to others.
 [*] [b]Actions[/b]: rename, manage sharing, transfer or unclaim. Buttons that can't be undone are at the bottom and ask first; a notice tells you what was done.
 [*] [b]Choose guarded cars[/b]: when the server uses guard slots, choose which cars have damage guard in their details (see "Damage guard").
 [/list]
@@ -219,7 +219,7 @@ In MiniMap's Map Display Settings (the minimap's gear), the Vehicle Manager cate
 {{img:09-admin-en.jpg}}
 [h3]Admin tab[/h3]
 [list]
-[*] [b]Two pages[/b]: "Players & vehicles" and "Server settings"; "Override: use any vehicle" stays at the top of both.
+[*] [b]Two pages[/b]: "Players & vehicles" and "Server settings"; the "Admin override" switch stays at the top of both.
 [*] [b]Player list[/b]: players with their claimed count and limit; click a player to expand their cars, or filter to "Needs attention" or "Rent-locked". Cars locked by an ended rental show "Locked", and their details show when the grace or keep period ends; for a car that isn't here right now (carried on a trailer), check its details for the lock.
 [*] [b]Per player[/b]: adjust their basic slots, or unclaim a problem vehicle as admin (the owner is notified).
 [*] [b]Delete vehicle[/b]: "Delete (admin)" in vehicle details removes a loaded car (a player is nearby) together with everything in it and any animals it carries; the claim ends, the slot frees up and the owner is notified. If the car isn't loaded, go there first. A car that isn't here right now (carried on a trailer) has no delete button: to delete it, unload it first and wait until it no longer shows "not here right now" and the delete button appears (unclaiming only frees the slot; the car stays on the trailer). You can't delete it while someone is in it or in its Project RV Interior room (including someone who logged out there; the message names them), or while it's a trailer still carrying a vehicle. Once the server sees the guest die or come back outside the room, you can delete it. Other vehicle-interior mods aren't checked, so make sure nobody is inside first. Room records left before this version, or where the server never saw the guest leave, still block. In those cases, or if the named player won't come back, and the room is surely empty: turn admin override on, remove the vehicle with the vanilla remove-vehicle option, then press "Unclaim (admin)". Every deletion is logged.
@@ -237,7 +237,7 @@ Edited right on the Admin tab's "Server settings" page; these are the same setti
 [h3]Override: use any vehicle[/h3]
 [list]
 [*] [b]Default[/b]: admins are blocked like any other player.
-[*] [b]Turn it on[/b]: "Override: use any vehicle" at the top of the Admin tab lets you use someone else's car.
+[*] [b]Turn it on[/b]: "Admin override" at the top of the Admin tab lets you use someone else's car.
 [*] [b]Logged[/b]: every use is logged.
 [*] [b]Red frame[/b]: the steering wheel icon in the family toolbar gets a red frame while it's on.
 [*] [b]Turns off automatically[/b]: when you log in again or the server restarts.
@@ -304,7 +304,7 @@ MVCK public permissions become "Share with everyone":
 [h3]I'm an admin. Why can't I open other players' cars?[/h3]
 [list]
 [*] By default admins are blocked like any other player.
-[*] Turn on "Override: use any vehicle" in the Admin tab of the fleet window; every use is logged.
+[*] Turn on "Admin override" in the Admin tab of the fleet window; every use is logged.
 [/list]
 [h3]Does it work without MiniMap?[/h3]
 [list]

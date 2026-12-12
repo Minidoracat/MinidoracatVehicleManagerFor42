@@ -529,7 +529,7 @@ local SCHEMA = {
     adminPaidSlots = { op = "paidOp", ["values?"] = "paidPlan", ["expectedRevision?"] = "revision", ["reason?"] = "text",
         ["product?"] = "product" },
     setGuard = { expectedOid = "uuid", enabled = "bool" },
-    adminSetGuardMode = { mode = "guardMode" },
+    adminSetGuardMode = { mode = "guardMode", ["expected?"] = "guardMode" },
     adminSetGuardSlots = { amount = "defaultAmount", ["expected?"] = "setting" }, -- 同沙盒 GuardSlotsPerPlayer 範圍 0..20
     adminSetGuardQuota = { usernames = "users", amount = "amount" },
     noticesRead = { upToMs = "ms" },
@@ -1000,6 +1000,7 @@ end
 H.adminSetGuardMode = function(player, who, a)
     if not O.isAdmin(player) then return fail("NOT_ADMIN") end
     local old = MVM.guardMode()
+    if a.expected ~= nil and a.expected ~= old then return fail("SETTING_CHANGED") end
     if not saveSandbox(GUARD_MODE_OPTION, a.mode, old) then return fail("SAVE_FAILED") end
     O.audit("WARN", "ADMIN_GUARD", { actor = who, role = "ADMIN", reason = "MODE " .. tostring(old) .. "->" .. a.mode })
     return { ok = true, mode = a.mode }

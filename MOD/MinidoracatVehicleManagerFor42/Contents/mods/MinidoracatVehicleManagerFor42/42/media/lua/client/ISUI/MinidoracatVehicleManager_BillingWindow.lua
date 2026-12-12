@@ -744,6 +744,8 @@ end
 
 -- 資料換了（Economy 快取的權益、車隊快照的名額、管理員清單）才重排；剩餘時間每分鐘重算一次
 function W:tick()
+    -- 報價或付款等回覆時鎖住分頁列：結果只寫進這一頁，切走就看不到
+    self.shell.tabs:setEnabled(self.busy ~= "quote" and self.busy ~= "purchase")
     local b, q = counts(self)
     -- 防破壞分頁只在停車保全走付費名額時出現；藏起來時正開著就切回綁定名額
     local guard = MVM.guardModeFor(b) == MVM.GUARD.SLOTS
