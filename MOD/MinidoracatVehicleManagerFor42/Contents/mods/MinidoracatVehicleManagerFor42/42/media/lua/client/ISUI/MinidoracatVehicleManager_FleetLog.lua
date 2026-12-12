@@ -113,14 +113,15 @@ function FW:onLogMap()
 end
 
 -- 「紀錄」分頁打開時（全部、沒有搜尋字）：已讀到最新一則（伺服器時間；合併的通知會更新最後一則的時間）。同一個時間只送一次，
--- ACK 成功才改本機的已讀時間（不樂觀更新）。背景回報不經 self:send：不佔處理中、不停用按鈕、不跳通知
+-- ACK 成功才改本機的已讀時間（不樂觀更新）；沒送出去（C.request 回 false）就清掉記號，下次重排再送（ACK 失敗不重送：
+-- 重排會再觸發，變成迴圈）。背景回報不經 self:send：不佔處理中、不停用按鈕、不跳通知
 function FW:markNoticesRead(b)
     local list = b and b.notices or {}
     local t = list[#list] and list[#list].t or 0
     if t <= (b and b.noticeRead or 0) or t == self.readSent then return end
     self.readSent = t
-    C.request(getSpecificPlayer(0), "noticesRead", { upToMs = t }, function(ack)
+    if not C.request(getSpecificPlayer(0), "noticesRead", { upToMs = t }, function(ack)
         if ack.ok and (b.noticeRead or 0) < t then b.noticeRead = t end
         self.dirty = true
-    end)
+    end) then self.readSent = nil end
 end

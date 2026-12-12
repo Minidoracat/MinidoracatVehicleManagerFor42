@@ -724,6 +724,12 @@ check(cmd(B, "leaveShared", { expectedOid = r.oid }).ok and not O.canUse(B, car,
 local fac = newFaction("Wolves", "alice", { "carol" })
 check(cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = MVM.ACTIONS.CARGO }).ok, "開陣營共享")
 check(O.canUse(Cp, car, "CARGO") and not O.canUse(Cp, car, "DRIVE") and not O.canUse(D, car, "CARGO"), "陣營成員只得 CARGO，非成員拒")
+check(cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true,
+        actionBits = MVM.ACTIONS.CARGO + MVM.ACTIONS.DRIVE, expectedFaction = "Bears" }).reason == "STALE_TARGET"
+    and not O.canUse(Cp, car, "DRIVE")
+    and cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = MVM.ACTIONS.CARGO,
+        expectedFaction = "Wolves" }).ok and O.canUse(Cp, car, "CARGO"),
+    "分享頁寫的陣營不是車主現在的陣營：回 STALE_TARGET、權限不變；名字相符照常套用")
 fac.owner = "dave"; fac.members = { "carol", "alice" }
 check(not O.canUse(Cp, car, "CARGO") and r.factionState == "SUSPENDED", "換 leader → SUSPENDED")
 fac.owner = "alice"; fac.members = { "carol" }
@@ -953,6 +959,12 @@ do
         and count(ALI, "fleetSnapshot") == aliSnaps + 1 and lastOf(ALI, "fleetSnapshot").releaseDays == 45
         and logged(n0, "ADMIN_RELEASE_DAYS", "0->45", "admin"),
         "管理員改閒置天數：寫入並存檔、同步客戶端沙盒（含名額）、重送快照帶新天數、稽核舊值→新值")
+    n0 = #logLines
+    check(cmd(ADMQ, "adminSetReleaseDays", { amount = 10, expected = 30 }).reason == "SETTING_CHANGED" and SB.InactivityReleaseDays == 45
+        and not logged(n0, "ADMIN_RELEASE_DAYS") and cmd(ADMQ, "adminSetDefaultQuota", { amount = 1, expected = 99 }).reason == "SETTING_CHANGED"
+        and SB.ClaimsPerPlayer == 3 and cmd(ADMQ, "adminSetReleaseDays", { amount = 10, expected = "45" }).reason == "BAD_ARGS"
+        and cmd(ADMQ, "adminSetReleaseDays", { amount = 45, expected = 45 }).ok,
+        "確認框寫的舊值和伺服器現在的不同（別的管理員先改了）：回 SETTING_CHANGED、不寫入；舊值相符照常")
     cmd(ADMQ, "adminList", {}, false)
     check(lastOf(ADMQ, "adminSnapshot").releaseDays == 45, "管理員總表回報目前的閒置天數")
     SB.InactivityReleaseDays = 60
@@ -1839,9 +1851,10 @@ do -- 改版契約：分享頁草稿只屬於一台車、紀錄篩選與自動�
         and args.actionBits == A.DRIVE + A.CARGO, "分享送出：玩家 addMember，車與 epoch 只取草稿")
     cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "edit", target = "player", user = "bob" }, A.DRIVE, "carol")
     check(cmd == "addMember" and args.username == "bob", "編輯玩家的分享：帳號取草稿，不取帳號欄")
-    cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "faction" }, A.FUEL, nil)
-    check(cmd == "setFactionShare" and args.enabled == true and args.expectedEpoch == "e1" and args.actionBits == A.FUEL,
-        "分享送出：陣營 setFactionShare enabled，帶 epoch")
+    cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "faction", faction = "North" }, A.FUEL, nil)
+    check(cmd == "setFactionShare" and args.enabled == true and args.expectedEpoch == "e1" and args.actionBits == A.FUEL
+        and args.expectedFaction == "North" and FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "faction" }, A.FUEL, nil) == nil,
+        "分享送出：陣營 setFactionShare enabled，帶 epoch 與畫面上的陣營名；沒有陣營不送")
     cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "public" }, 255, nil)
     check(cmd == "setPublicShare" and args.actionBits == MVM.PUBLIC_MASK and args.expectedOid == "a",
         "分享送出：所有人只帶允許公開的權限（255 → 31）")
@@ -1860,10 +1873,33 @@ do -- 改版契約：分享頁草稿只屬於一台車、紀錄篩選與自動�
     check(FU.shareSync({ oid = "a", epoch = "e0", mode = "new", target = "player" }, rows) == "close",
         "分享草稿：epoch 換了（見證重發、管理員啟用）就關頁")
     check(FU.shareSync(editBob, { a = { oid = "a", role = "MEMBER", epoch = "e1" } }) == "close", "分享草稿：已不是車主就關頁")
+    car.state = "RELEASED"
+    local released = FU.shareSync(editBob, rows)
+    car.state = "QUARANTINED"
+    local quarantined = FU.shareSync(editBob, rows)
+    car.state = "PENDING_RELEASE"
+    check(released == "close" and quarantined == "close" and FU.shareSync(editBob, rows) == nil,
+        "分享草稿：被解除或隔離（伺服器不再收分享指令）就關頁；待解除照舊")
+    car.state = "ACTIVE"
+    local editNorth = { oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "North" }
+    local pausedSync = FU.shareSync(editNorth, rows)
+    car.factionState = nil
     check(FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "player", user = "carol" }, rows) == "new"
         and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "public" }, rows) == "new"
-        and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "faction" }, rows) == nil,
-        "分享草稿：編輯的對象已不在名單就轉新增，還在就照舊")
+        and pausedSync == "new" and FU.shareSync(editNorth, rows) == nil
+        and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "South" }, rows) == "new",
+        "分享草稿：編輯的對象已不在名單（陣營暫停或換了名也算）就轉新增，還在就照舊")
+    local tn = FU.shareTargets(car)[1]
+    car.factionState = "SUSPENDED"
+    local tp = FU.shareTargets(car)[1]
+    check(FU.shareEditable(tn, "North") and not FU.shareEditable(tn, "South") and not FU.shareEditable(tn, nil)
+        and not FU.shareEditable(tp, "North") and FU.shareEditable(FU.shareTargets(car)[2], nil),
+        "陣營列只在車主現在就在那個陣營、而且沒暫停時能編輯；玩家列照常能編輯")
+    check(FU.memberBits(car, "bob") == 3 and FU.memberBits(car, "carol") == 0 and FU.memberBits(nil, "bob") == 0,
+        "新增分享填到現有成員：拿得到他現在的權限（摘要與按鈕照編輯寫）")
+    check(FU.canShare(car) and not FU.canShare({ role = "OWNER", state = "QUARANTINED" })
+        and not FU.canShare({ role = "MEMBER", state = "ACTIVE" }) and not FU.canShare(nil),
+        "管理分享只給自己的、可授權且不是隔離中的車（同伺服器 ownManageable）")
 
     check(FU.keepIndex({ { oid = "x" } }, "a", { oid = "a" }) == nil and FU.keepIndex({ { oid = "x" } }, "a", nil) == 1
         and FU.keepIndex({ { oid = "x" }, { oid = "a" } }, "a", { oid = "a" }) == 2,
@@ -1884,8 +1920,11 @@ do -- 改版契約：分享頁草稿只屬於一台車、紀錄篩選與自動�
     local sub, token = FU.rowSub({ state = "ACTIVE", lock = { kind = "RENT" }, name = "x", script = "Base.CarNormal" }, nowMs)
     check(token == "errorText" and sub:find("IGUI_MVM_State_LOCKED", 1, true) == 1
         and select(2, FU.rowSub({ state = "ACTIVE", name = "", script = "Base.CarNormal" }, nowMs)) == "textMuted"
+        and select(2, FU.rowSub({ state = "QUARANTINED", name = "", script = "Base.CarNormal" }, nowMs)) == "errorText"
+        and select(2, FU.rowSub({ state = "PENDING_RELEASE", name = "", script = "Base.CarNormal" }, nowMs)) == "accent"
+        and select(2, FU.rowSub({ state = "RELEASED", name = "", script = "Base.CarNormal" }, nowMs)) == "textMuted"
         and FU.rowSub({ state = "ACTIVE", name = "x", script = "Base.CarNormal" }, nowMs):find("IGUI_MVM_Sep", 1, true) ~= nil,
-        "清單副標：租用鎖定用錯誤色、其餘淡色；改過名的接原始車名")
+        "清單副標：異常狀態直接標色（隔離、租用鎖定錯誤色，待解除強調色）、其餘淡色；改過名的接原始車名")
 
     check(FU.settingDanger("QUOTA", 3, 2) and not FU.settingDanger("QUOTA", 3, 4) and FU.settingDanger("GUARD_SLOTS", 2, 1)
         and FU.settingDanger("RELEASE_DAYS", 0, 30) and FU.settingDanger("RELEASE_DAYS", 30, 10)
@@ -3450,7 +3489,7 @@ check(fxs[1] == 300 and frows[1] == 0 and fxs[2] == 200 and frows[2] == 1 and fx
 local savedUI, savedPanel, savedFont, savedCore = MinidoracatUI, ISPanel, UIFont, getCore
 getCore = function() return { getScreenWidth = function() return 1920 end } end
 local savedWindow, savedBillingUI = MVM.BillingWindow, MVM.BillingUI
-MinidoracatUI = { v1 = { API_MAJOR = 1, API_REVISION = 7,
+MinidoracatUI = { v1 = { API_MAJOR = 1, API_REVISION = 12,
     CAPABILITIES = { window = true, controls = true, dialog = true },
     Theme = { create = function(options) return options end },
     Dialog = { show = function(opts) return opts end } } }
@@ -3459,14 +3498,20 @@ UIFont = { Small = 1, Medium = 2, Large = 3 }
 isClient = function() return true end
 assert(loadfile(MEDIA .. "/client/ISUI/MinidoracatVehicleManager_BillingWindow.lua"))()
 isClient = function() return false end
--- 設定視窗用到 rev 11 的 Button:setActive：框架較舊時不建視窗，名額視窗的管理員入口改說明要更新框架
+-- 設定視窗用到 rev 11 的 Button:setActive、rev 16 的 TextField:setInvalid：框架較舊或沒有欄位錯誤框時不建視窗，
+-- 名額視窗的管理員入口改說明要更新框架
 local savedPaid = MVM.PaidSlotsWindow
 MVM.PaidSlotsWindow = nil
-MinidoracatUI.v1.API_REVISION = 10
+MinidoracatUI.v1.API_REVISION = 15
+MinidoracatUI.v1.CAPABILITIES.textFieldInvalid = true
 isClient = function() return true end
 assert(loadfile(MEDIA .. "/client/ISUI/MinidoracatVehicleManager_PaidSlotsWindow.lua"))()
 local rev10 = MVM.PaidSlotsWindow
-MinidoracatUI.v1.API_REVISION = 11
+MinidoracatUI.v1.API_REVISION = 16
+MinidoracatUI.v1.CAPABILITIES.textFieldInvalid = false
+assert(loadfile(MEDIA .. "/client/ISUI/MinidoracatVehicleManager_PaidSlotsWindow.lua"))()
+rev10 = rev10 or MVM.PaidSlotsWindow
+MinidoracatUI.v1.CAPABILITIES.textFieldInvalid = true
 assert(loadfile(MEDIA .. "/client/ISUI/MinidoracatVehicleManager_PaidSlotsWindow.lua"))()
 isClient = function() return false end
 local rev11 = MVM.PaidSlotsWindow
@@ -3474,7 +3519,7 @@ MVM.PaidSlotsWindow = nil
 local adminProbe = setmetatable({}, MVM.BillingWindow)
 adminProbe:onAdmin()
 check(rev10 == nil and rev11 ~= nil and adminProbe.message == "IGUI_MVM_NeedFramework" and adminProbe.messageToken == "errorText",
-    "設定視窗需要框架 rev 11：rev 10 不建視窗，入口按下說明要更新框架")
+    "設定視窗需要框架 rev 16＋textFieldInvalid：rev 15 或沒有該能力不建視窗，入口按下說明要更新框架")
 do -- 設定視窗捲動：內容高於可視就捲、只顯示完整在可視範圍的控制項、輸入框停到畫面外並放掉鍵盤、頁尾不捲
     local function ctl(y, entry)
         local c = { contentY = y, contentX = 20, height = 30, x = 20, visible = true }
@@ -3513,7 +3558,7 @@ end
 do -- 手把開窗：GET 回來第一次排出表單後落到第一個目標，只落一次；不是手把就不落
     local focused
     local v1 = MinidoracatUI.v1
-    v1.API_REVISION, v1.CAPABILITIES.focus = 11, true
+    v1.API_REVISION, v1.CAPABILITIES.focus = 16, true
     v1.Focus = { holdsJoypad = function(win) return win.joy end,
         focusControl = function(c, ring) focused = { c = c, ring = ring } end,
         onFocus = function(root) focused = { root = root } end }
@@ -3652,7 +3697,7 @@ do -- 套用前試算：同一個視窗換成複核頁；暫停 > 0 時先寫張
     C0.request, getSpecificPlayer = realReq, realPlayer
 end
 MVM.PaidSlotsWindow = savedPaid
-MinidoracatUI.v1.API_REVISION = 7
+MinidoracatUI.v1.API_REVISION = 12
 local w = setmetatable({ live = true, env = { ok = true, entitlement = {}, plan = {} } }, MVM.BillingWindow)
 do -- 名額合窗：開另一個商品只切分頁，原 pane 的確認頁、付款鎖、處理中與訊息留著；再開同一個作用中的 pane 才回總覽
     local BW = MVM.BillingWindow
@@ -4960,6 +5005,14 @@ send(ST, "vehicle", "setHSV", args1({ h = 0, s = 0, v = 0 })(pv))
 local hsv = lastOf(ST, "enforcement")
 check(hsv and hsv.action == "CMD:vehicle.setHSV" and hsv.need == "REPAIR" and hsv.owner == rp.ownerUser and hsv.owner ~= nil,
     "防火牆拒絕通知帶缺的權限（vehicle.setHSV＝REPAIR）與車主")
+do
+    local x0 = ST.x
+    ST.x = x0 + 50
+    local far = CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid)
+    ST.x = x0
+    check(far == nil and CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid) == rp.ownerUser and CG.ownerFor(ST, "TOO_FAR", rp.oid) == nil
+        and CG.ownerFor(ST, "NOT_AUTHORIZED", nil) == nil, "被擋提示只在人在車旁、而且是權限不足時寫出車主")
+end
 grant(MVM.ACTIONS.TOW)
 local towImpulse = send(MB, "W900", "moveVehicleImpulse", { vehicle = pv.id }).hit ~= nil
 rp.grants = {}
@@ -6363,6 +6416,54 @@ do
     f.share = nil
     f:rebuild()
     check(f.selectedOid == "a" and f.share == nil, "清單重建：分享頁沒開時照舊改選")
+end
+
+-- 分享頁「目前分享給」：框架按鈕以 onclick(btn.target, btn) 回呼，停止鈕的 target 必須還是視窗（三種停止都要送得出去）；
+-- 暫停的陣營列沒有編輯鈕，切到陣營分頁是新增；車主現在就在那個陣營才直接編輯
+do
+    local saved2 = { tm = getTextManager, fac = Faction, sp = getSpecificPlayer }
+    isClient = function() return true end
+    assert(loadfile(MEDIA .. "/client/ISUI/MinidoracatVehicleManager_FleetShare.lua"))()
+    isClient = function() return false end
+    getTextManager = function() return { MeasureStringX = function(_, _, s) return #s * 7 end } end
+    Faction = { getPlayerFaction = function() return { getName = function() return "North" end } end }
+    getSpecificPlayer = function() return {} end
+    local W2 = MVM.FleetWindow
+    local f = setmetatable({ innerW = 400, ch = 24, fh = 14, y = 0, lines = {}, headings = {} }, W2)
+    local function ctl()
+        local c = { width = 60, visible = false, target = f }
+        function c:setX(x) self.x = x end
+        function c:setY(y) self.y = y end
+        function c:setVisible(v) self.visible = v end
+        function c:setTooltip(t) self.tip = t end
+        return c
+    end
+    local function shareRow(stop) local r = { edit = ctl(), stop = ctl() }; r.stop.onclick = stop; return r end
+    f.publicRow, f.factionRow, f.memberRows = shareRow(W2.onPublicOff), shareRow(W2.onFactionOff), { shareRow(W2.onRemoveMember) }
+    f.heading = function() end
+    local car = { oid = "a", role = "OWNER", state = "ACTIVE", epoch = "e1", publicBits = MVM.ACTIONS.PASSENGER,
+        grants = { { user = "bob", bits = 3 } }, factionShare = true, factionName = "North", factionState = "SUSPENDED", factionActionBits = 1 }
+    f:layoutShareTargets(car)
+    local stops = {}
+    f.share = { oid = "a", epoch = "e1", mode = "new", target = "player", bits0 = 0 }
+    f.stopShare = function(_, target, user, _, command, args) stops[#stops + 1] = { target = target, user = user, command = command, args = args } end
+    for _, r in ipairs({ f.publicRow, f.factionRow, f.memberRows[1] }) do r.stop.onclick(r.stop.target, r.stop) end
+    check(#stops == 3 and stops[1].command == "setPublicShare" and stops[2].command == "setFactionShare" and stops[2].args.enabled == false
+        and stops[3].command == "removeMember" and stops[3].user == "bob",
+        "分享頁停止鈕：框架回呼的接收者仍是視窗，所有人、陣營、成員三種停止都送得出去")
+    check(f.factionRow.stop.visible and not f.factionRow.edit.visible and f.memberRows[1].edit.visible and f.publicRow.edit.visible,
+        "暫停的陣營列只有停止、沒有編輯；其他列照常有編輯")
+    f.bucket = function() return { rows = { a = car } } end
+    f.setChecks = function(self, bits) self.bits = bits end
+    f.checkedBits = function(self) return self.bits or 0 end
+    f.layoutDetail = function() end
+    f:onShareTarget("faction")
+    local pausedNew = f.share.mode == "new" and f.share.faction == nil
+    car.factionState = nil
+    f:onShareTarget("faction")
+    check(pausedNew and f.share.mode == "edit" and f.share.faction == "North" and f.bits == 1,
+        "切到陣營分頁：暫停中是新增（不預填、不編輯舊陣營）；車主現在就在那個陣營才直接編輯")
+    getTextManager, Faction, getSpecificPlayer = saved2.tm, saved2.fac, saved2.sp
 end
 
 MinidoracatUI, ISPanel, UIFont, getCore, ISLayoutManager, PZAPI = saved.UI, saved.panel, saved.font, saved.core, saved.layout, saved.pzapi

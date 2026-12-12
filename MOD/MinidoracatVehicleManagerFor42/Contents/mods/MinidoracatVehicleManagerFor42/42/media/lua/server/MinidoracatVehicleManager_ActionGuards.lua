@@ -93,11 +93,11 @@ local function pushback(spec, a, vehicle, part)
     end
 end
 
--- need＝被擋的動作碼（玩家端提示「需要哪項權限」）；owner＝車主帳號，見證的 part modData 本來就帶給右鍵顯示
+-- need＝被擋的動作碼（玩家端提示「需要哪項權限」）；owner＝車主帳號（CommandGate.ownerFor）
 local function enforce(player, action, reason, oid, need)
     if player and instanceof(player, "IsoPlayer") then
-        local rec = oid and O.state() and O.state().recordsByOid[oid]
-        S.send(player, "enforcement", { action = action, reason = reason, oid = oid, need = need, owner = rec and rec.ownerUser })
+        S.send(player, "enforcement", { action = action, reason = reason, oid = oid, need = need,
+            owner = MVM.CommandGate.ownerFor(player, reason, oid) })
     end
 end
 
@@ -559,13 +559,13 @@ local function occupantCheck(player, t)
     -- （車主自己被擋〔租用鎖定〕不通知）。解開後就不再拖著，同一次拖掛只會通知一次
     local towed = seat == 0 and v:getVehicleTowing() or nil
     if towed ~= nil then
-        local tok, _, trec = O.canUse(player, towed, "TOW", { silent = true })
+        local tok, treason, trec = O.canUse(player, towed, "TOW", { silent = true })
         if trec ~= nil and not tok then
             local who = O.principal(player)
             v:breakConstraint(true, false)
             O.audit("WARN", "DENY", { actor = who, role = "TOW", oid = trec.oid, owner = trec.ownerUser,
                 reason = "TOW_DETACHED" })
-            enforce(player, "TOW", "NOT_AUTHORIZED", trec.oid, "TOW")
+            enforce(player, "TOW", treason or "NOT_AUTHORIZED", trec.oid, "TOW")
             if trec.ownerUser and trec.ownerUser ~= who then
                 S.notify(trec.ownerUser, { key = "IGUI_MVM_Notice_TowDetached", oid = trec.oid, who = who, bad = true })
             end

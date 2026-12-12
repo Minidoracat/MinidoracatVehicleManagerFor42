@@ -342,6 +342,15 @@ function CG.within(o, x, y, z, d)
 end
 local function near(p, o, d) return CG.within(o, p:getX(), p:getY(), p:getZ(), d) end
 
+-- 被擋提示（enforcement）裡的車主帳號：只在權限不足、而且人就在那台車旁邊時給（同走到車旁右鍵看得到的），其餘回 nil
+function CG.ownerFor(player, reason, oid)
+    local O = MVM.Own
+    if reason ~= "NOT_AUTHORIZED" or oid == nil or O.state() == nil then return nil end
+    local rec = O.state().recordsByOid[oid]
+    local v = rec and O.findLoaded(rec)
+    return v and near(player, v, CG.NEAR) and rec.ownerUser or nil
+end
+
 -- 回 allow, reason, oid, quiet, need（quiet＝目標表要求權限不足時不提示送指令的人；need＝權限不足時缺的第一個動作碼）
 function CG.decide(rule, module, command, player, args)
     local O = MVM.Own
@@ -404,16 +413,15 @@ function CG.neutralize(module, args)
 end
 
 -- guard：武器打車被擋（砸窗、CG.onHit）時這台車是否在停車保全布防中（客戶端據此顯示「保全擋下」或「別人的車」）。
--- need＝缺的動作碼、owner＝車主帳號（見證的 part modData 本來就帶給右鍵顯示），玩家端提示寫出車主與要哪項權限
+-- need＝缺的動作碼、owner＝車主帳號（CG.ownerFor），玩家端提示寫出車主與要哪項權限
 local function notify(player, label, reason, oid, guard, need)
-    local S, O = MVM.Srv, MVM.Own
+    local S = MVM.Srv
     if S == nil or not instanceof(player, "IsoPlayer") then return end
     local key, t = tostring(player:getUsername()), getTimestampMs()
     if MVM.recent(t, R.notified[key], CG.NOTIFY_MS) then return end
     R.notified[key] = t
-    local rec = oid and O.state() and O.state().recordsByOid[oid]
     S.send(player, "enforcement", { action = label, reason = reason, oid = oid, guard = guard, need = need,
-        owner = rec and rec.ownerUser })
+        owner = CG.ownerFor(player, reason, oid) })
 end
 
 function CG.onCommand(module, command, player, args)

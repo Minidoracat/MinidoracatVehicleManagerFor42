@@ -454,6 +454,7 @@ local TYPES = {
     guardMode = function(v) return MVM.isInt(v) and v >= MVM.GUARD.OFF and v <= MVM.GUARD.SLOTS end, -- 同沙盒 ParkedGuard
     legacyRow = function(v) return type(v) == "string" and #v <= 40 and v:match("^legacy%-%d+$") ~= nil end, -- MVCK 待轉列 oid
     ms = function(v) return MVM.isInt(v) and v >= 0 and v <= 1e15 end, -- 毫秒時間戳
+    setting = MVM.isInt, -- 管理頁確認框寫的全服設定舊值（只拿來比對）
 }
 -- 清單參數：1..max 個、連續陣列（沒有其他鍵）、每個都通過 valid 且不重複
 local function uniqueList(v, max, valid)
@@ -504,7 +505,7 @@ local SCHEMA = {
     cancelRelease = { expectedOid = "uuid" },
     reissueWitness = { vehicleId = "id", expectedOid = "uuid" },
     rename = { expectedOid = "uuid", expectedEpoch = "uuid", name = "text" },
-    setFactionShare = { expectedOid = "uuid", expectedEpoch = "uuid", enabled = "bool", actionBits = "bits" },
+    setFactionShare = { expectedOid = "uuid", expectedEpoch = "uuid", enabled = "bool", actionBits = "bits", ["expectedFaction?"] = "text" },
     restoreFactionShare = { oids = "oids" },
     setPublicShare = { expectedOid = "uuid", expectedEpoch = "uuid", actionBits = "publicBits" },
     addMember = { expectedOid = "uuid", ["expectedEpoch?"] = "uuid", username = "user", actionBits = "bits" },
@@ -513,8 +514,8 @@ local SCHEMA = {
     transfer = { vehicleId = "id", expectedOid = "uuid", expectedEpoch = "uuid", recipient = "user" },
     dismissRecord = { expectedOid = "uuid" },
     adminSetQuota = { usernames = "users", amount = "amount" },
-    adminSetDefaultQuota = { amount = "defaultAmount" },
-    adminSetReleaseDays = { amount = "releaseDays" },
+    adminSetDefaultQuota = { amount = "defaultAmount", ["expected?"] = "setting" },
+    adminSetReleaseDays = { amount = "releaseDays", ["expected?"] = "setting" },
     adminRecover = { expectedOid = "uuid", op = "op", ["vehicleId?"] = "id" },
     adminDeleteVehicle = { expectedOid = "uuid" },
     fleetSubscribe = {},
@@ -528,7 +529,7 @@ local SCHEMA = {
         ["product?"] = "product" },
     setGuard = { expectedOid = "uuid", enabled = "bool" },
     adminSetGuardMode = { mode = "guardMode" },
-    adminSetGuardSlots = { amount = "defaultAmount" }, -- 同沙盒 GuardSlotsPerPlayer 範圍 0..20
+    adminSetGuardSlots = { amount = "defaultAmount", ["expected?"] = "setting" }, -- 同沙盒 GuardSlotsPerPlayer 範圍 0..20
     adminSetGuardQuota = { usernames = "users", amount = "amount" },
     noticesRead = { upToMs = "ms" },
     hitReport = { vehicleId = "id" },
@@ -789,6 +790,8 @@ H.setFactionShare = function(player, who, a)
     if a.enabled then
         f = S.findFactionOf(who)
         if f == nil then return fail("NO_FACTION") end
+        -- 分享頁寫的是哪個陣營就只套到那個陣營：車主換了陣營，畫面還是舊的
+        if a.expectedFaction ~= nil and f:getName() ~= a.expectedFaction then return fail("STALE_TARGET") end
     end
     S.applyFactionShare(rec, f, a.actionBits)
     O.audit("INFO", "ACL_CHANGE", { actor = who, oid = rec.oid, owner = who,
@@ -969,6 +972,7 @@ end
 H.adminSetDefaultQuota = function(player, who, a)
     if not O.isAdmin(player) then return fail("NOT_ADMIN") end
     local old = S.defaultQuota()
+    if a.expected ~= nil and a.expected ~= old then return fail("SETTING_CHANGED") end
     if not saveSandbox(DEFAULT_QUOTA_OPTION, a.amount, old) then return fail("SAVE_FAILED") end
     O.audit("WARN", "ADMIN_QUOTA", { actor = who, role = "ADMIN", reason = "DEFAULT " .. tostring(old) .. "->" .. a.amount })
     return { ok = true, amount = a.amount }
@@ -978,6 +982,7 @@ end
 H.adminSetReleaseDays = function(player, who, a)
     if not O.isAdmin(player) then return fail("NOT_ADMIN") end
     local old = S.releaseDays()
+    if a.expected ~= nil and a.expected ~= old then return fail("SETTING_CHANGED") end
     if not saveSandbox(RELEASE_DAYS_OPTION, a.amount, old) then return fail("SAVE_FAILED") end
     O.audit("WARN", "ADMIN_RELEASE_DAYS", { actor = who, role = "ADMIN", reason = tostring(old) .. "->" .. a.amount })
     return { ok = true, amount = a.amount }
@@ -996,6 +1001,7 @@ end
 H.adminSetGuardSlots = function(player, who, a)
     if not O.isAdmin(player) then return fail("NOT_ADMIN") end
     local old = MVM.guardSlotsDefault()
+    if a.expected ~= nil and a.expected ~= old then return fail("SETTING_CHANGED") end
     if not saveSandbox(GUARD_SLOTS_OPTION, a.amount, old) then return fail("SAVE_FAILED") end
     O.audit("WARN", "ADMIN_GUARD", { actor = who, role = "ADMIN", reason = "SLOTS " .. tostring(old) .. "->" .. a.amount })
     return { ok = true, amount = a.amount }

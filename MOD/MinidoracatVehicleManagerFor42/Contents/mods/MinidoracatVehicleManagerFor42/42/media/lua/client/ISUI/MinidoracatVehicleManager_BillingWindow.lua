@@ -371,8 +371,9 @@ if not (MinidoracatUI and MinidoracatUI.v1) then
 end
 local UI = MinidoracatUI and MinidoracatUI.v1
 local CAPS = UI and UI.CAPABILITIES
-if not (UI and UI.API_MAJOR == 1 and (UI.API_REVISION or 0) >= 7 and CAPS and CAPS.window and CAPS.controls and CAPS.dialog) then
-    MVM.log("Billing UI requires MinidoracatUI API 1 rev 7 with window/controls/dialog; found major="
+-- rev 12：分頁的 Tabs:selectRelative（手把 LB／RB 切分頁）
+if not (UI and UI.API_MAJOR == 1 and (UI.API_REVISION or 0) >= 12 and CAPS and CAPS.window and CAPS.controls and CAPS.dialog) then
+    MVM.log("Billing UI requires MinidoracatUI API 1 rev 12 with window/controls/dialog; found major="
         .. tostring(UI and UI.API_MAJOR) .. " revision=" .. tostring(UI and UI.API_REVISION))
     return
 end
@@ -1293,16 +1294,20 @@ end
 function W.open(product)
     product = product or MVM.ECON_PRODUCT
     local shell = W.shell
-    if shell == nil then
+    local created = shell == nil
+    if created then
         shell = W.newShell()
         W.shell = shell
         for _, p in ipairs(PRODUCTS) do W.instances[p] = W.new(p, shell) end
-        shell.win:addToUIManager()
-        ISLayoutManager.RegisterWindow(LAYOUT, shell.win, shell.win)
     end
     local w = W.instances[product]
     if shell.active == w then w.requested, w.dirty, w.sheet = false, true, nil end
     W.activate(product)
+    -- 先有作用中的分頁才進 UIManager：手把焦點一加進去就讀 shell.active 的焦點清單
+    if created then
+        shell.win:addToUIManager()
+        ISLayoutManager.RegisterWindow(LAYOUT, shell.win, shell.win)
+    end
     shell.win:setVisible(true)
     shell.win:bringToTop()
     return w

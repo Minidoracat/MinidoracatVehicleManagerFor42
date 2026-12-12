@@ -218,10 +218,11 @@ end
 local BU = MVM.BillingUI
 local UI = MinidoracatUI and MinidoracatUI.v1
 local CAPS = UI and UI.CAPABILITIES
--- 幣別選擇用 chip 樣式與 Button:setActive（框架 rev 11）；不足時不建視窗，入口改說明需要更新框架
-if not (BU and UI and UI.API_MAJOR == 1 and (UI.API_REVISION or 0) >= 11 and CAPS and CAPS.window and CAPS.controls
-    and CAPS.dialog) then
-    MVM.log("Paid slot settings need MinidoracatUI API 1 rev 11 with window/controls/dialog")
+-- 幣別選擇用 chip 樣式與 Button:setActive（框架 rev 11）、欄位錯誤框 TextField:setInvalid（rev 16）；不足時不建視窗，
+-- 入口改說明需要更新框架
+if not (BU and UI and UI.API_MAJOR == 1 and (UI.API_REVISION or 0) >= 16 and CAPS and CAPS.window and CAPS.controls
+    and CAPS.dialog and CAPS.textFieldInvalid) then
+    MVM.log("Paid slot settings need MinidoracatUI API 1 rev 16 with window/controls/dialog/textFieldInvalid")
     return
 end
 

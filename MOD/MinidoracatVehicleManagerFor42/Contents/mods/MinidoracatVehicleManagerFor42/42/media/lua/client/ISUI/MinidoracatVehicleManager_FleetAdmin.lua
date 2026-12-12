@@ -11,7 +11,7 @@ local F = MVM.FleetUI
 local UI = MinidoracatUI.v1
 local theme, U = FW.theme, FW.util
 local GAP, PAD, FS = U.GAP, U.PAD, U.FS
-local place, measure = U.place, U.measure
+local place, measure, done = U.place, U.measure, U.done
 
 -- 頂列的一段字（總數）：固定區沒有畫字的地方，用一個只畫字的小面板
 local Label = ISPanel:derive("MVMAdminLabel")
@@ -315,7 +315,7 @@ function FW:layoutAdminSettings(row, b)
             local names = b.identityConflicts or {}
             if #names > 0 then
                 self:heading(getText("IGUI_MVM_Identity_ConflictList", #names))
-                self:text(table.concat(names, getText("IGUI_MVM_ListSep")), "textMuted", nil, nil)
+                self:textLines(self:conflictLines(names), "textMuted", 0)
                 self.btnRebind:setTitle(getText("IGUI_MVM_Btn_RebindIdentity", #names))
                 self:row({ self.btnRebind })
                 self:gap(PAD)
@@ -323,6 +323,22 @@ function FW:layoutAdminSettings(row, b)
         end
         if b.migrationAvailable then setting(self, getText("IGUI_MVM_Section_MVCK"), nil, { self.btnMigrate }) end
     end
+end
+
+-- 改綁衝突的帳號（可能上千個）：每 CHUNK 個一段各自斷行（一次斷整串，越長越慢），名單與欄寬沒變就沿用上次的結果
+local CHUNK = 20
+function FW:conflictLines(names)
+    local c = self.conflictCache
+    if c and c.names == names and c.w == self.innerW then return c.lines end
+    local sep, lines = getText("IGUI_MVM_ListSep"), {}
+    for i = 1, #names, CHUNK do
+        local last, parts = math.min(i + CHUNK - 1, #names), {}
+        for j = i, last do parts[#parts + 1] = names[j] end
+        local s = table.concat(parts, sep) .. (last < #names and sep or "")
+        for _, l in ipairs(UI.Text.wrap(s, self.innerW, FS)) do lines[#lines + 1] = l end
+    end
+    self.conflictCache = { names = names, w = self.innerW, lines = lines }
+    return lines
 end
 
 function FW:onAdminPage(id)
@@ -372,7 +388,7 @@ end
 function FW:onAdminRelease()
     local row = self.current; if not row or row.kind == "PLAYER" then return end
     self:confirm("IGUI_MVM_ConfirmAdminRelease", row.owner or getText("IGUI_MVM_Admin_NoOwner"), function(w)
-        w:adminSend("adminRecover", { expectedOid = row.oid, op = "RELEASE" }, nil)
+        w:adminSend("adminRecover", { expectedOid = row.oid, op = "RELEASE" }, done("IGUI_MVM_Btn_AdminRelease", F.displayName(row)))
     end, { ok = "IGUI_MVM_Btn_AdminRelease", danger = true })
 end
 
@@ -380,7 +396,7 @@ end
 function FW:onAdminDelete()
     local row = self.current; if not row or row.kind == "PLAYER" then return end
     self:confirm("IGUI_MVM_ConfirmAdminDelete", { row.owner or getText("IGUI_MVM_Admin_NoOwner"), F.displayName(row) }, function(w)
-        w:adminSend("adminDeleteVehicle", { expectedOid = row.oid }, nil)
+        w:adminSend("adminDeleteVehicle", { expectedOid = row.oid }, done("IGUI_MVM_Btn_AdminDelete", F.displayName(row)))
     end, { ok = "IGUI_MVM_Btn_AdminDelete", danger = true })
 end
 
@@ -396,15 +412,15 @@ function FW:onQuota()
     local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
     local n = wholeIn(self.quotaEntry, 0, 100)
     if n == nil then return self:fieldError(self.quotaEntry, "IGUI_MVM_NeedQuotaRange") end
-    self:adminSend("adminSetQuota", { usernames = { row.user }, amount = n }, nil)
+    self:adminSend("adminSetQuota", { usernames = { row.user }, amount = n }, done("IGUI_MVM_Btn_Quota", row.user))
 end
 
 function FW:onQuotaDefault()
     local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
-    self:adminSend("adminSetQuota", { usernames = { row.user }, amount = -1 }, nil)
+    self:adminSend("adminSetQuota", { usernames = { row.user }, amount = -1 }, done("IGUI_MVM_Btn_QuotaDefault", row.user))
 end
 
--- 批次選取變了：清單的批次開關每幀讀 picked，詳情區的已選人數與按鈕要重排
+-- 批次選取變了：清單的批次開關每幀讀 picked（殼的 Cell:render），詳情區的已選人數與按鈕要重排
 function FW:togglePick(row)
     if not self.batchMode or not F.togglePick(self.picked, row) then return false end
     self:layoutDetail()
@@ -438,12 +454,13 @@ end
 
 function FW:onBatchDefault() self:batch(-1, "IGUI_MVM_ConfirmBatchReset") end
 
--- 全服設定（影響所有玩家）：先確認，寫出伺服器現在的值與新值；變嚴（F.settingDanger）用危險樣式。取消就不送
+-- 全服設定（影響所有玩家）：先確認，寫出伺服器現在的值與新值；變嚴（F.settingDanger）用危險樣式。取消就不送。
+-- 帶上確認框寫的舊值：別的管理員先改過了，伺服器回 SETTING_CHANGED（adminSend 接著重抓總表，再按一次就是新的舊值）
 local function applySetting(self, kind, field, hi, errKey, old, confirmKey, command, savedKey)
     local n = wholeIn(field, 0, hi)
     if n == nil then return self:fieldError(field, errKey) end
     self:confirm(confirmKey, { tostring(old or "-"), n }, function(w)
-        w:adminSend(command, { amount = n }, function(ack) return getText(savedKey, ack.amount) end)
+        w:adminSend(command, { amount = n, expected = old }, function(ack) return getText(savedKey, ack.amount) end)
     end, { ok = "IGUI_MVM_Btn_Apply", danger = old ~= nil and F.settingDanger(kind, old, n) })
 end
 
@@ -487,12 +504,12 @@ function FW:onGuardQuota()
     local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
     local n = wholeIn(self.guardQuotaEntry, 0, 100)
     if n == nil then return self:fieldError(self.guardQuotaEntry, "IGUI_MVM_NeedQuotaRange") end
-    self:adminSend("adminSetGuardQuota", { usernames = { row.user }, amount = n }, nil)
+    self:adminSend("adminSetGuardQuota", { usernames = { row.user }, amount = n }, done("IGUI_MVM_Btn_GuardQuota", row.user))
 end
 
 function FW:onGuardQuotaDefault()
     local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
-    self:adminSend("adminSetGuardQuota", { usernames = { row.user }, amount = -1 }, nil)
+    self:adminSend("adminSetGuardQuota", { usernames = { row.user }, amount = -1 }, done("IGUI_MVM_Btn_QuotaDefault", row.user))
 end
 
 function FW:onImportMVCK()

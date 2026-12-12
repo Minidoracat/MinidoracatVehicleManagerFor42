@@ -106,7 +106,15 @@ function FW:draftWho(user)
     return F.shareWho("public", nil)
 end
 
--- 摘要行（liveText 每幀呼叫）：帳號、權限、處理中有變才重組字串，順便更新送出鈕的標題、位置與能不能按
+-- 送出前的原權限：編輯是 bits0；新增時帳號是現有成員（伺服器 addMember 整組取代）就是他現在的權限
+function FW:draftBase(user)
+    local s = self.share
+    if s.mode == "edit" or s.target ~= "player" then return s.bits0 end
+    local b = self:bucket()
+    return F.memberBits(b and b.rows and b.rows[s.oid], user)
+end
+
+-- 摘要行（liveText 每幀呼叫）：帳號、權限、處理中有變才重組並斷行（行數變了請殼重排），順便更新送出鈕的標題、位置與能不能按
 function FW:draftLine()
     local s = self.share
     if s == nil then return nil end
@@ -115,28 +123,32 @@ function FW:draftLine()
     if s.target == "public" then bits = F.publicBits(bits) end
     local b = self:bucket()
     local busy = self.pending ~= nil or (b ~= nil and b.status == "RECOVERY_REQUIRED")
-    if c.share == s and c.user == user and c.bits == bits and c.busy == busy then return c.text, "textMuted" end
+    if c.share == s and c.user == user and c.bits == bits and c.busy == busy then return c.lines, "textMuted" end
     c.share, c.user, c.bits, c.busy = s, user, bits, busy
-    local who = self:draftWho(user)
-    c.text = who and F.shareSummary(who, s.bits0, bits) or nil
-    local btn, title = self.btnShareSubmit, nil
-    if s.mode == "edit" then title = getText("IGUI_MVM_Btn_ShareUpdate", who)
+    local who, base = self:draftWho(user), self:draftBase(user)
+    c.lines = who and UI.Text.wrap(F.shareSummary(who, base, bits), self.innerW, FS) or nil
+    local rows = c.lines and math.max(1, #c.lines) or 1
+    if rows ~= (c.rows or 1) then c.rows, self.relayout = rows, true end
+    local btn, cancel, title = self.btnShareSubmit, self.btnShareCancel, nil
+    if base > 0 then title = getText("IGUI_MVM_Btn_ShareUpdate", who)
     elseif s.target == "player" then title = user ~= "" and getText("IGUI_MVM_Btn_SharePlayer", user) or getText("IGUI_MVM_Btn_AddMember")
     elseif s.target == "faction" then title = s.faction and getText("IGUI_MVM_Btn_ShareFaction", s.faction) or getText("IGUI_MVM_Btn_FactionOn")
     else title = getText("IGUI_MVM_Btn_PublicOn") end
     btn:setTitle(title)
-    if btn.width > self.innerW then btn:setWidth(self.innerW) end
+    -- 取消編輯放在送出鈕左邊：兩顆合起來不超過右欄寬（送出鈕標題太長就截）
+    local room = self.innerW - (cancel:getIsVisible() and cancel.width + GAP or 0)
+    if btn.width > room then btn:setWidth(room) end
     btn:setX(self.innerW - btn.width)
-    if self.btnShareCancel:getIsVisible() then self.btnShareCancel:setX(btn.x - GAP - self.btnShareCancel.width) end
-    -- 權限 0、沒填帳號、編輯沒有變更時不能送（伺服器同樣會擋）
-    btn:setEnabled(not busy and who ~= nil and F.shareRequest(s, bits, user) ~= nil and (s.mode ~= "edit" or bits ~= s.bits0))
-    return c.text, "textMuted"
+    if cancel:getIsVisible() then cancel:setX(btn.x - GAP - cancel.width) end
+    -- 權限 0、沒填帳號、權限沒有變更時不能送（伺服器同樣會擋）
+    btn:setEnabled(not busy and who ~= nil and F.shareRequest(s, bits, user) ~= nil and (base == 0 or bits ~= base))
+    return c.lines, "textMuted"
 end
 
 -- 回到新增模式（玩家分頁、草稿清空）：送出成功、取消編輯、停止的就是正在編輯的對象
 function FW:resetDraft()
     local s = self.share
-    s.mode, s.target, s.user, s.who, s.bits0, s.locked = "new", "player", nil, nil, 0, nil
+    s.mode, s.target, s.user, s.who, s.bits0, s.locked, s.faction = "new", "player", nil, nil, 0, nil, nil
     self.shareTabs:setSelected("player", true)
     self:setChecks(0)
     self.userEntry:setText("")
@@ -144,7 +156,7 @@ end
 
 -- 「管理分享」（車輛頁的按鈕）：草稿只屬於這台（oid／epoch），換車、那台不見或 epoch 換了就關頁（F.shareSync）
 function FW:openShare(row)
-    if not (row and row.role == "OWNER") then return end
+    if not F.canShare(row) then return end
     self.share = { oid = row.oid, epoch = row.epoch, mode = "new", target = "player", bits0 = 0 }
     self:resetDraft()
     self.pane:setYScroll(0)
@@ -165,11 +177,12 @@ function FW:onShareTarget(id)
     local b = self:bucket()
     local row = b and b.rows and b.rows[s.oid]
     if s.mode == "edit" then self:setChecks(0) end
-    s.target, s.mode, s.user, s.who, s.bits0 = id, "new", nil, nil, 0
+    s.target, s.mode, s.user, s.who, s.bits0, s.faction = id, "new", nil, nil, 0, nil
     if id ~= "player" and row then
+        local mine = myFaction()
         for _, t in ipairs(F.shareTargets(row)) do
-            if t.target == id then
-                s.mode, s.who, s.bits0 = "edit", t.who, t.bits
+            if t.target == id and F.shareEditable(t, mine) then
+                s.mode, s.who, s.bits0, s.faction = "edit", t.who, t.bits, t.name
                 self:setChecks(t.bits)
             end
         end
@@ -182,7 +195,7 @@ end
 function FW:onShareEdit(button)
     local s, t = self.share, button.internal
     if not (s and t) then return end
-    s.target, s.mode, s.user, s.who, s.bits0, s.locked = t.target, "edit", t.user, t.who, t.bits, true
+    s.target, s.mode, s.user, s.who, s.bits0, s.locked, s.faction = t.target, "edit", t.user, t.who, t.bits, true, t.name
     self.shareTabs:setSelected(t.target, true)
     self:setChecks(t.bits)
     self.userEntry:setText(t.user or "")
@@ -208,17 +221,18 @@ end
 -- 送出：指令與參數只由 F.shareRequest 依草稿組（車取草稿的 oid／epoch）。公開先確認。回覆晚到（頁已關或換車）就只通知
 function FW:onShareSubmit()
     local s = self.share; if not s then return end
-    local user = self:draftUser()
-    local cmd, args = F.shareRequest(s, self:checkedBits(), user)
+    local user, bits = self:draftUser(), self:checkedBits()
+    local cmd, args = F.shareRequest(s, bits, user)
     if cmd == nil then
         if s.target == "player" and user == "" then return self:fieldError(self.userEntry, "IGUI_MVM_NeedUserAndActions") end
         return self:say(s.target == "public" and "IGUI_MVM_NeedPublicActions" or "IGUI_MVM_NeedActions", nil)
     end
     local who = self:draftWho(user) or F.shareWho(s.target, user)
-    local done = s.mode == "edit" and "IGUI_MVM_Share_Updated" or "IGUI_MVM_Share_Done"
+    local done = self:draftBase(user) > 0 and "IGUI_MVM_Share_Updated" or "IGUI_MVM_Share_Done"
     local function go(w)
         w:send(cmd, args, function()
-            if w.share and w.share.oid == args.expectedOid then w:resetDraft() end
+            -- 只清送出的那份草稿：關頁重開過、或等回覆時又改了帳號或權限就留著
+            if w.share == s and w:draftUser() == user and w:checkedBits() == bits then w:resetDraft() end
             return getText(done, who)
         end)
     end
@@ -233,11 +247,10 @@ function FW:stopShare(target, user, who, command, args)
     local s = self.share; if not s then return end
     local b = self:bucket()
     local row = b and b.rows and b.rows[s.oid]
-    local oid = s.oid
     self:confirm("IGUI_MVM_ConfirmStopShare", { who, row and F.displayName(row) or "?" }, function(w)
         w:send(command, args, function()
             local cur = w.share
-            if cur and cur.oid == oid and cur.mode == "edit" and cur.target == target and (target ~= "player" or cur.user == user) then
+            if cur == s and cur.mode == "edit" and cur.target == target and (target ~= "player" or cur.user == user) then
                 w:resetDraft()
             end
             return getText("IGUI_MVM_Share_Stopped", who)
@@ -253,7 +266,7 @@ end
 
 function FW:onFactionOff()
     local s = self.share; if not s then return end
-    local t = self.factionRow.stop.target
+    local t = self.factionRow.stop.share
     self:stopShare("faction", nil, t and t.who or F.shareWho("faction", nil), "setFactionShare",
         { expectedOid = s.oid, expectedEpoch = s.epoch, enabled = false, actionBits = 0 })
 end
@@ -269,7 +282,8 @@ function FW:layoutShare(_, b)
     local s = self.share
     local car = b.rows[s.oid]
     if s.mode ~= "edit" then s.locked = nil end
-    s.faction = s.target == "faction" and s.mode ~= "edit" and myFaction() or nil
+    -- 陣營：新增是車主現在的陣營；編輯是那列的陣營（只有現在仍在那個陣營才能編輯，F.shareEditable）。送出時帶給伺服器核對
+    if s.target ~= "faction" then s.faction = nil elseif s.mode ~= "edit" then s.faction = myFaction() end
     self.shareCache.share = nil -- 摘要與送出鈕下一幀重算
     -- 返回車輛＋標題（同一列）
     place(self.btnBack, 0, self.y)
@@ -282,10 +296,11 @@ function FW:layoutShare(_, b)
     self:layoutShareEditor(s)
 end
 
--- 目前分享給：對象（陣營暫停加「（已暫停）」）與權限在左、編輯與停止在右；字太長截字
+-- 目前分享給：對象（陣營暫停加「（已暫停）」）與權限在左、編輯與停止在右；字太長截字。暫停或車主已不在的陣營只能停止
+-- （停止鈕的 target 是框架回呼的接收者〔視窗〕，對象放 share）
 function FW:layoutShareTargets(car)
     self:heading(getText("IGUI_MVM_Section_Members"))
-    local n, targets = 0, F.shareTargets(car)
+    local n, targets, mine = 0, F.shareTargets(car), myFaction()
     for _, t in ipairs(targets) do
         local r
         if t.target == "public" then r = self.publicRow
@@ -297,12 +312,15 @@ function FW:layoutShareTargets(car)
         end
         if r then
             local who = t.paused and getText("IGUI_MVM_Share_FactionSuspended", tostring(t.name or "?")) or t.who
-            r.edit.internal, r.stop.target = t, t
+            r.edit.internal, r.stop.share = t, t
             r.stop:setTooltip(getText("IGUI_MVM_ShareRow", who, F.actionsText(t.bits)))
             local sx = self.innerW - r.stop.width
-            local ex = sx - GAP - r.edit.width
+            local ex = sx
             place(r.stop, sx, self.y)
-            place(r.edit, ex, self.y)
+            if F.shareEditable(t, mine) then
+                ex = sx - GAP - r.edit.width
+                place(r.edit, ex, self.y)
+            end
             local ty, room = self.y + math.floor((self.ch - self.fh) / 2), ex - GAP
             local name = fit(who, room)
             self.lines[#self.lines + 1] = { text = name, x = 0, y = ty, token = "text" }
@@ -348,7 +366,7 @@ function FW:layoutShareEditor(s)
     self:rowRight({ self.btnCheckAll })
     self:checkGrid(s.target)
     self:gap(GAP)
-    self:liveText(self.shareLive)
+    self:liveText(self.shareLive, self.shareCache.rows)
     self:gap(GAP)
     local acts = {}
     if s.mode == "edit" then acts[1] = self.btnShareCancel end
@@ -435,7 +453,6 @@ function FW:onRestore()
         local failed = ack.failed or 0
         local text = failed > 0 and getText("IGUI_MVM_Restore_Partial", ack.restored or 0, failed, MVM.reasonText(ack.failReason))
             or getText("IGUI_MVM_Restore_Done", ack.restored or 0)
-        MVM.notify(getSpecificPlayer(0), text, failed > 0)
-        return text
+        return text, failed > 0
     end)
 end

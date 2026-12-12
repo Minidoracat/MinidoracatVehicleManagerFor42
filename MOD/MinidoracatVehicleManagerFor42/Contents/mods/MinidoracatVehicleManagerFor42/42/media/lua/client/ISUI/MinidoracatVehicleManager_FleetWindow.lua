@@ -1,7 +1,7 @@
 -- 車隊視窗（計畫 Phase 3、docs/VEHICLE_MANAGER_UI_DESIGN.md）：Owned／Shared／Admin 三頁、本機搜尋、
 -- 詳情與操作。畫面只顯示 server 投影；所有變更送命令後等 ACK／delta，不做樂觀更新。
--- 外觀全部用 MinidoracatUIFor42 的現代元件（API rev 7：Window／Tabs／TextField／Button／Checkbox／Dialog、
--- VirtualList、FloatButton）。原生只剩元件內部的輸入框與 ISLayoutManager 的位置保存。
+-- 外觀全部用 MinidoracatUIFor42 的現代元件（API rev 18 起：Window／Tabs／TextField／Button／Checkbox／Dialog、
+-- VirtualList、ScrollPanel、NavList）。原生只剩元件內部的輸入框與 ISLayoutManager 的位置保存。
 require "MinidoracatVehicleManager_API"
 require "MinidoracatVehicleManager_Client"
 require "MinidoracatVehicleManager_Appearance"
@@ -442,11 +442,13 @@ function F.settingDanger(kind, old, new)
     return new < old
 end
 
--- 清單車輛列的副標（狀態在前：寬度不夠時被截掉的是原始車名，不是狀態）與字色（租用鎖定用錯誤色）
+-- 清單車輛列的副標（狀態在前：寬度不夠時被截掉的是原始車名，不是狀態）與字色：要處理的狀態（隔離、待解除、租用鎖定…）
+-- 照狀態字色直接標色（使用者裁定 2026-12-12），其餘淡色
 function F.rowSub(row, now)
     local sub = F.stateText(row, now)
     if F.renamed(row) then sub = sub .. getText("IGUI_MVM_Sep") .. F.modelName(row) end
-    return sub, F.stateToken(row) == "errorText" and row.lock ~= nil and "errorText" or "textMuted"
+    local token = F.stateToken(row)
+    return sub, (token == "errorText" or token == "accent") and token or "textMuted"
 end
 
 -- rebuild 選回哪一列：原選取還在就選它；分享頁開著時（草稿屬於原選取那台）找不到也不改選，否則選第一列
@@ -502,26 +504,44 @@ function F.shareSummary(who, old, new)
     return getText("IGUI_MVM_Share_Summary", who, list(keep), list(add), list(remove))
 end
 
--- 每次重排先檢查草稿：nil＝照舊；"close"＝關頁（那台不在、不是自己的或 epoch 換了）；"new"＝編輯的對象已不在名單，
--- 轉成新增。rows＝快照的 b.rows（不是篩選後的清單：被搜尋篩掉不算不在）
+-- 能管理分享的車：自己的、可授權而且不是隔離中（同伺服器 ownManageable）
+local SHARE_STATES = { ACTIVE = true, WITNESS_STALE = true, PENDING_RELEASE = true }
+function F.canShare(row) return row ~= nil and row.role == "OWNER" and SHARE_STATES[row.state] == true end
+
+-- 陣營那列能不能「編輯」：暫停中、或車主已不在那個陣營（faction＝車主現在的陣營名）就不能——伺服器會把權限給車主
+-- 現在的陣營，只能停止或重新分享
+function F.shareEditable(t, faction)
+    return t.target ~= "faction" or (not t.paused and t.name ~= nil and t.name == faction)
+end
+
+-- 這台車現在分享給這個帳號的權限（沒有回 0）
+function F.memberBits(row, user)
+    for _, g in ipairs(row and row.grants or {}) do if g.user == user then return g.bits or 0 end end
+    return 0
+end
+
+-- 每次重排先檢查草稿：nil＝照舊；"close"＝關頁（那台不在、不是自己的、不能再管理分享〔解除、隔離〕或 epoch 換了）；
+-- "new"＝編輯的對象已不在名單（陣營暫停或換了名也算），轉成新增。rows＝快照的 b.rows（不是篩選後的清單：被搜尋篩掉不算不在）
 function F.shareSync(share, rows)
     local row = rows and rows[share.oid]
-    if row == nil or row.role ~= "OWNER" or row.epoch ~= share.epoch then return "close" end
+    if not F.canShare(row) or row.epoch ~= share.epoch then return "close" end
     if share.mode ~= "edit" then return nil end
     for _, t in ipairs(F.shareTargets(row)) do
-        if t.target == share.target and (t.target ~= "player" or t.user == share.user) then return nil end
+        if t.target == share.target and (t.target ~= "player" or t.user == share.user)
+            and (t.target ~= "faction" or (not t.paused and t.name == share.faction)) then return nil end
     end
     return "new"
 end
 
--- 分享頁送出的指令與參數：車只取草稿的 oid／epoch（不讀目前選取，換車也送不到別台）；編輯玩家用草稿的帳號。
--- 所有人只帶允許公開的權限；權限 0 或沒填帳號回 nil（伺服器會回 BAD_ARGS）
+-- 分享頁送出的指令與參數：車只取草稿的 oid／epoch（不讀目前選取，換車也送不到別台）；編輯玩家用草稿的帳號；陣營帶畫面上
+-- 的陣營名（伺服器套到車主現在的陣營，名字不符回 STALE_TARGET）。所有人只帶允許公開的權限；權限 0、沒填帳號或沒有陣營回 nil
 function F.shareRequest(share, bits, user)
     if share.target == "public" then bits = F.publicBits(bits) end
     if (bits or 0) == 0 then return nil end
     local args = { expectedOid = share.oid, expectedEpoch = share.epoch, actionBits = bits }
     if share.target == "faction" then
-        args.enabled = true
+        if share.faction == nil then return nil end
+        args.enabled, args.expectedFaction = true, share.faction
         return "setFactionShare", args
     elseif share.target == "public" then
         return "setPublicShare", args
@@ -588,6 +608,8 @@ local function fit(s, w)
     return s:sub(1, lo) .. "..."
 end
 local function place(ctrl, x, y) ctrl:setX(x); ctrl:setY(y); ctrl:setVisible(true); return x + ctrl.width + GAP end
+-- send 的成功通知：寫出做了什麼（按鈕上的字）與對象。同一句停留期間不再疊（MVM.notify），通用的「完成」會吃掉連續第二次
+local function done(btnKey, who) return function() return getText("IGUI_MVM_DoneAction", getText(btnKey), tostring(who)) end end
 
 -- 清單列：選取狀態存在 list，cell 只是投影；文字在 bind 時算好，render 不配置。
 -- 管理頁批次模式的玩家列最左畫批次開關（BOX_W 寬的點擊區），選了的第二行右側寫「已加入」；再畫展開箭頭與右側
@@ -609,15 +631,17 @@ function Cell:render()
     local fh = fontH(FS)
     local x = self.indent
     if self.player then
+        -- 批次選取每幀讀 picked（點開關、全選、清除都不重綁清單）
+        local added = self.box and self.fleet.picked[row.user] == true
         if self.box then
-            UI.Skin.toggle(self, x + 4, math.floor((h - 20) / 2), 32, 20, self.added, PICK_COLORS)
+            UI.Skin.toggle(self, x + 4, math.floor((h - 20) / 2), 32, 20, added, PICK_COLORS)
             x = x + BOX_W
         end
         if not UI.Icons.draw(self, row.open and "chevronDown" or "chevronRight", x + 10, math.floor((h - 16) / 2), 16, COL.textMuted, 1) then
             text(self, row.open and "-" or "+", x + 14, math.floor((h - fh) / 2), "textMuted")
         end
         text(self, self.count, self.width - 10 - self.countW, math.floor(h / 2) - fh - 1, "text")
-        if self.added then
+        if added then
             local f = self.fleet
             text(self, f.batchAdded, self.width - 10 - f.batchAddedW, math.floor(h / 2) + 1, "accent", nil)
         end
@@ -656,7 +680,7 @@ FleetWindow.__index = FleetWindow
 MVM.FleetWindow = FleetWindow
 -- 各頁（FleetShare／FleetAdmin／FleetLog.lua）共用的外觀與排版小工具
 FleetWindow.theme = theme
-FleetWindow.util = { PAD = PAD, GAP = GAP, FS = FS, place = place, measure = measure, fit = fit }
+FleetWindow.util = { PAD = PAD, GAP = GAP, FS = FS, place = place, measure = measure, fit = fit, done = done }
 
 function FleetWindow.new()
     local self = setmetatable({ tab = "OWNED", query = "", selectedOid = nil, current = nil, pending = nil, message = nil,
@@ -760,7 +784,6 @@ function FleetWindow:build()
             c.row, c.index = row, index
             c.player = row.kind == "PLAYER"
             c.box = self.tab == "ADMIN" and self.batchMode and F.pickable(row)
-            c.added = c.box and self.picked[row.user] == true
             c.indent = (self.tab == "ADMIN" and not c.player) and INDENT or 0
             c.tag, c.subToken = nil, nil
             local w = c.width - c.indent - 36 - 10 - (c.box and BOX_W or 0)
@@ -769,7 +792,7 @@ function FleetWindow:build()
                 c.count = info and (info.used .. " / " .. info.limit) or ""
                 c.countW = getTextManager():MeasureStringX(FS, c.count)
                 c.title = fit(row.user == "" and getText("IGUI_MVM_Admin_NoOwner") or row.user, w - c.countW - GAP)
-                c.sub, c.titleToken = fit(row.summary, c.added and w - self.batchAddedW - GAP or w), "text"
+                c.sub, c.titleToken = fit(row.summary, c.box and w - self.batchAddedW - GAP or w), "text"
             elseif row.kind == "FPAUSE" or row.kind == "FPAUSED_SHARED" then
                 -- 陣營分享暫停列：陣營圖示與標題用強調色（要處理），副標寫幾台
                 c.icon, c.color, c.token, c.titleToken = "users", COL.accent, "accent", "accent"
@@ -997,6 +1020,7 @@ function FleetWindow:placeColumns()
     -- 管理員「伺服器設定」子頁的左欄是分組導覽（FleetAdmin 放在 fixedControls），清單與搜尋收起來
     local nav = self.tab == "ADMIN" and self.adminPage == "SETTINGS"
     self.list:setVisible(not nav)
+    if nav and self.search:isFocused() then self.search._entry:unfocus() end
     self.search:setVisible(not nav)
     self.search.placeholder = self.tab == "LOG" and self.logSearchHint or self.searchHint -- 框架見到不同就重算截字
     local top, bottom = self.listTop, self.listTop + self.listH
@@ -1031,8 +1055,13 @@ end
 function FleetWindow:text(s, token, ...)
     local x, width = ...
     x = x or 0
-    for _, l in ipairs(UI.Text.wrap(s, width or (self.innerW - x), FS)) do
-        self.lines[#self.lines + 1] = { text = l, x = x, y = self.y, token = token or "text" }
+    self:textLines(UI.Text.wrap(s, width or (self.innerW - x), FS), token, x)
+end
+
+-- 已經斷好的行（例：很長的名單分段斷行、結果留著重用）
+function FleetWindow:textLines(lines, token, x)
+    for _, l in ipairs(lines) do
+        self.lines[#self.lines + 1] = { text = l, x = x or 0, y = self.y, token = token or "text" }
         self.y = self.y + self.fh + 2
     end
 end
@@ -1064,10 +1093,11 @@ end
 
 function FleetWindow:gap(n) self.y = self.y + n end
 
--- 每幀重取的一行字：fn() 回 文字, 色票（fn 自己快取，不在每幀組字串；回 nil 不畫）
-function FleetWindow:liveText(fn)
+-- 每幀重取的字：fn() 回 文字或斷好的多行, 色票（fn 自己快取，不在每幀組字串；回 nil 不畫）。rows＝預留幾行（省略 1）；
+-- 行數變了 fn 設 self.relayout，下一個 tick 重排
+function FleetWindow:liveText(fn, rows)
     self.lines[#self.lines + 1] = { fn = fn, x = 0, y = self.y }
-    self.y = self.y + self.fh + 2
+    self.y = self.y + (self.fh + 2) * (rows or 1)
 end
 
 -- 分隔線＋段落標題（淡色）：危險或少用的動作放在它下面
@@ -1119,7 +1149,7 @@ function FleetWindow:shareSummary(row)
     self:gap(PAD)
     self.headings[#self.headings + 1] = { text = getText("IGUI_MVM_Share_Count", #targets), y = self.y + math.floor((ch - fh) / 2),
         token = "textMuted" }
-    place(self.btnShare, w - self.btnShare.width, self.y)
+    if F.canShare(row) then place(self.btnShare, w - self.btnShare.width, self.y) end
     self.y = self.y + ch + 2
     for _, t in ipairs(targets) do
         local who = t.paused and getText("IGUI_MVM_Share_FactionSuspended", tostring(t.name)) or t.who
@@ -1182,6 +1212,10 @@ function FleetWindow:layoutDetail()
         self:layoutCard(F.cardLines(row, self.tab, b, self.query, getTimestampMs()), row, b)
     end
     self:layoutPage(row, b)
+    -- 這次沒排上的輸入框（換頁、關分享頁）交出文字焦點：隱藏不會放掉焦點，按鍵會繼續打進看不到的欄位
+    for _, c in ipairs(self.detailControls) do
+        if c._entry and not c:getIsVisible() and c:isFocused() then c._entry:unfocus() end
+    end
     self.page:setHeight(self.y)
     self:updateEnabled(recovery)
 end
@@ -1194,7 +1228,7 @@ end
 
 function FleetWindow:tick()
     local now = getTimestampMs()
-    if now - self.lastNearCheck > 2000 then self.lastNearCheck = now; self:layoutDetail() end
+    if self.relayout or now - self.lastNearCheck > 2000 then self.relayout, self.lastNearCheck = nil, now; self:layoutDetail() end
     if self.dirty then self:rebuild() end
 end
 
@@ -1309,14 +1343,23 @@ function FleetWindow:drawPage(el)
     end
     for _, h in ipairs(self.headings) do text(el, h.text, 0, h.y, h.token or "text") end
     local bc = COL.border
+    -- 只畫捲到可視區的行（很長的名單不必每幀全畫）；每幀重取的字照樣呼叫（它順便更新送出鈕）
+    local top = -(self.pane:getYScroll() or 0)
+    local bottom = top + self.pane.height
     for _, l in ipairs(self.lines) do
-        if l.rule then
-            el:drawRect(0, l.y, self.innerW, 1, bc.a, bc.r, bc.g, bc.b)
-        elseif l.fn then
+        if l.fn then
             local s, token = l.fn()
-            if s then text(el, s, l.x, l.y, token or "text", FS) end
-        else
-            text(el, l.text, l.x, l.y, l.token, FS)
+            if type(s) == "table" then
+                for i, t in ipairs(s) do text(el, t, l.x, l.y + (i - 1) * (fh + 2), token or "text", FS) end
+            elseif s then
+                text(el, s, l.x, l.y, token or "text", FS)
+            end
+        elseif l.y + fh >= top and l.y <= bottom then
+            if l.rule then
+                el:drawRect(0, l.y, self.innerW, 1, bc.a, bc.r, bc.g, bc.b)
+            else
+                text(el, l.text, l.x, l.y, l.token, FS)
+            end
         end
     end
 end
@@ -1369,8 +1412,8 @@ function FleetWindow:fieldError(field, key)
     field:setInvalid(true, self.message)
 end
 
--- okText(ack)：成功時的通知（省略＝「完成」；回 nil＝不通知，例：Client.lua 已經自己發了）。
--- 失敗的通知由 Client.lua 的 mutationAck 統一發
+-- okText(ack) 回 成功時的通知[, 是否用錯誤色]（省略＝「完成」；回 nil＝不通知，例：Client.lua 已經自己發了；
+-- 呼叫點用 util.done 寫出做了什麼與對象）。失敗的通知由 Client.lua 的 mutationAck 統一發
 function FleetWindow:send(command, args, okText)
     if self.pending then return end
     self.pending = command
@@ -1378,13 +1421,16 @@ function FleetWindow:send(command, args, okText)
     self:updateEnabled(false)
     if not C.request(getSpecificPlayer(0), command, args, function(ack)
         self.pending = nil
+        local bad = not ack.ok
         if ack.ok then
-            if okText then self.message = okText(ack) else self.message = getText("IGUI_MVM_Done") end
-            if self.message then MVM.notify(getSpecificPlayer(0), self.message, false) end
+            local warn = false
+            if okText then self.message, warn = okText(ack) else self.message = getText("IGUI_MVM_Done") end
+            bad = warn == true
+            if self.message then MVM.notify(getSpecificPlayer(0), self.message, bad) end
         else
             self.message = MVM.reasonTextFor(ack.reason, ack.occupant)
         end
-        self.messageBad = not ack.ok
+        self.messageBad = bad
         self.dirty = true
     end) then
         self.pending, self.dirty = nil, true -- 協定不符沒送出：不會有回覆，別讓按鈕一直停用
@@ -1418,7 +1464,8 @@ end
 function FleetWindow:onRename()
     local row = self.current; if not row then return end
     self:confirm("IGUI_MVM_RenamePrompt", F.modelName(row), function(w, name)
-        w:send("rename", { expectedOid = row.oid, expectedEpoch = row.epoch, name = name or "" })
+        w:send("rename", { expectedOid = row.oid, expectedEpoch = row.epoch, name = name or "" },
+            done("IGUI_MVM_Btn_Rename", F.displayName(row)))
     end, { ok = "IGUI_MVM_Btn_Rename", input = { text = row.name or "", placeholder = F.modelName(row) } })
 end
 
@@ -1429,7 +1476,8 @@ function FleetWindow:onTransfer()
     if v == nil then return self:say("IGUI_MVM_Reason_TOO_FAR") end
     self:confirm("IGUI_MVM_ConfirmTransfer", F.displayName(row), function(w, user)
         if user == nil or user == "" then return w:say("IGUI_MVM_NeedUser") end
-        w:send("transfer", { vehicleId = v:getId(), expectedOid = row.oid, expectedEpoch = row.epoch, recipient = user })
+        w:send("transfer", { vehicleId = v:getId(), expectedOid = row.oid, expectedEpoch = row.epoch, recipient = user },
+            done("IGUI_MVM_Btn_Transfer", F.displayName(row)))
     end, { ok = "IGUI_MVM_Btn_Transfer", danger = true, input = { placeholder = getText("IGUI_MVM_UserHint") } })
 end
 
@@ -1437,44 +1485,48 @@ function FleetWindow:onUnclaim()
     local row = self.current; if not row then return end
     if row.state == "PENDING_REBIND" then
         return self:confirm("IGUI_MVM_ConfirmCancelRebind", F.displayName(row), function(w)
-            w:send("cancelRebind", { expectedOid = row.oid })
+            w:send("cancelRebind", { expectedOid = row.oid }, done("IGUI_MVM_Btn_Unclaim", F.displayName(row)))
         end, { ok = "IGUI_MVM_Btn_Unclaim", danger = true })
     end
     local v = F.findLoaded(row)
     if v == nil then return self:say("IGUI_MVM_Reason_TOO_FAR") end
     self:confirm("IGUI_MVM_ConfirmUnclaim", F.displayName(row), function(w)
-        w:send("unclaim", { vehicleId = v:getId(), expectedOid = row.oid, expectedEpoch = row.epoch })
+        w:send("unclaim", { vehicleId = v:getId(), expectedOid = row.oid, expectedEpoch = row.epoch },
+            done("IGUI_MVM_Btn_Unclaim", F.displayName(row)))
     end, { ok = "IGUI_MVM_Btn_Unclaim", danger = true })
 end
 
 function FleetWindow:onReportLost()
     local row = self.current; if not row then return end
     self:confirm("IGUI_MVM_ConfirmReportLost", { F.displayName(row), MVM.sandbox("ReleaseFinalizeHours", 24) },
-        function(w) w:send("reportLost", { expectedOid = row.oid }) end, { ok = "IGUI_MVM_Btn_ReportLost", danger = true })
+        function(w) w:send("reportLost", { expectedOid = row.oid }, done("IGUI_MVM_Btn_ReportLost", F.displayName(row))) end,
+        { ok = "IGUI_MVM_Btn_ReportLost", danger = true })
 end
 
 function FleetWindow:onCancelRelease()
     local row = self.current; if not row then return end
-    self:send("cancelRelease", { expectedOid = row.oid })
+    self:send("cancelRelease", { expectedOid = row.oid }, done("IGUI_MVM_Btn_CancelRelease", F.displayName(row)))
 end
 
 function FleetWindow:onReissue()
     local row = self.current; if not row then return end
     local v = F.findLoaded(row)
     if v == nil then return self:say("IGUI_MVM_Reason_TOO_FAR") end
-    self:send("reissueWitness", { vehicleId = v:getId(), expectedOid = row.oid })
+    self:send("reissueWitness", { vehicleId = v:getId(), expectedOid = row.oid }, done("IGUI_MVM_Btn_Reissue", F.displayName(row)))
 end
 
 function FleetWindow:onDismiss()
     local row = self.current; if not row then return end
-    self:confirm("IGUI_MVM_ConfirmDismiss", F.displayName(row), function(w) w:send("dismissRecord", { expectedOid = row.oid }) end,
-        { ok = "IGUI_MVM_Btn_Dismiss", danger = true })
+    self:confirm("IGUI_MVM_ConfirmDismiss", F.displayName(row), function(w)
+        w:send("dismissRecord", { expectedOid = row.oid }, done("IGUI_MVM_Btn_Dismiss", F.displayName(row)))
+    end, { ok = "IGUI_MVM_Btn_Dismiss", danger = true })
 end
 
 function FleetWindow:onLeave()
     local row = self.current; if not row then return end
-    self:confirm("IGUI_MVM_ConfirmLeave", F.displayName(row), function(w) w:send("leaveShared", { expectedOid = row.oid }) end,
-        { ok = "IGUI_MVM_Btn_Leave", danger = true })
+    self:confirm("IGUI_MVM_ConfirmLeave", F.displayName(row), function(w)
+        w:send("leaveShared", { expectedOid = row.oid }, done("IGUI_MVM_Btn_Leave", F.displayName(row)))
+    end, { ok = "IGUI_MVM_Btn_Leave", danger = true })
 end
 
 function FleetWindow:onMap()
@@ -1508,7 +1560,7 @@ end
 -- 回覆到了照常 rebuild（keepIndex 留住選取）
 function FleetWindow:refreshAdmin() C.request(getSpecificPlayer(0), "adminList", {}, nil) end
 
--- 車主的停車保全開關：送出後以 ACK 與重送的快照為準（layoutCar 依列的 guard 重設勾選；名額滿等失敗時跳回）
+-- 車主的停車保全開關：送出後以 ACK 與重送的快照為準（layoutCard 依列的 guard 重設勾選；名額滿等失敗時跳回）
 function FleetWindow:onGuard(checked)
     local row = self.current; if not row then return end
     self:send("setGuard", { expectedOid = row.oid, enabled = checked == true }, function(ack)
