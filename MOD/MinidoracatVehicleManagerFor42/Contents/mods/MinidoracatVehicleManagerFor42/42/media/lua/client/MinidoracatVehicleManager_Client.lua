@@ -464,10 +464,18 @@ end
 Events.RefreshCheats.Add(refreshAdminAccess)
 Events.OnRolesReceived.Add(refreshAdminAccess)
 
--- 被車主保護擋下的提示；越權關閉的管理員多一句「到車隊視窗的管理頁開啟越權」
-function MVM.protectedText(player)
+-- 被車主保護擋下的提示：知道車主就寫車主，再知道缺哪項可分享的權限就一起寫（MANAGE 不能分享，不寫）；
+-- 越權關閉的管理員多一句「到車隊視窗的管理頁開啟越權」
+function MVM.protectedText(player, owner, need)
     local admin = MVM.clientIsAdmin(player) and not MVM.clientOverride(player:getPlayerNum())
-    return getText(admin and "IGUI_MVM_ProtectedAdmin" or "IGUI_MVM_Protected")
+    if owner == nil then return getText(admin and "IGUI_MVM_ProtectedAdmin" or "IGUI_MVM_Protected") end
+    local text
+    if need ~= nil and need ~= "MANAGE" and MVM.ACTIONS[need] then
+        text = getText("IGUI_MVM_ProtectedNeed", owner, getText("IGUI_MVM_ActionShort_" .. need))
+    else
+        text = getText("IGUI_MVM_ProtectedOwner", owner)
+    end
+    return admin and (text .. "\n" .. getText("IGUI_MVM_Protected_AdminHint")) or text
 end
 
 -- --------------------------------------------------------- claim action ---
@@ -514,12 +522,12 @@ function MVM.guardModeFor(b)
     return b and b.guard and b.guard.mode or MVM.guardMode()
 end
 
--- 綁定確認視窗內文：保護邊界＋這個模式的保全說明（SLOTS 附保全名額已用／總數）＋名額（讀得到才加）
+-- 綁定確認視窗內文：車款與保護邊界＋這個模式的保全說明（SLOTS 附保全名額已用／總數）＋名額（讀得到才加）
 -- ＋能裝車的載具多一句「綁定的車只能裝上已綁定的拖車」
 function MVM.claimText(playerNum, vehicle)
     local b = C.buckets[principal(playerNum) or ""]
     local mode, g = MVM.guardModeFor(b), b and b.guard
-    local text = getText("IGUI_MVM_ClaimDisclosure") .. "\n"
+    local text = getText("IGUI_MVM_ClaimDisclosure", MVM.FleetUI.modelName({ script = vehicle:getScriptName() })) .. "\n"
     if mode == MVM.GUARD.SLOTS then
         text = text .. getText("IGUI_MVM_ClaimRisk_3", g and g.used or 0, g and g.total or MVM.guardSlotsDefault())
     else

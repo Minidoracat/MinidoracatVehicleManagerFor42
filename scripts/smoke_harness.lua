@@ -1592,9 +1592,16 @@ do -- 越權狀態（client）＋車上容器依權限開放（ClientGuards 包 
     bound.seats[1], me.vehicle = nil, nil
     MVM.clientReceive("fleetDelta", { to = "carl", streamId = "k1", seq = 3, removes = { "oS" }, upserts = {} })
     check(MVM.protectedText(me) == "IGUI_MVM_Protected", "一般玩家被擋：只說受車主保護")
+    check(MVM.protectedText(me, "dora", "CARGO") == "IGUI_MVM_ProtectedNeed(dora,IGUI_MVM_ActionShort_CARGO)"
+        and MVM.protectedText(me, "dora", nil) == "IGUI_MVM_ProtectedOwner(dora)"
+        and MVM.protectedText(me, "dora", "MANAGE") == "IGUI_MVM_ProtectedOwner(dora)"
+        and MVM.protectedText(me, nil, "CARGO") == "IGUI_MVM_Protected",
+        "被擋提示：知道車主與可分享的權限寫兩者、只知道車主（或要管理）只寫車主、不知道車主用舊句")
     me.admin = true
     check(not can(bound, "TruckBed") and MVM.protectedText(me) == "IGUI_MVM_ProtectedAdmin",
         "管理員越權關閉：一樣不列出，提示多一句去管理頁開啟越權")
+    check(MVM.protectedText(me, "dora", "CARGO") == "IGUI_MVM_ProtectedNeed(dora,IGUI_MVM_ActionShort_CARGO)\nIGUI_MVM_Protected_AdminHint",
+        "管理員越權關閉、知道車主：主句後接一行去管理頁開啟越權")
     bound.seats[1], me.vehicle = me, bound
     check(hot("make") == false and lastHot._mvmText == nil, "客戶端：沒開越權的管理員配鑰匙被擋，提示照舊是開啟越權")
     bound.seats[1], me.vehicle = nil, nil
@@ -2647,6 +2654,8 @@ check(stage(a, "complete") == false and calls("ISUninstallVehiclePart.complete")
 check((tx.item or 0) == txBefore + 1 and (tx.condition or 0) >= 1, "拒絕後推回零件與耐久")
 local enf = lastEnforcement(ST)
 check(enf and enf.reason == "NOT_AUTHORIZED" and enf.to == "stranger", "拒絕原因只送給動作者")
+check(enf.need == "SALVAGE" and enf.owner == rec(claimAck.oid).ownerUser and enf.owner ~= nil,
+    "adapter 拒絕通知帶缺的權限（拆零件＝SALVAGE）與車主")
 -- intent 綁 class／車／零件：別的零件或別台車不能挪用
 intent(OW, "ISUninstallVehiclePart", car, "Engine")
 a = A("ISUninstallVehiclePart", { character = OW, part = car.parts.Battery, vehicle = car })
@@ -4534,6 +4543,10 @@ do -- Vehicle Repair Overhaul：整車拆解要 MANAGE、車主要先解除綁�
     local function salvage(v) return act(ISVehicleSalvage, { vehicle = v }) end
     check(salvage(looseC) and told == nil, "VRO 整車拆解：沒綁定的車照常")
     check(not salvage(theirCar) and told == "IGUI_MVM_Protected", "VRO 整車拆解：別人綁定的車擋下（要 MANAGE）")
+    local owned = carry(vehicle(72, 912, 9912, "Base.CarNormal", 1, 1), { oid = "kOwned", owner = "dora" })
+    check(not act(ISEnterVehicle, { vehicle = owned, seat = 0 }) and told == "IGUI_MVM_ProtectedNeed(dora,IGUI_MVM_ActionShort_DRIVE)"
+        and not salvage(owned) and told == "IGUI_MVM_ProtectedOwner(dora)",
+        "客戶端排入時被擋：見證帶車主就寫出車主與缺的權限（上駕駛座＝DRIVE；整車拆解要管理，只寫車主）")
     check(not salvage(shared), "VRO 整車拆解：分享了拆零件也不能整台拆（MANAGE 不能分享）")
     check(not salvage(myCar) and told == "IGUI_MVM_SalvageUnclaimFirst", "VRO 整車拆解：車主拆自己綁定的車，提示先解除綁定")
     local function fix(cls, v) return act(cls, { part = v and v.parts.Engine or nil }) end
@@ -4597,25 +4610,28 @@ do -- 伺服器拒絕（enforcement）：harness 的 getText 沒參數時回鍵�
     check(unboundText == "T:CARRIER_UNBOUND" and farText == "T:TOO_FAR" and loadedText == "T:CARRIER_LOADED",
         "伺服器拒絕：寫出原因與怎麼辦（拖車要先綁定、離車太遠、載著車的拖車不能再被裝）")
     check(badText == "IGUI_MVM_Failed", "伺服器拒絕：沒有譯文的碼（正常操作碰不到）顯示不帶代碼的通用說明")
+    told = nil
+    MVM.clientHandlers.enforcement({ to = "kow", action = "CMD:vehicle.setHSV", reason = "NOT_AUTHORIZED", need = "REPAIR", owner = "dora" })
+    check(told == "IGUI_MVM_ProtectedNeed(dora,IGUI_MVM_ActionShort_REPAIR)", "伺服器拒絕（權限不足）：寫出車主與缺的權限")
 end
 MVM.notify = realNotify
 local function withParts(id, parts) return vehicle(id, 900 + id, 9900 + id, "Base.X", 1, 1, parts) end
 check(MVM.isCarrier(withParts(67, { "Engine", "ATAMultiSlotWrecker" })) and MVM.isCarrier(withParts(68, { "ATAVehicleWrecker" }))
     and MVM.isCarrier(withParts(69, { "ATA2VehicleWrecker" })) and not MVM.isCarrier(looseC) and not MVM.isCarrier(nil),
     "MVM.isCarrier：MSW 多槽拖車、兩種 Autotsar 拖吊零件為真；一般車、nil 為假")
-check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_2", "綁定確認視窗：還沒收到名額就不加名額行；一般車不加載具行")
+check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_2", "綁定確認視窗：還沒收到名額就不加名額行；一般車不加載具行")
 MVM.clientReceive("fleetSnapshot", { to = "kow", streamId = "kt2", seq = 0, quotaUsed = 2, quotaLimit = 3, rows = {
     { oid = "kMyCar", role = "OWNER", state = "ACTIVE" }, { oid = "kMyTr", role = "OWNER", state = "ACTIVE" } } })
 check(MVM.claimText(0, withParts(70, { "ATAMultiSlotWrecker" }))
-    == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(2,3)\nIGUI_MVM_ClaimCarrierNote", "綁定確認視窗：名額行（已用／上限）＋能裝車的載具多一行")
+    == "IGUI_MVM_ClaimDisclosure(X)\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(2,3)\nIGUI_MVM_ClaimCarrierNote", "綁定確認視窗：名額行（已用／上限）＋能裝車的載具多一行")
 MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt2", seq = 1, upserts = {}, removes = {}, quotaUsed = 3 })
-check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(3,3)", "增量帶目前已用名額：綁定後名額行立即更新，不等下一次快照")
+check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(3,3)", "增量帶目前已用名額：綁定後名額行立即更新，不等下一次快照")
 MVM.clientReceive("fleetSnapshot", { to = "kow", streamId = "kt3", seq = 0, quotaUsed = 2, quotaLimit = 3,
     quota = { used = 4, total = 5, base = 3, paid = 2 }, rows = {
     { oid = "kMyCar", role = "OWNER", state = "ACTIVE" }, { oid = "kMyTr", role = "OWNER", state = "ACTIVE" } } })
-check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(4,5)", "有付費名額時用 Economy 的已用／總計")
+check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(4,5)", "有付費名額時用 Economy 的已用／總計")
 MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt3", seq = 1, upserts = {}, removes = {}, quotaUsed = 5 })
-check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(5,5)", "增量的已用名額也更新付費名額分項的已用")
+check(MVM.claimText(0, looseC) == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_2\nIGUI_MVM_ClaimQuotaNote(5,5)", "增量的已用名額也更新付費名額分項的已用")
 clientSent = {}
 ISTimedActionQueue.add(A("ATAISLoadVehicle", { character = me, trailer = myTr, vehicle = theirCar }))
 local sentFor = {}
@@ -4862,6 +4878,11 @@ for _, k in ipairs(CASES) do
     check(okStranger and okOwner and okMember and okLoose, label .. " " .. table.concat(need, "/")
         .. "：陌生人被擋（處理器看不到車、不報錯、DENY）、車主與只有該權限的成員放行、缺該權限擋、不受保護照常")
 end
+nowMs = nowMs + CG.NOTIFY_MS
+send(ST, "vehicle", "setHSV", args1({ h = 0, s = 0, v = 0 })(pv))
+local hsv = lastOf(ST, "enforcement")
+check(hsv and hsv.action == "CMD:vehicle.setHSV" and hsv.need == "REPAIR" and hsv.owner == rp.ownerUser and hsv.owner ~= nil,
+    "防火牆拒絕通知帶缺的權限（vehicle.setHSV＝REPAIR）與車主")
 grant(MVM.ACTIONS.TOW)
 local towImpulse = send(MB, "W900", "moveVehicleImpulse", { vehicle = pv.id }).hit ~= nil
 rp.grants = {}
@@ -7902,8 +7923,8 @@ snap("g7e", nil)
 SB.ParkedGuard = MVM.GUARD.OFF
 local localText = MVM.claimText(0, loose)
 SB.ParkedGuard = MVM.GUARD.ALL
-check(offText == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_1" and allText == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_2"
-    and slotText == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_3(1,3)" and localText == "IGUI_MVM_ClaimDisclosure\nIGUI_MVM_ClaimRisk_1",
+check(offText == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_1" and allText == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_2"
+    and slotText == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_3(1,3)" and localText == "IGUI_MVM_ClaimDisclosure(CarNormal)\nIGUI_MVM_ClaimRisk_1",
     "綁定確認：風險行依伺服器模式（SLOTS 帶保全名額已用／總數），還沒收到快照用本機沙盒")
 -- 右鍵「車輛管理」子選單：別人的車第一列寫車主（陌生人讀見證、被分享的讀伺服器的列），有權限灰字（~）並在下一列寫能做什麼，
 -- 什麼都不能用的紅字（!）；舊見證沒有車主名退回「別人的車」；自己的車不寫車主

@@ -342,7 +342,7 @@ function CG.within(o, x, y, z, d)
 end
 local function near(p, o, d) return CG.within(o, p:getX(), p:getY(), p:getZ(), d) end
 
--- 回 allow, reason, oid, quiet（quiet＝目標表要求權限不足時不提示送指令的人）
+-- 回 allow, reason, oid, quiet, need（quiet＝目標表要求權限不足時不提示送指令的人；need＝權限不足時缺的第一個動作碼）
 function CG.decide(rule, module, command, player, args)
     local O = MVM.Own
     local targets, onAllow, refuse = rule(player, args)
@@ -361,7 +361,7 @@ function CG.decide(rule, module, command, player, args)
         end
         if rec ~= nil then
             guarded = true
-            if not ok then return false, reason, rec.oid, targets.quiet end
+            if not ok then return false, reason, rec.oid, targets.quiet, acts[1] end
             if t.vehicle and not near(player, t.vehicle, CG.NEAR) then return false, "TOO_FAR", rec.oid end
         end
     end
@@ -403,14 +403,17 @@ function CG.neutralize(module, args)
     for _, k in ipairs(NEG_IDS[module] or {}) do args[k] = -1 end
 end
 
--- guard：武器打車被擋（砸窗、CG.onHit）時這台車是否在停車保全布防中（客戶端據此顯示「保全擋下」或「別人的車」）
-local function notify(player, label, reason, oid, guard)
-    local S = MVM.Srv
+-- guard：武器打車被擋（砸窗、CG.onHit）時這台車是否在停車保全布防中（客戶端據此顯示「保全擋下」或「別人的車」）。
+-- need＝缺的動作碼、owner＝車主帳號（見證的 part modData 本來就帶給右鍵顯示），玩家端提示寫出車主與要哪項權限
+local function notify(player, label, reason, oid, guard, need)
+    local S, O = MVM.Srv, MVM.Own
     if S == nil or not instanceof(player, "IsoPlayer") then return end
     local key, t = tostring(player:getUsername()), getTimestampMs()
     if MVM.recent(t, R.notified[key], CG.NOTIFY_MS) then return end
     R.notified[key] = t
-    S.send(player, "enforcement", { action = label, reason = reason, oid = oid, guard = guard })
+    local rec = oid and O.state() and O.state().recordsByOid[oid]
+    S.send(player, "enforcement", { action = label, reason = reason, oid = oid, guard = guard, need = need,
+        owner = rec and rec.ownerUser })
 end
 
 function CG.onCommand(module, command, player, args)
@@ -419,11 +422,11 @@ function CG.onCommand(module, command, player, args)
     if rule == nil or type(args) ~= "table" then return end
     local O = MVM.Own
     if O == nil then return once("NO_LEDGER", "command gate inactive: ownership system not loaded") end
-    local ok, allow, reason, oid, quiet = pcall(CG.decide, rule, module, command, player, args)
+    local ok, allow, reason, oid, quiet, need = pcall(CG.decide, rule, module, command, player, args)
     local label = "CMD:" .. module .. "." .. command
     if not ok then
         once("ERR " .. label, "command gate error (refused) " .. label .. ": " .. tostring(allow))
-        allow, reason, oid, quiet = false, "GATE_ERROR", nil, nil
+        allow, reason, oid, quiet, need = false, "GATE_ERROR", nil, nil, nil
     end
     if allow then return end
     CG.neutralize(module, args)
@@ -438,7 +441,7 @@ function CG.onCommand(module, command, player, args)
     -- 車主通知的節流在 ParkedGuard（同一台車＋同一攻擊者），這裡每次拒絕都要問
     local guard = nil
     if label == "CMD:vehicle.damageWindow" then guard = MVM.Parked and MVM.Parked.onAttack(player, oid) or false end
-    notify(player, label, reason, oid, guard)
+    notify(player, label, reason, oid, guard, need)
 end
 
 -- 打到沒有車窗的零件（引擎蓋、後車廂、車燈、輪胎、窗已破或搖下的門）時原版不送任何指令，伺服器處理 PlayerHitVehicle
@@ -455,7 +458,7 @@ function CG.onHit(player, vehicleId)
     if rec == nil then return end
     local ok, reason = O.allowsRecord(player, rec, "SALVAGE")
     if ok then return end
-    notify(player, "HIT", reason, rec.oid, MVM.Parked and MVM.Parked.onAttack(player, rec.oid) or false)
+    notify(player, "HIT", reason, rec.oid, MVM.Parked and MVM.Parked.onAttack(player, rec.oid) or false, "SALVAGE")
 end
 
 -- 只在伺服器註冊一次：Lua 重載時換掉 MVM.CommandGate，已註冊的轉接呼叫新版

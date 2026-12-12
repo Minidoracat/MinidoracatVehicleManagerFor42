@@ -93,9 +93,11 @@ local function pushback(spec, a, vehicle, part)
     end
 end
 
-local function enforce(player, action, reason, oid)
+-- need＝被擋的動作碼（玩家端提示「需要哪項權限」）；owner＝車主帳號，見證的 part modData 本來就帶給右鍵顯示
+local function enforce(player, action, reason, oid, need)
     if player and instanceof(player, "IsoPlayer") then
-        S.send(player, "enforcement", { action = action, reason = reason, oid = oid })
+        local rec = oid and O.state() and O.state().recordsByOid[oid]
+        S.send(player, "enforcement", { action = action, reason = reason, oid = oid, need = need, owner = rec and rec.ownerUser })
     end
 end
 
@@ -167,13 +169,13 @@ function G.decide(spec, a)
                 if other ~= nil and other ~= vehicle then
                     local ok2, reason2, rec2 = judge(spec, a, other, nil, { extra.action }, "_mvmIntentAlso" .. i)
                     guarded = guarded or rec2 ~= nil
-                    if not ok2 then allow, reason, rec = false, reason2, rec2 end
+                    if not ok2 then allow, reason, rec, act = false, reason2, rec2, extra.action end
                 end
             end
             for _, r in ipairs(allow and spec.carrier and O.carriedBy(spec.carrier(a)) or {}) do
                 guarded = true
                 local ok3, reason3 = O.allowsRecord(a.character, r, "TOW", { op = spec.class })
-                if not ok3 then allow, reason, rec = false, reason3, r end
+                if not ok3 then allow, reason, rec, act = false, reason3, r, "TOW" end
             end
             -- 載著受保護紀錄的拖車，拖吊零件與載貨零件連車主也不能動（CG.cargoPart，CARRIER_PART），同樣在權限之後判。
             -- spec.check(a, guarded)：額外條件（距離、位置要在原 complete 之前擋：complete 回送被防火牆拒絕後仍會直接改車）
@@ -188,7 +190,7 @@ function G.decide(spec, a)
         pushback(spec, a, vehicle, part)
         if not a._mvmNotified then
             a._mvmNotified = true
-            enforce(a.character, spec.class, reason or "NOT_AUTHORIZED", rec and rec.oid)
+            enforce(a.character, spec.class, reason or "NOT_AUTHORIZED", rec and rec.oid, act)
         end
     end
     return allow
@@ -364,7 +366,7 @@ function G.wrapAutoDrive()
                 { part = part, op = install == true and "install" or "uninstall", mod = "MinidoracatAutoDrive" })
             if rec ~= nil and not ok then
                 if part then vehicle:transmitPartItem(part) end
-                enforce(player, "MDADDevice", reason, rec.oid)
+                enforce(player, "MDADDevice", reason, rec.oid, install == true and "REPAIR" or "SALVAGE")
                 return false, MDAD.FAIL_GENERIC or "UI_MinidoracatAutoDrive_InstallFailed"
             end
         end
@@ -429,7 +431,7 @@ function G.wrapFarMove()
         if not sq or not SafeHouse.isSafehouseAllowLoot(sq, player) then return nil, "safehouse (vehicle manager)" end
         local ok, reason, rec = O.canUse(player, v, act, { op = "TrucksmithFar", mod = "Trucksmith" })
         if rec ~= nil and not ok then
-            enforce(player, "TrucksmithFar", reason, rec.oid)
+            enforce(player, "TrucksmithFar", reason, rec.oid, act)
             return nil, "not authorized (vehicle manager)"
         end
         return r, why
@@ -473,7 +475,7 @@ function G.hookRV()
     RVHooks.register("preEnter", function(ctx)
         local ok, reason, rec = O.canUse(ctx.player, ctx.vehicle, "CARGO", { op = "RVHooks.preEnter", mod = "PROJECTRVInterior42" })
         if rec == nil or ok then return end
-        enforce(ctx.player, "RVHooks.preEnter", reason, rec.oid)
+        enforce(ctx.player, "RVHooks.preEnter", reason, rec.oid, "CARGO")
         return false
     end)
 end
@@ -504,7 +506,7 @@ local function summonCheck(player)
         if R.summons[player] == nil then R.summons[player] = vid end -- 沒停成：下一秒再試
         return
     end
-    enforce(player, "SUMMON", reason, rec and rec.oid)
+    enforce(player, "SUMMON", reason, rec and rec.oid, "DRIVE")
     O.audit("WARN", "SUMMON_STOPPED", { actor = O.principal(player), oid = rec and rec.oid, owner = rec and rec.ownerUser, reason = reason })
 end
 
@@ -531,7 +533,7 @@ local function roomCheck(player, t)
     end
     R.rvAt[player] = t
     O.deny(O.principal(player), "ROOM", recs[1].oid, "DENY_ROOM")
-    enforce(player, "ROOM", reason, recs[1].oid)
+    enforce(player, "ROOM", reason, recs[1].oid, "CARGO")
     sendClientCommand(player, "RVServer", "exitRV", {})
 end
 
@@ -544,7 +546,7 @@ local function occupantCheck(player, t)
     local ok, reason, rec = O.canUse(player, v, seat == 0 and "DRIVE" or "PASSENGER", { silent = true })
     if rec ~= nil and not ok then
         O.deny(O.principal(player), "OCCUPANCY", rec.oid, "DENY_OCCUPANCY")
-        enforce(player, "OCCUPANCY", reason, rec.oid)
+        enforce(player, "OCCUPANCY", reason, rec.oid, seat == 0 and "DRIVE" or "PASSENGER")
         if MVM.sandbox("WatchdogAction", 1) >= 2 then
             -- 原版 permanentlyRemove 的順序：先 S2C 讓 client 下車，再 server exit（Phase 0 gate 9）
             player:sendObjectChange(IsoObjectChange.EXIT_VEHICLE)
@@ -563,7 +565,7 @@ local function occupantCheck(player, t)
             v:breakConstraint(true, false)
             O.audit("WARN", "DENY", { actor = who, role = "TOW", oid = trec.oid, owner = trec.ownerUser,
                 reason = "TOW_DETACHED" })
-            enforce(player, "TOW", "NOT_AUTHORIZED", trec.oid)
+            enforce(player, "TOW", "NOT_AUTHORIZED", trec.oid, "TOW")
             if trec.ownerUser and trec.ownerUser ~= who then
                 S.notify(trec.ownerUser, { key = "IGUI_MVM_Notice_TowDetached", oid = trec.oid, who = who, bad = true })
             end

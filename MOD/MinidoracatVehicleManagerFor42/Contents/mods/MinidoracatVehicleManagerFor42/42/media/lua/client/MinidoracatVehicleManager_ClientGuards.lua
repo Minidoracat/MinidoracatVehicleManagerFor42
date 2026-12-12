@@ -51,20 +51,21 @@ end
 
 -- ------------------------------------------------------------ UX guards ---
 -- 被拒的原因記在 lastReason：租用名額到期鎖住的車（RENT_LOCKED）提示要怎麼解鎖、陣營分享暫停中的車（FACTION_PAUSED）
--- 提示要車主恢復，都不是「沒有車主的分享」
-local lastReason = nil
+-- 提示要車主恢復，都不是「沒有車主的分享」。lastVehicle／lastAct：被擋的車與動作，提示寫出車主與缺哪項權限
+local lastReason, lastVehicle, lastAct = nil, nil, nil
 local function allowed(chr, vehicle, act)
     if vehicle == nil then return true end
     local ok, reason = MVM.clientCanUse(chr, vehicle, act)
-    if not ok then lastReason = reason end
+    if not ok then lastReason, lastVehicle, lastAct = reason, vehicle, act end
     return ok
 end
 
--- 預設提示「受保護」；check 可在 action._mvmText 放別的文字（例：MSW 拖車沒綁定）
+-- 預設提示「受保護」（車主與缺的權限取自 guardValid 記下的）；check 可在 action._mvmText 放別的文字（例：MSW 拖車沒綁定）
 local function refuse(action)
     if not action._mvmTold then
         action._mvmTold = true
-        MVM.notify(action.character, action._mvmText or MVM.protectedText(action.character), true)
+        MVM.notify(action.character, action._mvmText
+            or MVM.protectedText(action.character, action._mvmOwner, action._mvmNeed), true)
     end
     return false
 end
@@ -74,10 +75,13 @@ local function guardValid(cls, check)
     local orig = cls.isValid
     cls.isValid = function(self)
         if self._mvmOk == nil then
-            lastReason = nil
+            lastReason, lastVehicle, lastAct = nil, nil, nil
             self._mvmOk = check(self)
             if not self._mvmOk and (lastReason == "RENT_LOCKED" or lastReason == "FACTION_PAUSED") and self._mvmText == nil then
                 self._mvmText = MVM.reasonText(lastReason)
+            elseif not self._mvmOk and lastVehicle ~= nil then
+                local row = MVM.clientProjection(self.character:getPlayerNum(), lastVehicle)
+                self._mvmOwner, self._mvmNeed = row and row.owner, lastAct
             end
         end
         if not self._mvmOk then return refuse(self) end
@@ -241,7 +245,7 @@ MVM.clientHandlers.enforcement = function(payload)
     -- 武器打車被擋（砸窗、hitReport）：停車保全中說「打不壞」，否則說「已被綁定、車主會收到通知」（車照樣會壞，見 guards.md）
     elseif payload.guard ~= nil then
         text = getText(payload.guard == true and "IGUI_MVM_Guard_Hit" or "IGUI_MVM_Attack_Owned")
-    elseif payload.reason == "NOT_AUTHORIZED" then text = MVM.protectedText(p)
+    elseif payload.reason == "NOT_AUTHORIZED" then text = MVM.protectedText(p, payload.owner, payload.need)
     -- 其餘寫出原因與怎麼辦（離車太遠、拖車要先綁定、載著車不能再被裝、隔離、伺服器啟動中）；沒有譯文的碼正常操作碰不到，
     -- MVM.reasonText 退回不帶代碼的通用說明
     else text = MVM.reasonText(payload.reason) end
