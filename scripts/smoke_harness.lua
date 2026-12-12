@@ -1945,6 +1945,19 @@ do -- 保留期限：天數 0 不顯示；日期照語系排列、月日補零
     check(FU.coordsText({ state = "PENDING_REBIND", lastKnownX = 11871, lastKnownY = 7044 }) == "11871,7044,0"
         and FU.coordsText({ state = "ACTIVE", lastKnownX = 1, lastKnownY = 2 }) == nil and FU.coordsText({ state = "ACTIVE" }) == nil,
         "待轉入複製匯入時的位置（樓層記 0）；卡片寫「位置不明」時沒有複製")
+    local hist = FU.filter({ h = { oid = "h", role = "OWNER", name = "aaa", state = "RELEASED", grants = {} },
+        z = { oid = "z", role = "OWNER", name = "zzz", state = "ACTIVE", grants = {} } }, "OWNED", "")
+    check(hist[1].oid == "z" and hist[2].oid == "h", "我的車：歷史紀錄排在現役車之後（名稱排前面也一樣）")
+    local locked = { role = "OWNER", state = "ACTIVE", name = "", script = "Base.CarNormal", lock = { kind = "RENT" }, guard = "ON" }
+    local function flagged(rows, key)
+        local n = 0
+        for _, l in ipairs(rows) do if l[key] then n = n + 1 end end
+        return n
+    end
+    local ownL, admL = FU.cardLines(locked, "OWNED", b, "", at), FU.cardLines(locked, "ADMIN", b, "", at)
+    check(flagged(ownL, "alert") == 2 and flagged(admL, "alert") == 0,
+        "詳情卡：車主的鎖定原因與租約提示放進提醒框，管理員看同一台不抽出來")
+    check(flagged(ownL, "guard") == 1 and flagged(admL, "guard") == 0, "詳情卡：保全行帶 guard 標記（SLOTS 模式換成開關），管理頁沒有")
 end
 local many, names = {}, { "g", "c", "e", "a", "f", "b", "d" }
 for i, nm in ipairs(names) do many["o" .. i] = { oid = "o" .. i, role = "OWNER", name = nm, state = "ACTIVE", grants = {} } end

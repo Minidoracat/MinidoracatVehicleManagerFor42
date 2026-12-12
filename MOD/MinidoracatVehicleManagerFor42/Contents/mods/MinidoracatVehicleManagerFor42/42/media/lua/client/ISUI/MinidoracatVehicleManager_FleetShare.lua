@@ -342,7 +342,8 @@ function FW:layoutShareEditor(s)
         self:text(getText("IGUI_MVM_Share_PublicLimit"), "textMuted")
     end
     self:gap(GAP)
-    -- 全選靠右，開關在下
+    -- 「權限」小標；全選靠右，開關在下
+    self:heading(getText("IGUI_MVM_Share_Permissions"))
     self:syncCheckAll()
     self:rowRight({ self.btnCheckAll })
     self:checkGrid(s.target)
