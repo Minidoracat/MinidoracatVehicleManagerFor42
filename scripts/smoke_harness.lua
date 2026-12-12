@@ -6234,8 +6234,8 @@ PZAPI.ModOptions:getOptions("MinidoracatVehicleManager").items.ShowButton.value 
 PZAPI.ModOptions:getOptions("MinidoracatVehicleManager"):apply()
 check(fl.visible == true, "舊框架浮鈕：選項改回顯示，套用後立即出現")
 
--- 清單重建時原選取不見了（搜尋把它濾掉）：改選別台車，分享草稿（帳號欄、權限開關）一起清掉，免得送到新選到的那台；
--- 選取沒變時草稿保留
+-- 清單重建時原選取不見了（搜尋把它濾掉）：分享頁沒開就改選別台車，分享草稿（分享頁、帳號欄、權限開關）一起清掉，
+-- 免得送到新選到的那台；選取沒變時草稿保留；分享頁開著時不改選（草稿留著，清掉搜尋字就回來）
 do
     local function box() return { on = false, setChecked = function(self, v) self.on = v end } end
     local typed = "bob"
@@ -6245,6 +6245,7 @@ do
         userEntry = { setText = function(_, s) typed = s end },
         tabs = { setItemVisible = function() end, setItemLabel = function() end, setSelected = function() end },
         list = { setItems = function() end, setSelectedIndex = function() end },
+        pane = { setYScroll = function() end }, placeColumns = function() end,
         bucket = function() return bucket end, layoutDetail = function() end }, MVM.FleetWindow)
     f.checks[1]:setChecked(true)
     f:rebuild()
@@ -6253,6 +6254,13 @@ do
     f:rebuild()
     check(kept and f.selectedOid == "b" and f.current == rows.b and typed == "" and not f.checks[1].on,
         "清單重建：原選取還在時分享草稿保留；被搜尋濾掉而改選別台車時，帳號欄與權限開關清空")
+    local open = { oid = "b", epoch = "e1", mode = "new", target = "player" }
+    f.share, f.query = open, "alpha"
+    f:rebuild()
+    check(f.selectedOid == "b" and f.share == open, "清單重建：分享頁開著、那台被搜尋濾掉時不改選，分享頁草稿留著")
+    f.share = nil
+    f:rebuild()
+    check(f.selectedOid == "a" and f.share == nil, "清單重建：分享頁沒開時照舊改選")
 end
 
 MinidoracatUI, ISPanel, UIFont, getCore, ISLayoutManager, PZAPI = saved.UI, saved.panel, saved.font, saved.core, saved.layout, saved.pzapi
