@@ -3517,7 +3517,7 @@ do -- 租用確認頁在窄視窗（長語言、大字級）不超出內容寬�
     local sw = setmetatable({ live = true, lines = {}, placed = {}, y = 12, innerW = 260,
         env = { ok = true, plan = PLAN, entitlement = { rentalCommitted = 3, rentals = {} },
             balances = { survivor = { available = 99999 } } },
-        sheet = { kind = "rental", qty = 1, auto = true },
+        sheet = { kind = "rental", qty = 1, auto = true, terms = PLAN.revision },
         less = fake(20), more = fake(20), sheetAuto = box, btnPay = fake(60), btnCancel = fake(60) }, MVM.BillingWindow)
     sw:layoutSheet(ENT, sw.env, { total = 5 })
     local right, over = 12 + 260, {}
@@ -3527,9 +3527,17 @@ do -- 租用確認頁在窄視窗（長語言、大字級）不超出內容寬�
     for _, c in ipairs(sw.placed) do
         if c.x + c.width > right then over[#over + 1] = tostring(c.label or c.title) end
     end
+    local quiet = sw.sheet.notice == nil
+    local newer = {}
+    for k, v in pairs(PLAN) do newer[k] = v end
+    newer.revision, newer.rentalDays = PLAN.revision + 1, 14
+    sw.env.plan, sw.lines, sw.placed, sw.y = newer, {}, {}, 12
+    sw:layoutSheet(ENT, sw.env, { total = 5 })
     getTextManager = savedTM
     check(#over == 0 and box.label == "IGUI_MVM_Slots_SheetAutoBox",
         "租用確認頁：每行文字與控制項都在內容寬內；到期自動續租開關只放短句，每期金額另起一行")
+    check(quiet and sw.sheet.notice == true and sw.sheet.terms == newer.revision,
+        "確認頁開著時方案變了（同價改天數的變更通知先到）：畫面換成新條件並提示，不會不聲不響照新條件付款")
 end
 local purchaseReply, orderReply, requestedOrder, lastQuote
 local purchaseCount, quoteCount = 0, 0
@@ -3646,12 +3654,15 @@ check(consent and consent.enabled == true and consent.rental == "o-r" and consen
 consent.cb({ ok = false, error = "terms_changed" })
 check(w.busy == nil and w.messageToken == "errorText" and w.message:find("IGUI_MVM_Slots_PaidAutoFailed", 1, true) == 1,
     "付款後同意失敗：說明付款已完成、自動續租沒開與原因")
-consent = nil
+consent, purchaseReply = nil, nil
 w:onRent()
 w:onPay()
-lastQuote.cb({ ok = true, quote = { id = "q-r2", orderId = "o-r2", kind = "rental", quantity = 1, amount = 250, currency = "survivor" } })
-purchaseReply({ ok = true, orderId = "o-r2" })
-check(consent == nil and w.message == "IGUI_MVM_Slots_PaidDone", "沒勾自動續租就不送同意")
+local beforeR2 = purchaseCount
+lastQuote.cb({ ok = true, quote = { id = "q-r2", orderId = "o-r2", kind = "rental", quantity = 1, amount = 250, currency = "survivor",
+    termsRevision = 3 } })
+local paidR2 = purchaseCount == beforeR2 + 1 and lastQuote.paid == "q-r2" and purchaseReply ~= nil
+if purchaseReply then purchaseReply({ ok = true, orderId = "o-r2" }) end
+check(paidR2 and consent == nil and w.message == "IGUI_MVM_Slots_PaidDone", "沒勾自動續租：照常付款，付款後不送同意")
 
 -- 勾了自動續租但付款逾時：意圖跟著訂單，查回同一筆 paid 才補送同意；查回未付款就不送
 local function rentTimedOut(orderId)
@@ -6110,6 +6121,27 @@ check(fl.visible == false and fl.tipHidden == true, "舊框架浮鈕：越權結
 PZAPI.ModOptions:getOptions("MinidoracatVehicleManager").items.ShowButton.value = true
 PZAPI.ModOptions:getOptions("MinidoracatVehicleManager"):apply()
 check(fl.visible == true, "舊框架浮鈕：選項改回顯示，套用後立即出現")
+
+-- 清單重建時原選取不見了（搜尋把它濾掉）：改選別台車，分享草稿（帳號欄、權限開關）一起清掉，免得送到新選到的那台；
+-- 選取沒變時草稿保留
+do
+    local function box() return { on = false, setChecked = function(self, v) self.on = v end } end
+    local typed = "bob"
+    local rows = { a = { oid = "a", role = "OWNER", name = "Alpha" }, b = { oid = "b", role = "OWNER", name = "Bravo" } }
+    local bucket = { rows = rows, notices = {} }
+    local f = setmetatable({ tab = "OWNED", query = "", selectedOid = "a", checks = { box(), box() },
+        userEntry = { setText = function(_, s) typed = s end },
+        tabs = { setItemVisible = function() end, setItemLabel = function() end, setSelected = function() end },
+        list = { setItems = function() end, setSelectedIndex = function() end },
+        bucket = function() return bucket end, layoutDetail = function() end }, MVM.FleetWindow)
+    f.checks[1]:setChecked(true)
+    f:rebuild()
+    local kept = f.selectedOid == "a" and typed == "bob" and f.checks[1].on
+    f.query = "bravo"
+    f:rebuild()
+    check(kept and f.selectedOid == "b" and f.current == rows.b and typed == "" and not f.checks[1].on,
+        "清單重建：原選取還在時分享草稿保留；被搜尋濾掉而改選別台車時，帳號欄與權限開關清空")
+end
 
 MinidoracatUI, ISPanel, UIFont, getCore, ISLayoutManager, PZAPI = saved.UI, saved.panel, saved.font, saved.core, saved.layout, saved.pzapi
 MVM.clientOverride, MVM.FleetWindow, MVM.FleetUI, MVM.onFleetChanged, MVM.clientMenuHooks =

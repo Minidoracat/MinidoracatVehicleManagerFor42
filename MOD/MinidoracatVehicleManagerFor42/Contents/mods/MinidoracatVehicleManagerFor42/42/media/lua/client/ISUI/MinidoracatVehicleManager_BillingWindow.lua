@@ -1,8 +1,8 @@
 -- 綁定名額視窗（車隊視窗「名額」按鈕開啟）：最上面是能綁幾台，下面是買斷／租用兩顆主按鈕與「我的租約」
 -- （每張租約一張卡片：剩餘時間、續租、自動續租；只有需要處理時才多一行）。買斷、租用、續租、同意自動續租
 -- 都在視窗內的確認頁（sheet）完成。付款全走 Economy client（MinidoracatEconomy.v1.Client.Entitlements，
--- late bind、不 require）：付款鈕先 quote，報價金額等於確認頁金額才立刻以同一張 quoteId purchase；
--- 不同（方案剛改）就不付款，確認頁換成新金額並提示。名額商品付款當下生效（Economy instant 商品）。
+-- late bind、不 require）：付款鈕先 quote，報價與確認頁條件相符（BU.quoteMatches）才立刻以同一張 quoteId purchase；
+-- 不同（方案剛改）就不付款，確認頁換成新方案並提示。名額商品付款當下生效（Economy instant 商品）。
 -- 規則：畫面只顯示 server 回來的狀態（不樂觀更新）；付款逾時＝結果未知，不自動重送、不換新報價，
 -- 只提供「查詢購買結果」（唯讀讀同一筆 order）；自動續租預設關、開啟前先在確認頁同意該張租約的條款。
 -- 伺服器整合狀態（fleetSnapshot 名額數字的 economy）不是 READY 時只顯示原因、不呼叫 Economy（SP 也是）。
@@ -918,6 +918,8 @@ local SHEET_TITLES = { permanent = "IGUI_MVM_Btn_BuySlots", rental = "IGUI_MVM_B
 
 function W:layoutSheet(E, env, q)
     local s, plan, ent = self.sheet, tbl(env.plan), tbl(env.entitlement)
+    -- 確認頁開著時方案變了（變更通知先到）：畫面已換成新條件，提示玩家看過再付
+    if s.terms ~= plan.revision then s.notice, s.terms = true, plan.revision end
     self:addText(getText(SHEET_TITLES[s.kind]), "text", FM)
     self.y = self.y + GAP
     if s.kind == "permanent" or s.kind == "rental" then
@@ -1016,7 +1018,7 @@ function W:openSheet(kind, rental)
     elseif not self:canPurchase() then
         return
     end
-    self.sheet = { kind = kind, rental = rental, qty = 1 }
+    self.sheet = { kind = kind, rental = rental, qty = 1, terms = tbl(tbl(self.env).plan).revision }
     self:say(nil)
 end
 
@@ -1051,7 +1053,7 @@ function W:onAgree(b)
     if r ~= nil and tbl(env.plan).autoRenewAllowed then self:openSheet("auto", r.id) end
 end
 
--- 付款鈕：先報價；報價金額與確認頁一致才付款（onQuote）。同意自動續租直接送出
+-- 付款鈕：先報價；報價與確認頁條件相符才付款（onQuote）。同意自動續租直接送出
 function W:onPay()
     local s, env = self.sheet, tbl(self.env)
     if s == nil then return end
@@ -1075,7 +1077,7 @@ function W:startQuote(kind, quantity, rental)
     if rid == nil then self:localRefusal(why) end
 end
 
--- 報價回來：金額、幣別等於確認頁上的就付款；不同（方案剛改）不付款，確認頁依新方案重算並提示
+-- 報價回來：與確認頁條件相符（BU.quoteMatches）就付款；不同（方案剛改）不付款，確認頁依新方案重算並提示
 function W:onQuote(res)
     self.busy, self.dirty = nil, true
     if res.unknown then return self:say(getText("IGUI_MVM_Slots_QuoteNoAnswer"), "errorText") end
