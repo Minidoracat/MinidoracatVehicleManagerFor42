@@ -507,7 +507,7 @@ local SCHEMA = {
     setFactionShare = { expectedOid = "uuid", expectedEpoch = "uuid", enabled = "bool", actionBits = "bits" },
     restoreFactionShare = { oids = "oids" },
     setPublicShare = { expectedOid = "uuid", expectedEpoch = "uuid", actionBits = "publicBits" },
-    addMember = { expectedOid = "uuid", username = "user", actionBits = "bits" },
+    addMember = { expectedOid = "uuid", ["expectedEpoch?"] = "uuid", username = "user", actionBits = "bits" },
     removeMember = { expectedOid = "uuid", username = "user" },
     leaveShared = { expectedOid = "uuid" },
     transfer = { vehicleId = "id", expectedOid = "uuid", expectedEpoch = "uuid", recipient = "user" },

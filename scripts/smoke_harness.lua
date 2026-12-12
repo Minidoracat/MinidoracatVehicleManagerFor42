@@ -704,6 +704,10 @@ car = vehicle(1, 101, 5001, "Base.CarNormal", 1, 1)
 ack = claim(A, car)
 local r = rec(ack.oid)
 check(O.canUse(B, car, "PASSENGER") == false, "私人預設：他人被拒")
+check(cmd(A, "addMember", { expectedOid = r.oid, expectedEpoch = "00000000-0000-4000-8000-000000000000", username = "bob",
+    actionBits = MVM.ACTIONS.DRIVE }).reason == "STALE_TARGET" and #r.grants == 0, "addMember 帶舊 epoch：STALE_TARGET、成員不變")
+check(cmd(A, "addMember", { expectedOid = r.oid, expectedEpoch = r.epoch, username = "bob", actionBits = MVM.ACTIONS.DRIVE }).ok
+    and #r.grants == 1, "addMember 帶目前 epoch 可加")
 check(cmd(A, "addMember", { expectedOid = r.oid, username = "bob", actionBits = MVM.ACTIONS.DRIVE + MVM.ACTIONS.TRACK }).ok, "加 member")
 check(O.canUse(B, car, "DRIVE") and O.canUse(B, car, "PASSENGER") and O.canUse(B, car, "TRACK"), "member DRIVE／隱含 PASSENGER／TRACK")
 check(not O.canUse(B, car, "SALVAGE") and not O.canUse(B, car, "MANAGE"), "member 沒給的 action 與 MANAGE 被拒")
