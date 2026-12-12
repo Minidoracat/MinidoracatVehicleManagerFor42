@@ -459,8 +459,9 @@ function F.keepIndex(rows, oid, share)
 end
 
 -- ------------------------------------------------------------ 分享頁 ---
--- 分享頁的狀態 self.share＝{ oid, epoch, mode＝"new"|"edit", target＝"player"|"faction"|"public", user, who, bits0 }：
--- 草稿屬於 share.oid 那台（不讀目前選取）；who＝顯示用的對象名，bits0＝編輯前的權限（新增是 0）
+-- 分享頁的狀態 self.share＝{ oid, epoch, mode＝"new"|"edit", target＝"player"|"faction"|"public", user, who, faction, leader }：
+-- 草稿屬於 share.oid 那台（不讀目前選取）；who＝顯示用的對象名；faction／leader＝陣營名與編輯中那份分享綁的領袖。
+-- 原權限不存在草稿裡，每次從車隊資料讀（FW:draftBase）
 
 -- 對象的顯示名：玩家（帳號）、陣營（陣營名）、所有人
 function F.shareWho(target, name)
@@ -469,14 +470,14 @@ function F.shareWho(target, name)
     return getText("IGUI_MVM_Share_PlayerName", tostring(name or "?"))
 end
 
--- 「目前分享給」的列：所有人、陣營（paused＝暫停中）、各成員
+-- 「目前分享給」的列：所有人、陣營（paused＝暫停中，leader＝分享綁的領袖）、各成員
 function F.shareTargets(row)
     local out = {}
     if (row.publicBits or 0) > 0 then
         out[#out + 1] = { target = "public", bits = row.publicBits, who = F.shareWho("public", nil) }
     end
     if row.factionShare then
-        out[#out + 1] = { target = "faction", name = row.factionName, bits = row.factionActionBits or 0,
+        out[#out + 1] = { target = "faction", name = row.factionName, bits = row.factionActionBits or 0, leader = row.factionLeader,
             paused = row.factionState == "SUSPENDED", who = F.shareWho("faction", row.factionName) }
     end
     for _, g in ipairs(row.grants or {}) do
@@ -521,27 +522,29 @@ function F.memberBits(row, user)
 end
 
 -- 每次重排先檢查草稿：nil＝照舊；"close"＝關頁（那台不在、不是自己的、不能再管理分享〔解除、隔離〕或 epoch 換了）；
--- "new"＝編輯的對象已不在名單（陣營暫停或換了名也算），轉成新增。rows＝快照的 b.rows（不是篩選後的清單：被搜尋篩掉不算不在）
+-- "new"＝編輯的對象已不在名單（陣營暫停、換了名或換了領袖也算），轉成新增。rows＝快照的 b.rows（不是篩選後的清單：被搜尋篩掉不算不在）
 function F.shareSync(share, rows)
     local row = rows and rows[share.oid]
     if not F.canShare(row) or row.epoch ~= share.epoch then return "close" end
     if share.mode ~= "edit" then return nil end
     for _, t in ipairs(F.shareTargets(row)) do
         if t.target == share.target and (t.target ~= "player" or t.user == share.user)
-            and (t.target ~= "faction" or (not t.paused and t.name == share.faction)) then return nil end
+            and (t.target ~= "faction" or (not t.paused and t.name == share.faction and t.leader == share.leader)) then return nil end
     end
     return "new"
 end
 
 -- 分享頁送出的指令與參數：車只取草稿的 oid／epoch（不讀目前選取，換車也送不到別台）；編輯玩家用草稿的帳號；陣營帶畫面上
--- 的陣營名（伺服器套到車主現在的陣營，名字不符回 STALE_TARGET）。所有人只帶允許公開的權限；權限 0、沒填帳號或沒有陣營回 nil
+-- 的陣營名（伺服器套到車主現在的陣營，名字不符回 STALE_TARGET），編輯再帶那份分享綁的領袖（換了領袖不能由編輯認可）。
+-- 所有人只帶允許公開的權限；權限 0、沒填帳號、沒有陣營或編輯陣營卻不知道領袖回 nil
 function F.shareRequest(share, bits, user)
     if share.target == "public" then bits = F.publicBits(bits) end
     if (bits or 0) == 0 then return nil end
     local args = { expectedOid = share.oid, expectedEpoch = share.epoch, actionBits = bits }
     if share.target == "faction" then
-        if share.faction == nil then return nil end
+        if share.faction == nil or (share.mode == "edit" and share.leader == nil) then return nil end
         args.enabled, args.expectedFaction = true, share.faction
+        if share.mode == "edit" then args.expectedLeader = share.leader end
         return "setFactionShare", args
     elseif share.target == "public" then
         return "setPublicShare", args
@@ -1198,7 +1201,7 @@ function FleetWindow:layoutDetail()
         self.share, self.dirty = nil, true
         MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_Closed"), false)
     elseif sync == "new" then
-        self.share.mode, self.share.bits0 = "new", 0
+        self.share.mode, self.share.leader = "new", nil
         MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_TargetGone", self.share.who), false)
     end
     local mode = MVM.guardModeFor(b)
@@ -1426,7 +1429,8 @@ function FleetWindow:send(command, args, okText)
             local warn = false
             if okText then self.message, warn = okText(ack) else self.message = getText("IGUI_MVM_Done") end
             bad = warn == true
-            if self.message then MVM.notify(getSpecificPlayer(0), self.message, bad) end
+            -- 每筆成功都是伺服器確認過的不同請求：不套同句去重（例：連續恢復兩種名額的預設）
+            if self.message then MVM.notify(getSpecificPlayer(0), self.message, bad, true) end
         else
             self.message = MVM.reasonTextFor(ack.reason, ack.occupant)
         end

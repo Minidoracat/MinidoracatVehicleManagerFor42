@@ -106,12 +106,15 @@ function FW:draftWho(user)
     return F.shareWho("public", nil)
 end
 
--- 送出前的原權限：編輯是 bits0；新增時帳號是現有成員（伺服器 addMember 整組取代）就是他現在的權限
+-- 送出前的原權限，一律讀最新的車隊資料（送出後等回覆時伺服器已改過也跟上）：玩家是那個帳號現在的權限（新增時填到現有成員也是，
+-- 伺服器 addMember 整組取代）；陣營、所有人只在編輯時算（新增或重新分享＝0）
 function FW:draftBase(user)
     local s = self.share
-    if s.mode == "edit" or s.target ~= "player" then return s.bits0 end
     local b = self:bucket()
-    return F.memberBits(b and b.rows and b.rows[s.oid], user)
+    local row = b and b.rows and b.rows[s.oid]
+    if s.target == "player" then return F.memberBits(row, user) end
+    if s.mode ~= "edit" or row == nil then return 0 end
+    return (s.target == "public" and row.publicBits or row.factionActionBits) or 0
 end
 
 -- 摘要行（liveText 每幀呼叫）：帳號、權限、處理中有變才重組並斷行（行數變了請殼重排），順便更新送出鈕的標題、位置與能不能按
@@ -140,7 +143,7 @@ function FW:draftLine()
     if btn.width > room then btn:setWidth(room) end
     btn:setX(self.innerW - btn.width)
     if cancel:getIsVisible() then cancel:setX(btn.x - GAP - cancel.width) end
-    -- 權限 0、沒填帳號、權限沒有變更時不能送（伺服器同樣會擋）
+    -- 編輯器的送出規則：權限 0、沒填帳號、權限沒有變更時不能送
     btn:setEnabled(not busy and who ~= nil and F.shareRequest(s, bits, user) ~= nil and (base == 0 or bits ~= base))
     return c.lines, "textMuted"
 end
@@ -148,7 +151,7 @@ end
 -- 回到新增模式（玩家分頁、草稿清空）：送出成功、取消編輯、停止的就是正在編輯的對象
 function FW:resetDraft()
     local s = self.share
-    s.mode, s.target, s.user, s.who, s.bits0, s.locked, s.faction = "new", "player", nil, nil, 0, nil, nil
+    s.mode, s.target, s.user, s.who, s.locked, s.faction, s.leader = "new", "player", nil, nil, nil, nil, nil
     self.shareTabs:setSelected("player", true)
     self:setChecks(0)
     self.userEntry:setText("")
@@ -157,7 +160,7 @@ end
 -- 「管理分享」（車輛頁的按鈕）：草稿只屬於這台（oid／epoch），換車、那台不見或 epoch 換了就關頁（F.shareSync）
 function FW:openShare(row)
     if not F.canShare(row) then return end
-    self.share = { oid = row.oid, epoch = row.epoch, mode = "new", target = "player", bits0 = 0 }
+    self.share = { oid = row.oid, epoch = row.epoch, mode = "new", target = "player" }
     self:resetDraft()
     self.pane:setYScroll(0)
     self:layoutDetail()
@@ -177,12 +180,12 @@ function FW:onShareTarget(id)
     local b = self:bucket()
     local row = b and b.rows and b.rows[s.oid]
     if s.mode == "edit" then self:setChecks(0) end
-    s.target, s.mode, s.user, s.who, s.bits0, s.faction = id, "new", nil, nil, 0, nil
+    s.target, s.mode, s.user, s.who, s.faction, s.leader = id, "new", nil, nil, nil, nil
     if id ~= "player" and row then
         local mine = myFaction()
         for _, t in ipairs(F.shareTargets(row)) do
             if t.target == id and F.shareEditable(t, mine) then
-                s.mode, s.who, s.bits0, s.faction = "edit", t.who, t.bits, t.name
+                s.mode, s.who, s.faction, s.leader = "edit", t.who, t.name, t.leader
                 self:setChecks(t.bits)
             end
         end
@@ -195,7 +198,7 @@ end
 function FW:onShareEdit(button)
     local s, t = self.share, button.internal
     if not (s and t) then return end
-    s.target, s.mode, s.user, s.who, s.bits0, s.locked, s.faction = t.target, "edit", t.user, t.who, t.bits, true, t.name
+    s.target, s.mode, s.user, s.who, s.locked, s.faction, s.leader = t.target, "edit", t.user, t.who, true, t.name, t.leader
     self.shareTabs:setSelected(t.target, true)
     self:setChecks(t.bits)
     self.userEntry:setText(t.user or "")
@@ -229,10 +232,12 @@ function FW:onShareSubmit()
     end
     local who = self:draftWho(user) or F.shareWho(s.target, user)
     local done = self:draftBase(user) > 0 and "IGUI_MVM_Share_Updated" or "IGUI_MVM_Share_Done"
+    local target, mode, faction = s.target, s.mode, s.faction
     local function go(w)
         w:send(cmd, args, function()
-            -- 只清送出的那份草稿：關頁重開過、或等回覆時又改了帳號或權限就留著
-            if w.share == s and w:draftUser() == user and w:checkedBits() == bits then w:resetDraft() end
+            -- 只清送出的那份草稿：關頁重開過、或等回覆時換了對象分頁、帳號或權限就留著
+            if w.share == s and s.target == target and s.mode == mode and s.faction == faction and w:draftUser() == user
+                and w:checkedBits() == bits then w:resetDraft() end
             return getText(done, who)
         end)
     end

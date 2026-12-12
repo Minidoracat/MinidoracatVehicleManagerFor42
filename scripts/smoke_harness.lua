@@ -736,6 +736,21 @@ fac.owner = "alice"; fac.members = { "carol" }
 check(not O.canUse(Cp, car, "CARGO"), "SUSPENDED 不會自動恢復")
 check(cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = MVM.ACTIONS.CARGO }).ok
     and O.canUse(Cp, car, "CARGO"), "owner 重新確認後恢復")
+do -- 編輯陣營權限帶分享綁的領袖：沒換照常；換了（還沒暫停或已暫停）回 STALE_TARGET，不由編輯改綁新領袖
+    local function editFaction(leader)
+        return cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = MVM.ACTIONS.CARGO,
+            expectedFaction = "Wolves", expectedLeader = leader })
+    end
+    local same = editFaction("alice").ok and r.factionState == "GRANTED"
+    fac.owner = "dave"; fac.members = { "carol", "alice" }
+    local stale = editFaction("alice").reason == "STALE_TARGET" and r.factionState == "SUSPENDED" and r.factionOwnerUser == "alice"
+    local newLeader = editFaction("dave").reason == "STALE_TARGET" and r.factionState == "SUSPENDED" and r.factionOwnerUser == "alice"
+    local blocked = not O.canUse(Cp, car, "CARGO")
+    fac.owner = "alice"; fac.members = { "carol" }
+    check(same and stale and newLeader and blocked and cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch,
+        enabled = true, actionBits = MVM.ACTIONS.CARGO }).ok and r.factionState == "GRANTED" and O.canUse(Cp, car, "CARGO"),
+        "編輯陣營權限：領袖沒換照常；換了回 STALE_TARGET、不改綁新領袖並暫停；車主重新分享才恢復")
+end
 -- owner 離開陣營 → 拒；回來 → 恢復（§12.1-19）
 local wolves2 = newFaction("Other", "zed", { "alice" })
 fac.owner = "alice"
@@ -1855,6 +1870,11 @@ do -- 改版契約：分享頁草稿只屬於一台車、紀錄篩選與自動�
     check(cmd == "setFactionShare" and args.enabled == true and args.expectedEpoch == "e1" and args.actionBits == A.FUEL
         and args.expectedFaction == "North" and FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "faction" }, A.FUEL, nil) == nil,
         "分享送出：陣營 setFactionShare enabled，帶 epoch 與畫面上的陣營名；沒有陣營不送")
+    local _, newArgs = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "faction", faction = "North" }, A.FUEL, nil)
+    cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "North", leader = "nora" }, A.FUEL, nil)
+    check(cmd == "setFactionShare" and args.expectedLeader == "nora" and args.expectedFaction == "North" and newArgs.expectedLeader == nil
+        and FU.shareRequest({ oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "North" }, A.FUEL, nil) == nil,
+        "編輯陣營權限帶分享綁的領袖（換了領袖不能由編輯認可）；新增或重新分享不帶；編輯卻不知道領袖不送")
     cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "public" }, 255, nil)
     check(cmd == "setPublicShare" and args.actionBits == MVM.PUBLIC_MASK and args.expectedOid == "a",
         "分享送出：所有人只帶允許公開的權限（255 → 31）")
@@ -1864,7 +1884,8 @@ do -- 改版契約：分享頁草稿只屬於一台車、紀錄篩選與自動�
         "分享送出：權限 0（含公開後剩 0）或沒填帳號不送")
 
     local car = { oid = "a", role = "OWNER", epoch = "e1", name = "zeta", script = "Base.CarNormal", state = "ACTIVE",
-        grants = { { user = "bob", bits = 3 } }, factionShare = true, factionName = "North", factionState = "SUSPENDED", factionActionBits = 1 }
+        grants = { { user = "bob", bits = 3 } }, factionShare = true, factionName = "North", factionState = "SUSPENDED", factionActionBits = 1,
+        factionLeader = "nora" }
     local rows = { a = car }
     local editBob = { oid = "a", epoch = "e1", mode = "edit", target = "player", user = "bob" }
     check(FU.shareSync(editBob, rows) == nil and #FU.filter(rows, "OWNED", "no-such-car") == 0,
@@ -1881,14 +1902,17 @@ do -- 改版契約：分享頁草稿只屬於一台車、紀錄篩選與自動�
     check(released == "close" and quarantined == "close" and FU.shareSync(editBob, rows) == nil,
         "分享草稿：被解除或隔離（伺服器不再收分享指令）就關頁；待解除照舊")
     car.state = "ACTIVE"
-    local editNorth = { oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "North" }
+    local editNorth = { oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "North", leader = "nora" }
     local pausedSync = FU.shareSync(editNorth, rows)
     car.factionState = nil
+    car.factionLeader = "olga"
+    local leaderSync = FU.shareSync(editNorth, rows)
+    car.factionLeader = "nora"
     check(FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "player", user = "carol" }, rows) == "new"
         and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "public" }, rows) == "new"
-        and pausedSync == "new" and FU.shareSync(editNorth, rows) == nil
-        and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "South" }, rows) == "new",
-        "分享草稿：編輯的對象已不在名單（陣營暫停或換了名也算）就轉新增，還在就照舊")
+        and pausedSync == "new" and leaderSync == "new" and FU.shareSync(editNorth, rows) == nil
+        and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "faction", faction = "South", leader = "nora" }, rows) == "new",
+        "分享草稿：編輯的對象已不在名單（陣營暫停、換了名或換了領袖也算）就轉新增，還在就照舊")
     local tn = FU.shareTargets(car)[1]
     car.factionState = "SUSPENDED"
     local tp = FU.shareTargets(car)[1]
@@ -4737,6 +4761,20 @@ do -- 伺服器拒絕（enforcement）：harness 的 getText 沒參數時回鍵�
     check(told == "IGUI_MVM_ProtectedNeed(dora,IGUI_MVM_ActionShort_REPAIR)", "伺服器拒絕（權限不足）：寫出車主與缺的權限")
 end
 MVM.notify = realNotify
+;(function() -- 同一句通知停留時間內不再疊（被擋提示連發）；伺服器確認的成功（fresh）每筆都顯示
+    local savedUI, shown = MinidoracatUI, 0
+    MinidoracatUI = { v1 = { API_MAJOR = 1, API_REVISION = 1, CAPABILITIES = { toast = true },
+        Theme = { create = function() return { colors = { accent = {}, text = {}, errorText = {} } } end },
+        Toast = { show = function() shown = shown + 1 end } } }
+    nowMs = nowMs + 60000
+    MVM.notify(nil, "same-text", false)
+    MVM.notify(nil, "same-text", false)
+    local deduped = shown
+    MVM.notify(nil, "same-text", false, true)
+    MVM.notify(nil, "same-text", false, true)
+    MinidoracatUI = savedUI
+    check(deduped == 1 and shown == 3, "通知去重只擋一般重複；成功回覆（fresh）同一句也每筆顯示")
+end)()
 local function withParts(id, parts) return vehicle(id, 900 + id, 9900 + id, "Base.X", 1, 1, parts) end
 check(MVM.isCarrier(withParts(67, { "Engine", "ATAMultiSlotWrecker" })) and MVM.isCarrier(withParts(68, { "ATAVehicleWrecker" }))
     and MVM.isCarrier(withParts(69, { "ATA2VehicleWrecker" })) and not MVM.isCarrier(looseC) and not MVM.isCarrier(nil),
@@ -5008,10 +5046,11 @@ check(hsv and hsv.action == "CMD:vehicle.setHSV" and hsv.need == "REPAIR" and hs
 do
     local x0 = ST.x
     ST.x = x0 + 50
-    local far = CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid)
+    local far, farKnown = CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid), CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid, pv)
     ST.x = x0
-    check(far == nil and CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid) == rp.ownerUser and CG.ownerFor(ST, "TOO_FAR", rp.oid) == nil
-        and CG.ownerFor(ST, "NOT_AUTHORIZED", nil) == nil, "被擋提示只在人在車旁、而且是權限不足時寫出車主")
+    check(far == nil and farKnown == nil and CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid) == rp.ownerUser
+        and CG.ownerFor(ST, "NOT_AUTHORIZED", rp.oid, pv) == rp.ownerUser and CG.ownerFor(ST, "TOO_FAR", rp.oid) == nil
+        and CG.ownerFor(ST, "NOT_AUTHORIZED", nil) == nil, "被擋提示只在人在車旁、而且是權限不足時寫出車主（呼叫端傳車進來也一樣）")
 end
 grant(MVM.ACTIONS.TOW)
 local towImpulse = send(MB, "W900", "moveVehicleImpulse", { vehicle = pv.id }).hit ~= nil
@@ -6442,10 +6481,11 @@ do
     f.publicRow, f.factionRow, f.memberRows = shareRow(W2.onPublicOff), shareRow(W2.onFactionOff), { shareRow(W2.onRemoveMember) }
     f.heading = function() end
     local car = { oid = "a", role = "OWNER", state = "ACTIVE", epoch = "e1", publicBits = MVM.ACTIONS.PASSENGER,
-        grants = { { user = "bob", bits = 3 } }, factionShare = true, factionName = "North", factionState = "SUSPENDED", factionActionBits = 1 }
+        grants = { { user = "bob", bits = 3 } }, factionShare = true, factionName = "North", factionState = "SUSPENDED", factionActionBits = 1,
+        factionLeader = "nora" }
     f:layoutShareTargets(car)
     local stops = {}
-    f.share = { oid = "a", epoch = "e1", mode = "new", target = "player", bits0 = 0 }
+    f.share = { oid = "a", epoch = "e1", mode = "new", target = "player" }
     f.stopShare = function(_, target, user, _, command, args) stops[#stops + 1] = { target = target, user = user, command = command, args = args } end
     for _, r in ipairs({ f.publicRow, f.factionRow, f.memberRows[1] }) do r.stop.onclick(r.stop.target, r.stop) end
     check(#stops == 3 and stops[1].command == "setPublicShare" and stops[2].command == "setFactionShare" and stops[2].args.enabled == false
@@ -6457,12 +6497,41 @@ do
     f.setChecks = function(self, bits) self.bits = bits end
     f.checkedBits = function(self) return self.bits or 0 end
     f.layoutDetail = function() end
+    f.bits = 0
     f:onShareTarget("faction")
-    local pausedNew = f.share.mode == "new" and f.share.faction == nil
+    local pausedNew = f.share.mode == "new" and f.share.faction == nil and f.share.leader == nil and f.bits == 0
     car.factionState = nil
     f:onShareTarget("faction")
-    check(pausedNew and f.share.mode == "edit" and f.share.faction == "North" and f.bits == 1,
-        "切到陣營分頁：暫停中是新增（不預填、不編輯舊陣營）；車主現在就在那個陣營才直接編輯")
+    check(pausedNew and f.share.mode == "edit" and f.share.faction == "North" and f.share.leader == "nora" and f.bits == 1,
+        "切到陣營分頁：暫停中是新增（不預填、不編輯舊陣營）；車主現在就在那個陣營才直接編輯（記下分享綁的領袖）")
+    -- 原權限一律讀最新的車隊資料：送出後等回覆時伺服器已改過，摘要與送出鈕跟著新值比
+    local base0 = f:draftBase(nil)
+    car.factionActionBits = 3
+    local base1 = f:draftBase(nil)
+    f.share.target, f.share.mode, f.share.user = "player", "edit", "bob"
+    local bob0 = f:draftBase("bob")
+    car.grants[1].bits = 1
+    check(base0 == 1 and base1 == 3 and bob0 == 3 and f:draftBase("bob") == 1 and f:draftBase("zed") == 0,
+        "分享草稿的原權限讀最新車隊資料（陣營、玩家）：送出後伺服器已改過也跟上，摘要與送出鈕不拿舊值比")
+    -- 成功回覆只清送出的那份草稿：等回覆時在同一頁換了對象分頁（帳號欄與權限沒變）就留著
+    local typed = "carl"
+    f.userEntry = { getText = function() return typed end, setText = function(_, s) typed = s end }
+    f.shareTabs = { setSelected = function() end }
+    car.publicBits = 0
+    local acks = {}
+    f.send = function(_, _, _, ok) acks[#acks + 1] = ok end
+    f.fieldError, f.say = function() end, function() end
+    f:resetDraft()
+    typed, f.bits = "carl", MVM.ACTIONS.PASSENGER
+    f:onShareSubmit()
+    f:onShareTarget("public")
+    acks[1]({ ok = true })
+    local keptSwitch = f.share.target == "public" and f.share.mode == "new" and typed == "carl"
+    f:onShareTarget("player")
+    f:onShareSubmit()
+    if acks[2] then acks[2]({ ok = true }) end
+    check(#acks == 2 and keptSwitch and f.share.target == "player" and typed == "" and f.bits == 0,
+        "分享成功回覆：等回覆時換了對象分頁就不清新草稿；沒換才回到空白新增")
     getTextManager, Faction, getSpecificPlayer = saved2.tm, saved2.fac, saved2.sp
 end
 

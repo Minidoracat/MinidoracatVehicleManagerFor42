@@ -505,7 +505,8 @@ local SCHEMA = {
     cancelRelease = { expectedOid = "uuid" },
     reissueWitness = { vehicleId = "id", expectedOid = "uuid" },
     rename = { expectedOid = "uuid", expectedEpoch = "uuid", name = "text" },
-    setFactionShare = { expectedOid = "uuid", expectedEpoch = "uuid", enabled = "bool", actionBits = "bits", ["expectedFaction?"] = "text" },
+    setFactionShare = { expectedOid = "uuid", expectedEpoch = "uuid", enabled = "bool", actionBits = "bits", ["expectedFaction?"] = "text",
+        ["expectedLeader?"] = "text" },
     restoreFactionShare = { oids = "oids" },
     setPublicShare = { expectedOid = "uuid", expectedEpoch = "uuid", actionBits = "publicBits" },
     addMember = { expectedOid = "uuid", ["expectedEpoch?"] = "uuid", username = "user", actionBits = "bits" },
@@ -792,6 +793,13 @@ H.setFactionShare = function(player, who, a)
         if f == nil then return fail("NO_FACTION") end
         -- 分享頁寫的是哪個陣營就只套到那個陣營：車主換了陣營，畫面還是舊的
         if a.expectedFaction ~= nil and f:getName() ~= a.expectedFaction then return fail("STALE_TARGET") end
+        -- 編輯權限（帶 expectedLeader）只改原本那份分享：還有效、綁的仍是畫面上那位領袖。換了領袖要車主恢復或重新分享，
+        -- 不能由編輯順帶認可（使用者裁定：陣營換領袖仍暫停陣營分享）；失效還沒暫停的順手暫停，畫面會收到新狀態
+        if a.expectedLeader ~= nil then
+            if O.factionStale(rec) then O.pauseFaction(rec.factionName, rec.factionOwnerUser) end
+            if rec.factionState ~= "GRANTED" or O.factionStale(rec) or rec.factionName ~= f:getName()
+                or rec.factionOwnerUser ~= a.expectedLeader or f:getOwner() ~= a.expectedLeader then return fail("STALE_TARGET") end
+        end
     end
     S.applyFactionShare(rec, f, a.actionBits)
     O.audit("INFO", "ACL_CHANGE", { actor = who, oid = rec.oid, owner = who,

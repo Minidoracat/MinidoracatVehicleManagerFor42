@@ -371,7 +371,7 @@ if not (MinidoracatUI and MinidoracatUI.v1) then
 end
 local UI = MinidoracatUI and MinidoracatUI.v1
 local CAPS = UI and UI.CAPABILITIES
--- rev 12：分頁的 Tabs:selectRelative（手把 LB／RB 切分頁）
+-- 手把 LB／RB 切分頁的 Tabs:selectRelative 從 rev 10 起；門檻取 rev 12 是保守值（沒逐項核對其他呼叫的版本）
 if not (UI and UI.API_MAJOR == 1 and (UI.API_REVISION or 0) >= 12 and CAPS and CAPS.window and CAPS.controls and CAPS.dialog) then
     MVM.log("Billing UI requires MinidoracatUI API 1 rev 12 with window/controls/dialog; found major="
         .. tostring(UI and UI.API_MAJOR) .. " revision=" .. tostring(UI and UI.API_REVISION))
@@ -526,7 +526,9 @@ end
 
 function W.new(product, shell)
     local self = setmetatable({ product = product, shell = shell, win = shell.win, lines = {}, placed = {}, fills = {},
-        controls = {}, rows = {}, focusList = {}, focusPool = {}, dirty = true, scroll = 0, contentH = 0, innerW = 0 }, W)
+        controls = {}, rows = {}, focusList = { shell.tabFocus }, focusPool = {}, dirty = true, scroll = 0, contentH = 0,
+        innerW = 0 }, W)
+    -- 焦點清單先放分頁列：第一次開窗 addToUIManager 當下手把就要落點，控制項等第一次排版（buildFocus）才補進來
     local texts = BU.TEXTS[product]
     -- 鍵盤／手把目標＝排版記下的控制項，含捲出可視範圍而暫時隱藏的；描述帶 scrollOwner，
     -- Focus 落點前請 body 捲過去（Body:scrollTo），所以看不到的控制項滑鼠點不到、鍵盤仍走得到
@@ -1263,7 +1265,7 @@ function W:onRefresh()
     if p then C.request(p, "fleetResync", {}) end
 end
 
--- 付費名額設定（管理員，同一個商品）；伺服器也會檢查管理員資格。框架太舊（< rev 11）時設定視窗不存在，說明要更新
+-- 付費名額設定（管理員，同一個商品）；伺服器也會檢查管理員資格。框架太舊（PaidSlotsWindow 開頭的守衛）時設定視窗不存在，說明要更新
 function W:onAdmin()
     if MVM.PaidSlotsWindow then
         MVM.PaidSlotsWindow.open(self.win, self.product)

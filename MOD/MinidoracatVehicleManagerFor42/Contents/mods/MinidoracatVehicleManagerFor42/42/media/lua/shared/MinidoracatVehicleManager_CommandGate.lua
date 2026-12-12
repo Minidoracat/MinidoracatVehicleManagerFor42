@@ -342,12 +342,14 @@ function CG.within(o, x, y, z, d)
 end
 local function near(p, o, d) return CG.within(o, p:getX(), p:getY(), p:getZ(), d) end
 
--- 被擋提示（enforcement）裡的車主帳號：只在權限不足、而且人就在那台車旁邊時給（同走到車旁右鍵看得到的），其餘回 nil
-function CG.ownerFor(player, reason, oid)
+-- 被擋提示（enforcement）裡的車主帳號：只在權限不足、而且人就在那台車旁邊時給（同走到車旁右鍵看得到的），其餘回 nil。
+-- 選填第 4 個參數＝那台車（呼叫端已知時傳進來；佔座巡查每秒都會呼叫，不必每次掃一遍已載入的車）
+function CG.ownerFor(player, reason, oid, ...)
+    local known = ...
     local O = MVM.Own
     if reason ~= "NOT_AUTHORIZED" or oid == nil or O.state() == nil then return nil end
     local rec = O.state().recordsByOid[oid]
-    local v = rec and O.findLoaded(rec)
+    local v = rec and (known or O.findLoaded(rec))
     return v and near(player, v, CG.NEAR) and rec.ownerUser or nil
 end
 

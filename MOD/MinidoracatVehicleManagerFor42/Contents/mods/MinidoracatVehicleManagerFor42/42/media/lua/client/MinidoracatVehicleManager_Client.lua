@@ -47,7 +47,9 @@ local function fleetRect()
     if w ~= nil and w:getIsVisible() then return w:getAbsoluteX(), w:getAbsoluteY(), w.width, w.height end
     return nil
 end
-function MVM.notify(player, text, bad)
+-- 選填第 4 個參數 fresh＝true：不套同句去重（伺服器確認的成功，每筆都是不同的請求）
+function MVM.notify(player, text, bad, ...)
+    local fresh = ...
     local UI = ui()
     if UI and UI.CAPABILITIES.toast and UI.Toast then
         if toastColors == nil then
@@ -58,7 +60,7 @@ function MVM.notify(player, text, bad)
             avoidSet = pcall(UI.Toast.setAvoid, "MinidoracatVehicleManagerFor42", fleetRect)
         end
         local now = getTimestampMs()
-        if text == lastToast and now - lastToastAt < (bad and BAD_HOLD_MS or GOOD_HOLD_MS) then return end
+        if not fresh and text == lastToast and now - lastToastAt < (bad and BAD_HOLD_MS or GOOD_HOLD_MS) then return end
         lastToast, lastToastAt = text, now
         UI.Toast.show({ message = text, colors = bad and toastColors.bad or toastColors.good, maxLines = 4,
             holdMs = bad and BAD_HOLD_MS or nil })

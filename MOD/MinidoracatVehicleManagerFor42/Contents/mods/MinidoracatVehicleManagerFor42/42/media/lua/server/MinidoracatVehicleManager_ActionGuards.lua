@@ -93,11 +93,12 @@ local function pushback(spec, a, vehicle, part)
     end
 end
 
--- need＝被擋的動作碼（玩家端提示「需要哪項權限」）；owner＝車主帳號（CommandGate.ownerFor）
-local function enforce(player, action, reason, oid, need)
+-- need＝被擋的動作碼（玩家端提示「需要哪項權限」）；owner＝車主帳號（CommandGate.ownerFor）。
+-- 選填第 6 個參數＝那台車（呼叫端已經有時傳進來，省掉 ownerFor 找車）
+local function enforce(player, action, reason, oid, need, ...)
     if player and instanceof(player, "IsoPlayer") then
         S.send(player, "enforcement", { action = action, reason = reason, oid = oid, need = need,
-            owner = MVM.CommandGate.ownerFor(player, reason, oid) })
+            owner = MVM.CommandGate.ownerFor(player, reason, oid, ...) })
     end
 end
 
@@ -546,7 +547,7 @@ local function occupantCheck(player, t)
     local ok, reason, rec = O.canUse(player, v, seat == 0 and "DRIVE" or "PASSENGER", { silent = true })
     if rec ~= nil and not ok then
         O.deny(O.principal(player), "OCCUPANCY", rec.oid, "DENY_OCCUPANCY")
-        enforce(player, "OCCUPANCY", reason, rec.oid, seat == 0 and "DRIVE" or "PASSENGER")
+        enforce(player, "OCCUPANCY", reason, rec.oid, seat == 0 and "DRIVE" or "PASSENGER", v)
         if MVM.sandbox("WatchdogAction", 1) >= 2 then
             -- 原版 permanentlyRemove 的順序：先 S2C 讓 client 下車，再 server exit（Phase 0 gate 9）
             player:sendObjectChange(IsoObjectChange.EXIT_VEHICLE)
@@ -565,7 +566,7 @@ local function occupantCheck(player, t)
             v:breakConstraint(true, false)
             O.audit("WARN", "DENY", { actor = who, role = "TOW", oid = trec.oid, owner = trec.ownerUser,
                 reason = "TOW_DETACHED" })
-            enforce(player, "TOW", treason or "NOT_AUTHORIZED", trec.oid, "TOW")
+            enforce(player, "TOW", treason or "NOT_AUTHORIZED", trec.oid, "TOW", towed)
             if trec.ownerUser and trec.ownerUser ~= who then
                 S.notify(trec.ownerUser, { key = "IGUI_MVM_Notice_TowDetached", oid = trec.oid, who = who, bad = true })
             end
