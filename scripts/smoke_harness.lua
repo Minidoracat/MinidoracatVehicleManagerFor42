@@ -1447,6 +1447,14 @@ for _, again in ipairs({ false, "nil" }) do
         and gmd.MinidoracatVehicleManagerSentinel.recovery == nil,
         "停在第 2 片、主檔記 0 筆的第 3 片沒有檔（再問回 " .. tostring(again) .. "）：不判掉資料、不記進存檔")
 end
+-- 主檔剛載入、查檔卻說沒有：這一場查檔不可信，就算再問說第 3 片在也不記進存檔
+GOS.disk = deepcopy(files)
+GOS.disk[NAME .. "3"] = nil
+GOS.lie = { [MAINF] = false, [NAME .. "3"] = true }
+boot(deepcopy(meta3e), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == false and GOS.why("LEDGER_CHECK_UNAVAILABLE") and O.R.loadFault == nil and O.R.meta.recovery == nil
+    and gmd.MinidoracatVehicleManagerSentinel.recovery == nil,
+    "主檔查檔說沒有、再問說第 3 片在：不信，不判掉資料、不記進存檔")
 GOS.lie = {}
 -- 查不了檔又撞到 GOS 上限：沒開的片不知道在不在，不能判成掉資料記進存檔
 GOS.disk = deepcopy(files)
