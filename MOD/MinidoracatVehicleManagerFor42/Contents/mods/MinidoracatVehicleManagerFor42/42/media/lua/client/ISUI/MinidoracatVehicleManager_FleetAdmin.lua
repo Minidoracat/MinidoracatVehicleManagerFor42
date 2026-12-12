@@ -56,10 +56,10 @@ function FW:buildAdmin()
 end
 
 -- 管理頁的列：「標題＋控制項」同一列，控制項對齊同一欄（這一組最寬的標題之後），放不下的列改成標題在上、
--- 控制項在下（左緣）。r.next＝同一列的第二排控制項；r.gap＝這一列前面多空一段（分組）。回傳下一段的 y
-function FW:toolRows(rows, y)
-    local x0, step, tm = self.detailX, self.ch + GAP, getTextManager()
-    local right = x0 + self.detailW - 8 -- 右緣留給放不下時的捲軸
+-- 控制項在下（左緣）。r.next＝同一列的第二排控制項；r.gap＝這一列前面多空一段（分組）
+function FW:toolRows(rows)
+    local x0, step, tm = 0, self.ch + GAP, getTextManager()
+    local right, y = self.innerW, self.y
     local col = 0
     for _, r in ipairs(rows) do col = math.max(col, tm:MeasureStringX(FS, r.title)) end
     col = x0 + col + GAP * 2
@@ -75,7 +75,9 @@ function FW:toolRows(rows, y)
         if inline then
             self.headings[#self.headings + 1] = { text = r.title, y = y + math.floor((self.ch - self.fh) / 2) }
         else
-            y = self:headingText(r.title, y)
+            self.y = y
+            self:heading(r.title)
+            y = self.y
         end
         for _, c in ipairs(r.buttons) do x = place(c, x, y) end
         y = y + step
@@ -85,12 +87,16 @@ function FW:toolRows(rows, y)
             y = y + step
         end
     end
-    return y
+    self.y = y
 end
 
+-- 固定區（不隨右欄捲動）：管理頁頂列在兩欄之上、左欄頭在清單之上；回傳排完的 y（目前沒有固定控制項）
+function FW:layoutAdminTop(y) return y end
+function FW:layoutAdminLeft(y) return y end
+
 -- 管理頁詳情（資訊卡以下），全部一列一項、說明收進提示文字：選到的玩家（基本名額、保全名額）或車 → 批次 → 身分驗證
--- （Steam 伺服器）→ MVCK → 付費名額 → 全服預設名額 → 閒置解除天數 → 停車保全模式（＋全服保全名額）→ 越權。回傳內容底端 y
-function FW:layoutAdmin(row, b, y)
+-- （Steam 伺服器）→ MVCK → 付費名額 → 全服預設名額 → 閒置解除天數 → 停車保全模式（＋全服保全名額）→ 越權
+function FW:layoutAdminPlayers(row, b)
     local rows = {}
     if row ~= nil and row.kind == "PLAYER" then
         local info = row.info
@@ -178,7 +184,7 @@ function FW:layoutAdmin(row, b, y)
     end
     self.overrideBox:setChecked(b ~= nil and b.adminOverride == true, true)
     rows[#rows + 1] = { title = getText("IGUI_MVM_Section_Override"), buttons = { self.overrideBox } }
-    return self:toolRows(rows, y)
+    self:toolRows(rows)
 end
 
 -- 管理員：傳送到這台車的位置（已載入的車是開管理頁當下的位置，其餘是最後出現或 MVCK 匯入時的位置）；
@@ -190,11 +196,10 @@ function FW:onTeleport()
         .. math.floor(row.lastKnownZ or 0))
 end
 
--- 越權開關：送出後以 server ACK／adminSnapshot 為準（layoutDetail 依 bucket 重設勾選狀態）
+-- 越權開關：送出後以 server ACK／adminSnapshot 為準（layoutDetail 依 bucket 重設勾選狀態）。
+-- 開關的通知由 Client.lua 收到 ACK 時發（開啟是紅色），這裡不再發
 function FW:onOverride(checked)
-    self:send("setAdminOverride", { enabled = checked == true }, function(ack)
-        return getText(ack.enabled and "IGUI_MVM_Override_OnToast" or "IGUI_MVM_Override_OffToast")
-    end)
+    self:send("setAdminOverride", { enabled = checked == true }, function() return nil end)
 end
 
 function FW:onAdminRelease()
@@ -223,7 +228,7 @@ end
 function FW:onQuota()
     local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
     local n = wholeIn(self.quotaEntry, 0, 100)
-    if n == nil then return self:say("IGUI_MVM_NeedQuotaRange", nil) end
+    if n == nil then return self:fieldError(self.quotaEntry, "IGUI_MVM_NeedQuotaRange") end
     self:adminSend("adminSetQuota", { usernames = { row.user }, amount = n }, nil)
 end
 
@@ -249,7 +254,7 @@ function FW:batch(amount, textKey)
     if #users == 0 then return end
     if #users > F.BATCH_MAX then
         self.message, self.messageBad = getText("IGUI_MVM_BatchTooMany", F.BATCH_MAX), true
-        return
+        return MVM.notify(getSpecificPlayer(0), self.message, true)
     end
     self:confirm(textKey, { #users, amount }, function(w)
         w:adminSend("adminSetQuota", { usernames = users, amount = amount }, function(ack)
@@ -260,7 +265,7 @@ end
 
 function FW:onBatchQuota()
     local n = wholeIn(self.batchEntry, 0, 100)
-    if n == nil then return self:say("IGUI_MVM_NeedQuotaRange", nil) end
+    if n == nil then return self:fieldError(self.batchEntry, "IGUI_MVM_NeedQuotaRange") end
     self:batch(n, "IGUI_MVM_ConfirmBatchQuota")
 end
 
@@ -269,14 +274,14 @@ function FW:onBatchDefault() self:batch(-1, "IGUI_MVM_ConfirmBatchReset") end
 -- 全服預設名額＝沙盒 ClaimsPerPlayer（0–20）；伺服器存檔成功才回 ok
 function FW:onDefaultQuota()
     local n = wholeIn(self.defaultEntry, 0, 20)
-    if n == nil then return self:say("IGUI_MVM_NeedDefaultRange", nil) end
+    if n == nil then return self:fieldError(self.defaultEntry, "IGUI_MVM_NeedDefaultRange") end
     self:adminSend("adminSetDefaultQuota", { amount = n }, function(ack) return getText("IGUI_MVM_DefaultQuotaSaved", ack.amount) end)
 end
 
 -- 閒置解除天數＝沙盒 InactivityReleaseDays（0–365，0＝不解除）；伺服器存檔成功才回 ok
 function FW:onReleaseDays()
     local n = wholeIn(self.releaseEntry, 0, 365)
-    if n == nil then return self:say("IGUI_MVM_NeedReleaseRange", nil) end
+    if n == nil then return self:fieldError(self.releaseEntry, "IGUI_MVM_NeedReleaseRange") end
     self:adminSend("adminSetReleaseDays", { amount = n }, function(ack) return getText("IGUI_MVM_ReleaseDaysSaved", ack.amount) end)
 end
 
@@ -297,7 +302,7 @@ end
 -- 每位玩家的免費保全名額＝沙盒 GuardSlotsPerPlayer（0–20）；伺服器存檔成功才回 ok
 function FW:onGuardSlotsDefault()
     local n = wholeIn(self.guardSlotsEntry, 0, 20)
-    if n == nil then return self:say("IGUI_MVM_NeedDefaultRange", nil) end
+    if n == nil then return self:fieldError(self.guardSlotsEntry, "IGUI_MVM_NeedDefaultRange") end
     self:adminSend("adminSetGuardSlots", { amount = n }, function(ack) return getText("IGUI_MVM_GuardSlotsSaved", ack.amount) end)
 end
 
@@ -305,7 +310,7 @@ end
 function FW:onGuardQuota()
     local row = self.current; if not (row and row.kind == "PLAYER" and row.info) then return end
     local n = wholeIn(self.guardQuotaEntry, 0, 100)
-    if n == nil then return self:say("IGUI_MVM_NeedQuotaRange", nil) end
+    if n == nil then return self:fieldError(self.guardQuotaEntry, "IGUI_MVM_NeedQuotaRange") end
     self:adminSend("adminSetGuardQuota", { usernames = { row.user }, amount = n }, nil)
 end
 

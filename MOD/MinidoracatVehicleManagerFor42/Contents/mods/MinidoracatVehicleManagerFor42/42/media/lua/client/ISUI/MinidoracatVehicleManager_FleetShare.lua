@@ -40,23 +40,22 @@ function FW:buildShare()
 end
 
 -- 權限開關：欄寬＝最寬的標籤，放得下幾欄就排幾欄（最多 4），任何語系都不重疊
-function FW:checkGrid(y)
+function FW:checkGrid()
     local widest = 0
     for _, cb in ipairs(self.checks) do widest = math.max(widest, cb.width) end
-    local usable = self.detailW - 8
+    local usable = self.innerW
     local cols = math.max(1, math.min(4, math.floor((usable + GAP) / (widest + GAP * 2))))
     local colW = math.floor(usable / cols)
     for i, cb in ipairs(self.checks) do
         local col = (i - 1) % cols
-        place(cb, self.detailX + col * colW, y)
-        if col == cols - 1 or i == #self.checks then y = y + cb.height + GAP end
+        place(cb, col * colW, self.y)
+        if col == cols - 1 or i == #self.checks then self.y = self.y + cb.height + GAP end
     end
-    return y
 end
 
--- 車主的車（layoutOwner 的動作列與保全開關之下）：目前分享給（所有人、陣營、成員各一顆停止鈕）→ 新增分享
--- （先勾權限、再選對象）。回傳內容底端 y
-function FW:layoutShareSection(row, y)
+-- 車主的車（layoutCar 的動作列與保全開關之下）：目前分享給（所有人、陣營、成員各一顆停止鈕）→ 新增分享
+-- （先勾權限、再選對象）
+function FW:layoutShareSection(row)
     local shares = {}
     local function share(btn, who, bits, tip)
         btn:setTitle(getText("IGUI_MVM_ShareRow", who, F.actionsText(bits)))
@@ -78,46 +77,46 @@ function FW:layoutShareSection(row, y)
         share(mb, g.user, g.bits, getText("IGUI_MVM_Btn_RemoveMember", g.user, F.actionsText(g.bits)))
     end
     if #shares > 0 then
-        y = self:heading("IGUI_MVM_Section_Members", y, nil)
+        self:heading(getText("IGUI_MVM_Section_Members"))
         -- 等寬兩欄（看起來是一張清單，不是長短不一的按鈕）；標題太長時截字，提示文字有全文
-        local cols = self.detailW >= 360 and 2 or 1
-        local colW = math.floor((self.detailW - 8 - GAP * (cols - 1)) / cols)
+        local cols = self.innerW >= 348 and 2 or 1
+        local colW = math.floor((self.innerW - GAP * (cols - 1)) / cols)
         for i, c in ipairs(shares) do
             c:setWidth(colW)
             local col = (i - 1) % cols
-            place(c, self.detailX + col * (colW + GAP), y)
-            if col == cols - 1 or i == #shares then y = y + c.height + GAP end
+            place(c, col * (colW + GAP), self.y)
+            if col == cols - 1 or i == #shares then self.y = self.y + c.height + GAP end
         end
-        y = y + PAD
+        self:gap(PAD)
     end
-    y = self:shareHeading(y)
-    y = self:checkGrid(y)
-    return self:flow({ self.userEntry, self.btnAddMember, self.btnFaction, self.btnPublic }, y)
+    self:shareHeading()
+    self:checkGrid()
+    self:row({ self.userEntry, self.btnAddMember, self.btnFaction, self.btnPublic })
 end
 
 -- 「新增分享」標題列：右側放「全選／全不選」（全部打開時變全不選），標題與按鈕同一列、不多佔一列；
 -- 寬度不夠時標題在上、按鈕另起一列
-function FW:shareHeading(y)
+function FW:shareHeading()
     local all = true
     for _, cb in ipairs(self.checks) do if not cb:getChecked() then all = false end end
     local btn = self.btnCheckAll
     btn:setTitle(getText(all and "IGUI_MVM_Btn_CheckNone" or "IGUI_MVM_Btn_CheckAll"))
     local title = getText("IGUI_MVM_Section_Share")
-    local right = self.detailX + self.detailW - 8 -- 右緣留給捲軸
-    if self.detailX + measure(title, FS) + GAP * 2 + btn.width > right then
-        return self:flow({ btn }, self:headingText(title, y))
+    if measure(title, FS) + GAP * 2 + btn.width > self.innerW then
+        self:heading(title)
+        return self:row({ btn })
     end
-    self.headings[#self.headings + 1] = { text = title, y = y + math.floor((self.ch - self.fh) / 2) }
-    place(btn, right - btn.width, y)
-    return y + self.ch + GAP
+    self.headings[#self.headings + 1] = { text = title, y = self.y + math.floor((self.ch - self.fh) / 2) }
+    place(btn, self.innerW - btn.width, self.y)
+    self.y = self.y + self.ch + GAP
 end
 
 -- 陣營分享暫停（「我的車」最上面那列）：每台一個勾選（預設全勾，記在 restorePick、跨重排保留）、全選／全不選，
 -- 按「恢復 N 台」一次送出（伺服器 restoreFactionShare）。勾選標籤＝車名＋原本給陣營的權限，太長截字
-function FW:layoutRestore(g, y)
-    y = self:heading("IGUI_MVM_Section_Restore", y, nil)
-    y = self:flow({ self.btnRestoreAll, self.btnRestoreNone }, y)
-    local n, labelW = 0, self.detailW - 8 - 44 -- 44＝開關寬 36＋間距 8（Checkbox）
+function FW:layoutRestore(g, b)
+    self:heading(getText("IGUI_MVM_Section_Restore"))
+    self:row({ self.btnRestoreAll, self.btnRestoreNone })
+    local n, labelW = 0, self.innerW - 44 -- 44＝開關寬 36＋間距 8（Checkbox）
     for i, row in ipairs(g.rows) do
         local cb = self:restoreBox(i)
         if self.restorePick[row.oid] == nil then self.restorePick[row.oid] = true end
@@ -126,12 +125,13 @@ function FW:layoutRestore(g, y)
         cb:setLabel(label)
         cb:setWidth(44 + measure(label, FS))
         cb:setChecked(self.restorePick[row.oid], true)
-        place(cb, self.detailX, y)
-        y = y + cb.height + GAP
+        place(cb, 0, self.y)
+        self.y = self.y + cb.height + GAP
         if self.restorePick[row.oid] then n = n + 1 end
     end
     self.btnRestore:setTitle(getText("IGUI_MVM_Btn_RestoreN", n))
-    return self:flow({ self.btnRestore }, y + GAP)
+    self:gap(GAP)
+    self:row({ self.btnRestore })
 end
 
 -- 恢復清單的第 i 個勾選：用到才建，建好就登記成詳情控制項（隱藏、捲動、鍵盤目標都照其他詳情控制項）

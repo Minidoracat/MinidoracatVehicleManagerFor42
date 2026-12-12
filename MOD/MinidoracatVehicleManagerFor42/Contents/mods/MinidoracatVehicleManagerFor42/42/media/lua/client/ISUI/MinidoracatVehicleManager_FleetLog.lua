@@ -10,7 +10,11 @@ local C = MVM.Client
 -- 紀錄分頁目前沒有自己的控制項（右欄只有資訊卡）
 function FW:buildLog() end
 
-function FW:layoutLog(row, b, y) return y end
+-- 紀錄分頁的右欄（資訊卡以下）：目前只有資訊卡
+function FW:layoutNotice(row, b) end
+
+-- 左欄頭（清單之上的固定區）：回傳排完的 y（目前沒有固定控制項）
+function FW:layoutLogHead(y) return y end
 
 -- 「紀錄」分頁打開時：已讀到最新一則（伺服器時間；合併的通知會更新最後一則的時間）。同一個時間只送一次，
 -- ACK 成功才改本機的已讀時間（不樂觀更新）

@@ -430,13 +430,13 @@ function F.findLoaded(row)
 end
 
 -- ------------------------------------------------------------------ 視窗 ---
--- 框架由 mod.info require= 保證存在；版本不足（rev < 7）時不建立視窗，只記一行 log。harness 沒有框架，停在這裡
+-- 框架由 mod.info require= 保證存在；版本不足（rev < 18）時不建立視窗，只記一行 log。harness 沒有框架，停在這裡
 if not (MinidoracatUI and MinidoracatUI.v1) then pcall(require, "MinidoracatUI/V1") end
 local UI = MinidoracatUI and MinidoracatUI.v1
 local CAPS = UI and UI.CAPABILITIES
-if not (UI and UI.API_MAJOR == 1 and UI.API_REVISION >= 7 and CAPS.window and CAPS.controls and CAPS.dialog
-    and CAPS.virtualList and CAPS.floatButton) then
-    if UI then MVM.log("fleet window needs MinidoracatUIFor42 API rev 7, found rev " .. tostring(UI.API_REVISION)) end
+if not (UI and UI.API_MAJOR == 1 and UI.API_REVISION >= 18 and CAPS.window and CAPS.controls and CAPS.dialog
+    and CAPS.virtualList and CAPS.floatButton and CAPS.scrollPanel and CAPS.navList and CAPS.opaqueWindow and CAPS.textWrap) then
+    if UI then MVM.log("fleet window needs MinidoracatUIFor42 API rev 18, found rev " .. tostring(UI.API_REVISION)) end
     return
 end
 
@@ -445,7 +445,7 @@ local theme = UI.Theme.create({ colors = { surface = { r = 0.04, g = 0.045, b = 
 local COL = theme.colors
 local FS, FM = UIFont.Small, UIFont.Medium
 local PAD, GAP = 12, 6
-local LAYOUT = "MinidoracatVehicleManagerFleet"
+local LAYOUT = "MinidoracatVehicleManagerFleet2" -- 預設位置改成避開通知欄：換名讓舊存的置中位置重置一次
 
 local function fontH(font) return getTextManager():getFontHeight(font) end
 local function text(el, s, x, y, token, font)
@@ -503,7 +503,7 @@ function Cell:render()
         UI.Skin.dot(self, x + 12, math.floor(h / 2) - 4, 8, COL[self.token])
     end
     text(self, self.title, x + 36, math.floor(h / 2) - fh - 1, self.titleToken)
-    text(self, self.sub, x + 36, math.floor(h / 2) + 1, "textMuted")
+    text(self, self.sub, x + 36, math.floor(h / 2) + 1, row.subToken or "textMuted")
     -- 防破壞中的車：副標右側盾牌＋字，清單上一眼看得到（寬度在 build 量好）
     if self.tag then
         local f, y = self.fleet, math.floor(h / 2) + 1
@@ -513,17 +513,21 @@ function Cell:render()
     end
 end
 
--- 內容區：每幀 tick（搜尋、走近車輛、資料變更），並畫詳情卡、段落標題與頁尾
+-- 內容區：每幀 tick（搜尋、走近車輛、資料變更），並畫清單底色與頁尾
 local Body = ISPanel:derive("MVMFleetBody")
 -- PZ 先畫子元件再呼叫 render：清單底色必須在 prerender 畫，否則會蓋在列文字上
 function Body:prerender()
     local f = self.fleet
     f:tick()
-    theme:fill(self, PAD, f.listTop, f.listW, f.listH, "well")
+    theme:fill(self, PAD, f.list.y, f.listW, f.list.height, "well")
 end
 function Body:render() self.fleet:draw(self) end
--- 詳情卡的座標列（draw 記下 copyHit）：點一下複製座標
-function Body:onMouseDown(x, y)
+
+-- 右欄內容（捲動容器 pane 唯一的子元件，內容座標）：畫詳情卡、段落標題與文字行，各頁的控制項都是它的子元件
+local Page = ISPanel:derive("MVMFleetPage")
+function Page:render() self.fleet:drawPage(self) end
+-- 詳情卡的座標列（drawPage 記下 copyHit）：點一下複製座標
+function Page:onMouseDown(x, y)
     local hit = self.fleet.copyHit
     if hit and x >= hit.x and x < hit.x + hit.w and y >= hit.y and y < hit.y + hit.h then
         self.fleet:copyCoords(hit.value)
@@ -531,17 +535,6 @@ function Body:onMouseDown(x, y)
     end
     return ISPanel.onMouseDown(self, x, y)
 end
--- 詳情放不下時（layoutDetail 算出的 scrollMax）：滑鼠在詳情區上滾輪捲動
-function Body:onMouseWheel(del)
-    local f = self.fleet
-    if (f.scrollMax or 0) <= 0 or self:getMouseX() < f.detailX then return false end
-    f.scroll = (f.scroll or 0) + del * (f.fh + 2) * 3
-    f:layoutDetail()
-    f:keepFocus()
-    return true
-end
--- Focus 落點前呼叫（焦點描述的 scrollOwner）：把捲出可視範圍的控制項捲進來
-function Body:scrollTo(control) self.fleet:scrollToControl(control) end
 
 local FleetWindow = {}
 FleetWindow.__index = FleetWindow
@@ -556,7 +549,14 @@ function FleetWindow.new()
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     local w = math.min(940, math.floor(sw * 0.92))
     local h = math.min(720, math.floor(sh * 0.9)) -- 1080p 下管理頁玩家詳情不用捲；720p 時是 648
-    self.win = UI.Window.new({ x = math.floor((sw - w) / 2), y = math.floor((sh - h) / 2), width = w, height = h,
+    local x = math.floor((sw - w) / 2)
+    -- 預設位置避開右上角的通知欄（操作結果都走通知）：右緣碰到通知欄就往左移。currentWidth 要框架 rev 29
+    local T = UI.Toast
+    if T and T.stackOrigin and T.currentWidth then
+        local ok, left = pcall(function() return T.stackOrigin(T.currentWidth()) end)
+        if ok and type(left) == "number" and x + w > left then x = math.max(16, left - PAD - w) end
+    end
+    self.win = UI.Window.new({ x = x, y = math.floor((sh - h) / 2), width = w, height = h,
         title = getText("IGUI_MVM_FleetTitle"), icon = "steeringwheel", theme = theme })
     self:build()
     return self
@@ -568,28 +568,28 @@ function FleetWindow:button(title, fn, style, icon)
     local b = UI.Button.new({ x = 0, y = 0, height = self.ch, title = title, style = style, icon = icon, theme = theme,
         target = self, onClick = fn })
     b:setVisible(false)
-    self.body:addChild(b)
+    self.page:addChild(b)
     return b
 end
 
+-- 輸入框：改字就清掉錯誤標示（fieldError）
 function FleetWindow:field(width, placeholder, numbers)
     local f = UI.TextField.new({ x = 0, y = 0, width = width, height = self.ch, placeholder = placeholder, onlyNumbers = numbers,
-        theme = theme })
+        theme = theme, onChange = function(field) field:setInvalid(false, nil) end })
     f:setVisible(false)
-    self.body:addChild(f)
+    self.page:addChild(f)
     return f
 end
 
 -- 登記成右欄控制項（換列時先全部隱藏、再由排版放出來）；mutating＝會送出變更，等待回覆或需要復原時停用。
--- 還沒放進視窗的（例：Checkbox）先隱藏再加進內容區
+-- 還沒放進視窗的（例：Checkbox）先隱藏再加進右欄內容
 function FleetWindow:adopt(c, mutating)
     if c.parent == nil then
         c:setVisible(false)
-        self.body:addChild(c)
+        self.page:addChild(c)
     end
     self.detailControls[#self.detailControls + 1] = c
     if mutating then self.actionButtons[#self.actionButtons + 1] = c end
-    if self.detailSet then self.detailSet[c] = true end
     return c
 end
 
@@ -701,10 +701,24 @@ function FleetWindow:build()
     end
     body:addChild(self.list)
 
+    -- 右欄（pane）：捲動容器裡只有一個內容面板 page，各頁的控制項都加在 page 上、用內容座標排（x 從 0、寬 innerW）。
+    -- detailX／detailTop／detailW 是 pane 在 body 的矩形
     self.detailX = PAD * 2 + self.listW
     self.detailTop = self.listTop
     self.detailW = W - self.detailX - PAD
-    self.infoH = 0 -- 詳情卡高度依內容行數（layoutDetail）
+    self.pane = UI.ScrollPanel.new({ x = self.detailX, y = self.detailTop, width = self.detailW, height = self.listH,
+        theme = theme, font = FS })
+    body:addChild(self.pane)
+    self.innerW = self.pane:contentWidth()
+    local page = Page:new(0, 0, self.innerW, self.listH)
+    page.background = false
+    page.fleet = self
+    page:initialise()
+    self.pane:addChild(page)
+    self.page = page
+    self.infoH, self.card, self.lines, self.y = 0, {}, {}, 0 -- 詳情卡高度依內容行數（layoutDetail）
+    -- 固定區（管理頁頂列、左欄頭）的控制項：不隨右欄捲動，換分頁時 placeColumns 先全部隱藏
+    self.fixedControls = {}
     -- 頁尾：保護範圍一句話（依停車保全模式，layoutDetail 模式變了才換；完整說明在綁定確認框）、越權中的提醒；
     -- 兩句都寫得夠短，不截字
     self.overrideActive = getText("IGUI_MVM_Override_Active")
@@ -727,7 +741,7 @@ function FleetWindow:build()
     local boxPrerender = self.guardBox.prerender
     self.guardBox.prerender = function(cb) boxPrerender(cb); ISButton.updateTooltip(cb) end
     self.guardBox:setVisible(false)
-    body:addChild(self.guardBox)
+    self.page:addChild(self.guardBox)
     self.btnGuardSlots = self:button(getText("IGUI_MVM_Btn_GuardSlots"), FleetWindow.onGuardSlots, "normal", "coins")
     self.actionButtons = { self.btnRename, self.btnTransfer, self.btnUnclaim, self.btnReport, self.btnCancel, self.btnReissue,
         self.btnDismiss, self.btnLeave, self.guardBox }
@@ -737,13 +751,6 @@ function FleetWindow:build()
     self:buildShare()
     self:buildAdmin()
     self:buildLog()
-    self.detailSet, self.placed, self.focusList, self.focusPool = {}, {}, {}, {}
-    for _, c in ipairs(self.detailControls) do
-        self.detailSet[c] = true
-        if c._entry then c.scrollTo = function(field) self:scrollToControl(field) end end
-    end
-    -- 鍵盤／手把：詳情要捲動時，捲出可視範圍的控制項也要走得到（keyboardTargets 帶 scrollOwner，落點前先捲過去）
-    self.win.keyboardTargets = function(w) return self:focusTargets(w) end
 end
 
 function FleetWindow:who()
@@ -764,7 +771,7 @@ function FleetWindow:selectedRow() return self.current end
 function FleetWindow:select(row)
     local oid = row and row.oid
     if oid ~= self.selectedOid then
-        self.scroll = 0
+        self.pane:setYScroll(0)
         for _, cb in ipairs(self.checks or {}) do cb:setChecked(false, true) end
         if self.userEntry then self.userEntry:setText("") end
     end
@@ -852,6 +859,7 @@ function FleetWindow:rebuild()
             rows = top
         end
     end
+    self:placeColumns()
     local unread = MVM.noticeUnread(b)
     self.tabs:setItemLabel("LOG", unread > 0 and getText("IGUI_MVM_Tab_LOG_N", unread) or getText("IGUI_MVM_Tab_LOG"))
     local keep = nil
@@ -863,28 +871,90 @@ function FleetWindow:rebuild()
     self:layoutDetail()
 end
 
-function FleetWindow:headingText(text, y)
-    self.headings[#self.headings + 1] = { text = text, y = y }
-    return y + self.fh + 4
+-- 左欄清單與右欄的上緣：管理頁頂列（layoutAdminTop）在兩欄之上，管理頁左欄頭（layoutAdminLeft）與紀錄左欄頭
+-- （layoutLogHead）在清單之上；三個都由頁檔排自己的固定控制項（fixedControls）並回傳排完的 y
+function FleetWindow:placeColumns()
+    for _, c in ipairs(self.fixedControls) do c:setVisible(false) end
+    local top, bottom = self.listTop, self.listTop + self.listH
+    local listY = top
+    if self.tab == "ADMIN" then
+        top = self:layoutAdminTop(top)
+        listY = self:layoutAdminLeft(top)
+    elseif self.tab == "LOG" then
+        listY = self:layoutLogHead(top)
+    end
+    if self.list.y ~= listY then
+        self.list:setY(listY)
+        self.list:resize(self.listW, bottom - listY)
+    end
+    if self.pane.y ~= top then
+        self.pane:setY(top)
+        self.pane:setHeight(bottom - top)
+        self.detailTop = top
+    end
 end
 
-function FleetWindow:heading(key, y, arg) return self:headingText(arg ~= nil and getText(key, arg) or getText(key), y) end
+-- ------------------------------------------------------- 右欄排版介面 ---
+-- 各頁檔共用（契約切片定案，並行期不改簽名）：游標 self.y 是 page 的內容座標，可用寬 self.innerW
 
--- 一排控制項由左往右放，放不下就換到下一排（右緣留給捲軸）。回傳下一段的 y
-function FleetWindow:flow(ctrls, y)
-    local x0, right = self.detailX, self.detailX + self.detailW - 8
-    local x, h = x0, 0
+-- 段落標題（記進 self.headings，page 畫）
+function FleetWindow:heading(s)
+    self.headings[#self.headings + 1] = { text = s, y = self.y }
+    self.y = self.y + self.fh + 4
+end
+
+-- 一段文字依寬度換行（x 省略＝0、width 省略＝x 到右緣），每行記進 self.lines（page 畫）
+function FleetWindow:text(s, token, x, width)
+    x = x or 0
+    for _, l in ipairs(UI.Text.wrap(s, width or (self.innerW - x), FS)) do
+        self.lines[#self.lines + 1] = { text = l, x = x, y = self.y, token = token or "text" }
+        self.y = self.y + self.fh + 2
+    end
+end
+
+-- 一排控制項由左往右放，放不下就換到下一排；單顆比整欄寬就夾到整欄寬
+function FleetWindow:row(ctrls)
+    local right = self.innerW
+    local x, y, h = 0, self.y, 0
     for _, c in ipairs(ctrls) do
-        if x > x0 and x + c.width > right then x, y, h = x0, y + h + GAP, 0 end
+        if c.width > right then c:setWidth(right) end
+        if x > 0 and x + c.width > right then x, y, h = 0, y + h + GAP, 0 end
         x = place(c, x, y)
         h = math.max(h, c.height)
     end
-    return y + h + GAP
+    self.y = y + h + GAP
 end
 
--- 車主的車：動作列在最上面（最常用，也最不該被擠出視窗）→ 停車保全開關（SLOTS 模式）→ 分享（FleetShare.lua 的
--- layoutShareSection）。回傳內容底端 y
-function FleetWindow:layoutOwner(row, b, y)
+-- 一排控制項靠右（不換行）
+function FleetWindow:rowRight(ctrls)
+    local w, h = 0, 0
+    for i, c in ipairs(ctrls) do w = w + c.width + (i > 1 and GAP or 0) end
+    local x = math.max(0, self.innerW - w)
+    for _, c in ipairs(ctrls) do
+        x = place(c, x, self.y)
+        h = math.max(h, c.height)
+    end
+    self.y = self.y + h + GAP
+end
+
+function FleetWindow:gap(n) self.y = self.y + n end
+
+-- 每幀重取的一行字：fn() 回 文字, 色票（fn 自己快取，不在每幀組字串；回 nil 不畫）
+function FleetWindow:liveText(fn)
+    self.lines[#self.lines + 1] = { fn = fn, x = 0, y = self.y }
+    self.y = self.y + self.fh + 2
+end
+
+-- 車：MVCK 待轉、已結束（歷史）、車主的車。車主的車：動作列在最上面（最常用）→ 停車保全開關（SLOTS 模式）
+-- → 分享（FleetShare.lua 的 layoutShareSection）
+function FleetWindow:layoutCar(row, b)
+    if row.state == "PENDING_REBIND" then -- MVCK 待轉：車被載入時自動轉正；車找不到（例：拖車裝卸後舊編號消失）時車主可以放棄、釋出名額
+        local acts = {}
+        if row.lastKnownX then acts[1] = self.btnMap end
+        acts[#acts + 1] = self.btnUnclaim
+        return self:row(acts)
+    end
+    if F.isHistory(row) then return self:row({ self.btnDismiss }) end
     local near = F.findLoaded(row)
     self.nearVehicle = near
     local pending = row.state == "PENDING_RELEASE"
@@ -901,43 +971,45 @@ function FleetWindow:layoutOwner(row, b, y)
         if not near then self.btnReport:setTooltip(getText("IGUI_MVM_ReportLost_Tip", MVM.sandbox("ReleaseFinalizeHours", 24))) end
         acts[#acts + 1] = near and self.btnUnclaim or self.btnReport
     end
-    y = self:flow(acts, y) + PAD
+    self:row(acts)
+    self:gap(PAD)
     -- 停車保全：勾＝這台現在有保全（伺服器的列 guard＝ON）；名額不夠的車（OVER）不勾，勾下去＝把名額移到這台。
     -- 保全名額視窗在 Economy 可用時才給
     if MVM.guardModeFor(b) == MVM.GUARD.SLOTS and GUARDABLE[row.state] then
         self.guardBox:setChecked(row.guard == "ON", true)
         local g = { self.guardBox }
         if b.guard and b.guard.economy == "READY" then g[2] = self.btnGuardSlots end
-        y = self:flow(g, y) + PAD
+        self:row(g)
+        self:gap(PAD)
     end
-    return self:layoutShareSection(row, y)
+    return self:layoutShareSection(row)
 end
 
-function FleetWindow:layoutBody(row, b, y)
-    if self.tab == "ADMIN" then return self:layoutAdmin(row, b, y) end
-    if self.tab == "LOG" then return self:layoutLog(row, b, y) end
-    if row == nil or row.kind == "FPAUSED_SHARED" then return y end
-    if row.kind == "FPAUSE" then return self:layoutRestore(row, y) end
-    if row.state == "PENDING_REBIND" then -- MVCK 待轉：車被載入時自動轉正；車找不到（例：拖車裝卸後舊編號消失）時車主可以放棄、釋出名額
-        local acts = {}
-        if row.lastKnownX then acts[1] = self.btnMap end
-        acts[#acts + 1] = self.btnUnclaim
-        return self:flow(acts, y)
-    elseif row.role ~= "OWNER" then
-        local acts = {}
-        if row.lastKnownX then acts[#acts + 1] = self.btnMap end
-        if F.onMap(row) then acts[#acts + 1] = self.btnLook end
-        if row.role == "MEMBER" then acts[#acts + 1] = self.btnLeave end
-        return self:flow(acts, y)
-    elseif F.isHistory(row) then
-        return self:flow({ self.btnDismiss }, y)
-    end
-    return self:layoutOwner(row, b, y)
+-- 分享給我、別人的車（成員、陣營、公開）
+function FleetWindow:layoutShared(row, b)
+    local acts = {}
+    if row.lastKnownX then acts[#acts + 1] = self.btnMap end
+    if F.onMap(row) then acts[#acts + 1] = self.btnLook end
+    if row.role == "MEMBER" then acts[#acts + 1] = self.btnLeave end
+    self:row(acts)
 end
 
--- 依選取列與角色排詳情卡與控制項（選取變更、資料變更與每 2 秒走近／離開車輛時重排）。放不下時整段可用滑鼠滾輪捲動
--- （draw 畫捲軸）：捲出可視範圍的按鈕隱藏、輸入框停到畫面外（Focus 只對可見控制項落點），標題不畫
-local PARK_X = -100000
+-- 頁面分派：layoutShare（分享頁，self.share 有值時）與 layoutAdminSettings（self.adminPage＝"SETTINGS"）由頁檔提供
+function FleetWindow:layoutPage(row, b)
+    if self.tab == "ADMIN" then
+        if self.adminPage == "SETTINGS" then return self:layoutAdminSettings(row, b) end
+        return self:layoutAdminPlayers(row, b)
+    end
+    if self.tab == "LOG" then return self:layoutNotice(row, b) end
+    if row == nil or row.kind == "FPAUSED_SHARED" then return end
+    if row.kind == "FPAUSE" then return self:layoutRestore(row, b) end
+    if self.share then return self:layoutShare(row, b) end
+    if row.state ~= "PENDING_REBIND" and row.role ~= "OWNER" then return self:layoutShared(row, b) end
+    return self:layoutCar(row, b)
+end
+
+-- 依選取列與角色排詳情卡與控制項（選取變更、資料變更與每 2 秒走近／離開車輛時重排）。內容比右欄高時由 pane 捲動，
+-- 鍵盤／手把焦點落到捲出去的控制項時框架自動捲過去
 function FleetWindow:layoutDetail()
     local row, b = self.current, self:bucket()
     local recovery = b ~= nil and b.status == "RECOVERY_REQUIRED"
@@ -946,7 +1018,7 @@ function FleetWindow:layoutDetail()
     for _, l in ipairs(F.cardLines(row, self.tab, b, self.query, getTimestampMs())) do
         if l.wrap then
             local parts = {}
-            MVM.BillingUI.wrap(parts, l.text, self.detailW - 24, FS, measure)
+            MVM.BillingUI.wrap(parts, l.text, self.innerW - 24, FS, measure)
             for _, s in ipairs(parts) do card[#card + 1] = { text = s, token = l.token } end
         else
             card[#card + 1] = l
@@ -958,104 +1030,11 @@ function FleetWindow:layoutDetail()
     local h = 20
     for _, l in ipairs(self.card) do h = h + (l.big and fontH(FM) + 4 or self.fh + 2) end
     self.infoH = h
-    local top, bottom = self.detailTop + h + PAD, self.listTop + self.listH
-    local function run(y)
-        for _, c in ipairs(self.detailControls) do c:setVisible(false) end
-        self.headings = {}
-        return self:layoutBody(row, b, y)
-    end
-    local endY = run(top)
-    local placed = self.placed
-    for i = #placed, 1, -1 do placed[i] = nil end
-    if endY - GAP > bottom then
-        self.scrollMax = endY - GAP - bottom
-        self.scroll = math.max(0, math.min(self.scroll or 0, self.scrollMax))
-        run(top - self.scroll)
-        for _, c in ipairs(self.detailControls) do
-            if c:getIsVisible() then
-                c.contentX, c.contentY = c:getX(), c:getY() + self.scroll
-                -- 閱讀順序（由上而下、同列由左而右）插入；家族禁用 table.sort
-                local i = #placed
-                while i >= 1 and (placed[i].contentY > c.contentY or (placed[i].contentY == c.contentY and placed[i].contentX > c.contentX)) do
-                    placed[i + 1] = placed[i]
-                    i = i - 1
-                end
-                placed[i + 1] = c
-                if c:getY() < top or c:getY() + c.height > bottom then
-                    if c._entry then
-                        if c:isFocused() then c._entry:unfocus() end
-                        c:setX(PARK_X)
-                    else
-                        c:setVisible(false)
-                    end
-                end
-            end
-        end
-        local kept = {}
-        for _, hd in ipairs(self.headings) do if hd.y >= top and hd.y + self.fh <= bottom then kept[#kept + 1] = hd end end
-        self.headings = kept
-    else
-        self.scrollMax, self.scroll = 0, 0
-    end
+    for _, c in ipairs(self.detailControls) do c:setVisible(false) end
+    self.headings, self.lines, self.y = {}, {}, h + PAD
+    self:layoutPage(row, b)
+    self.page:setHeight(self.y)
     self:updateEnabled(recovery)
-end
-
--- 把控制項連同它那一列捲進詳情區的可視範圍（contentY＝不捲動時的位置）。高度至少一列（ch）：
--- 管理頁同列標題垂直置中在列高裡，比開關底邊低，只對齊控制項底邊會把標題切掉
-function FleetWindow:scrollToControl(c)
-    if (self.scrollMax or 0) <= 0 or c.contentY == nil then return end
-    local top, bottom = self.detailTop + self.infoH + PAD, self.listTop + self.listH
-    local y, s, h = c.contentY - top, self.scroll or 0, math.max(c.height, self.ch)
-    if y < s then s = y elseif y + h > s + (bottom - top) then s = y + h - (bottom - top) end
-    s = math.max(0, math.min(s, self.scrollMax))
-    if s ~= self.scroll then self.scroll = s; self:layoutDetail() end
-end
-
--- 滑鼠把焦點下的控制項捲出可視範圍：焦點改到第一個看得見的詳情按鈕（否則 Focus 判失效、從頭重走）。
--- 輸入框的焦點在內層原生 entry（Focus.focused 回它），改焦點時不選輸入框（會開始打字）
-function FleetWindow:keepFocus()
-    local Focus = UI.Focus
-    local c = Focus and Focus.focused and Focus.focused()
-    if c ~= nil and not self.detailSet[c] then c = c.parent end
-    if c == nil or not self.detailSet[c] or (c:getIsVisible() and c:getX() ~= PARK_X) then return end
-    for _, p in ipairs(self.placed) do
-        if p._entry == nil and p:getIsVisible() and Focus.focusControl(p, false) then return end
-    end
-end
-
--- 鍵盤／手把目標：不用捲動時就是框架的自動目標；要捲動時，詳情區以外照自動目標，詳情控制項照排版順序全部列出
--- （含捲出範圍的），描述帶 scrollOwner。描述 table 重用（Focus 每幀讀）
-function FleetWindow:focusTargets(win)
-    local Focus = UI.Focus
-    local auto = Focus and Focus.collectTargets(win) or nil
-    if auto == nil or (self.scrollMax or 0) <= 0 then return auto end
-    local list, pool, n = self.focusList, self.focusPool, 0
-    local function slot()
-        n = n + 1
-        local d = pool[n]
-        if d == nil then d = {}; pool[n] = d end
-        list[n] = d
-        return d
-    end
-    for _, a in ipairs(auto) do
-        local c = a.frame or a.control or (a.controls and a.controls[1])
-        if not self.detailSet[c] then
-            local d = slot()
-            d.kind, d.control, d.controls, d.frame, d.label, d.captionSide, d.scrollOwner =
-                a.kind, a.control, a.controls, a.frame, a.label, a.captionSide, nil
-        end
-    end
-    for _, c in ipairs(self.placed) do
-        local d = slot()
-        if c._entry then
-            d.kind, d.control, d.frame, d.scrollOwner = "entry", c._entry, c, c
-        else
-            d.kind, d.control, d.frame, d.scrollOwner = c._focusKind or "button", c, nil, self.body
-        end
-        d.controls, d.label, d.captionSide = nil, c._focusLabel, c._focusCaptionSide
-    end
-    for k = #list, n + 1, -1 do list[k] = nil end
-    return list
 end
 
 -- 等待 ACK 期間或需要復原時停用所有變更按鈕
@@ -1070,13 +1049,12 @@ function FleetWindow:tick()
     if self.dirty then self:rebuild() end
 end
 
-function FleetWindow:draw(el)
+-- 右欄內容（page 的內容座標）：詳情卡、段落標題、文字行
+function FleetWindow:drawPage(el)
     local fh = self.fh
-    local b = self:bucket()
-    local x, y = self.detailX, self.detailTop
-    theme:fill(el, x, y, self.detailW, self.infoH, "well")
-    theme:border(el, x, y, self.detailW, self.infoH, "border")
-    x, y = x + 12, y + 10
+    theme:fill(el, 0, 0, self.innerW, self.infoH, "well")
+    theme:border(el, 0, 0, self.innerW, self.infoH, "border")
+    local x, y = 12, 10
     self.copyHit = nil
     for _, l in ipairs(self.card or {}) do
         local lh = l.big and fontH(FM) + 4 or fh + 2
@@ -1093,16 +1071,21 @@ function FleetWindow:draw(el)
         end
         y = y + lh
     end
-    for _, h in ipairs(self.headings) do text(el, h.text, self.detailX, h.y, "text") end
-    if (self.scrollMax or 0) > 0 then -- 捲軸：提示詳情區下面還有內容（滾輪捲動）
-        local top, bottom = self.detailTop + self.infoH + PAD, self.listTop + self.listH
-        local vh = bottom - top
-        local th = math.max(16, math.floor(vh * vh / (vh + self.scrollMax)))
-        local ty = top + math.floor((vh - th) * (self.scroll or 0) / self.scrollMax)
-        local tc, tt = COL.hover, COL.textFaint
-        el:drawRect(self.detailX + self.detailW - 4, top, 4, vh, tc.a, tc.r, tc.g, tc.b)
-        el:drawRect(self.detailX + self.detailW - 4, ty, 4, th, tt.a, tt.r, tt.g, tt.b)
+    for _, h in ipairs(self.headings) do text(el, h.text, 0, h.y, "text") end
+    for _, l in ipairs(self.lines) do
+        if l.fn then
+            local s, token = l.fn()
+            if s then text(el, s, l.x, l.y, token or "text", FS) end
+        else
+            text(el, l.text, l.x, l.y, l.token, FS)
+        end
     end
+end
+
+-- 頁尾：名額、保護範圍說明、處理中／需要復原、越權中。操作結果走通知（send、say），不畫在這裡
+function FleetWindow:draw(el)
+    local fh = self.fh
+    local b = self:bucket()
     local fy = el.height - self.footerH
     local bc = COL.border
     el:drawRect(PAD, fy, el.width - PAD * 2, 1, bc.a, bc.r, bc.g, bc.b)
@@ -1126,8 +1109,6 @@ function FleetWindow:draw(el)
         msg, color = getText("IGUI_MVM_Pending"), "textMuted"
     elseif b and b.status == "RECOVERY_REQUIRED" then
         msg, color = getText("IGUI_MVM_Recovery"), "errorText"
-    elseif self.message then
-        msg, color = self.message, self.messageBad and "errorText" or "text"
     end
     if msg then text(el, msg, PAD, fy + 8 + fh, color) end
     -- 越權指示和訊息同一行：訊息長到會碰到它就不畫（管理頁的越權開關與工具列圖示仍看得到）
@@ -1137,11 +1118,20 @@ function FleetWindow:draw(el)
 end
 
 -- ------------------------------------------------------------------ 操作 ---
+-- 沒有欄位可標的本機提示（例：車不在身邊）：跳通知；message 留給 E2E 讀
 function FleetWindow:say(key, bad)
     self.message, self.messageBad = getText(key), bad ~= false
+    MVM.notify(getSpecificPlayer(0), self.message, self.messageBad)
 end
 
--- okText(ack)：成功時的訊息（省略＝「完成」）
+-- 輸入值不對：欄位標紅、說明放在欄位提示與鍵盤焦點說明（不跳通知），改字就清掉（field 的 onChange）
+function FleetWindow:fieldError(field, key)
+    self.message, self.messageBad = getText(key), true
+    field:setInvalid(true, self.message)
+end
+
+-- okText(ack)：成功時的通知（省略＝「完成」；回 nil＝不通知，例：Client.lua 已經自己發了）。
+-- 失敗的通知由 Client.lua 的 mutationAck 統一發
 function FleetWindow:send(command, args, okText)
     if self.pending then return end
     self.pending = command
@@ -1149,7 +1139,12 @@ function FleetWindow:send(command, args, okText)
     self:updateEnabled(false)
     if not C.request(getSpecificPlayer(0), command, args, function(ack)
         self.pending = nil
-        self.message = ack.ok and (okText and okText(ack) or getText("IGUI_MVM_Done")) or MVM.reasonTextFor(ack.reason, ack.occupant)
+        if ack.ok then
+            if okText then self.message = okText(ack) else self.message = getText("IGUI_MVM_Done") end
+            if self.message then MVM.notify(getSpecificPlayer(0), self.message, false) end
+        else
+            self.message = MVM.reasonTextFor(ack.reason, ack.occupant)
+        end
         self.messageBad = not ack.ok
         self.dirty = true
     end) then
@@ -1170,7 +1165,8 @@ end
 
 function FleetWindow:onTab(id)
     self.tab = id
-    self.selectedOid, self.current, self.scroll = nil, nil, 0
+    self.selectedOid, self.current = nil, nil
+    self.pane:setYScroll(0)
     self.dirty = true
     if id == "ADMIN" then C.request(getSpecificPlayer(0), "adminList", {}) end
     if id == "LOG" then
@@ -1259,7 +1255,7 @@ function FleetWindow:adminSend(command, args, okText)
     C.request(getSpecificPlayer(0), "adminList", {})
 end
 
--- 車主的停車保全開關：送出後以 ACK 與重送的快照為準（layoutOwner 依列的 guard 重設勾選；名額滿等失敗時跳回）
+-- 車主的停車保全開關：送出後以 ACK 與重送的快照為準（layoutCar 依列的 guard 重設勾選；名額滿等失敗時跳回）
 function FleetWindow:onGuard(checked)
     local row = self.current; if not row then return end
     self:send("setGuard", { expectedOid = row.oid, enabled = checked == true }, function(ack)

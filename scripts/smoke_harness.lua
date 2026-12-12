@@ -5992,8 +5992,9 @@ out("情境 DK：家族工具列（框架 rev 13 Dock）與舊框架浮鈕退回
 local saved = { UI = MinidoracatUI, panel = ISPanel, font = UIFont, core = getCore, layout = ISLayoutManager, pzapi = PZAPI,
     override = MVM.clientOverride, win = MVM.FleetWindow, fui = MVM.FleetUI, changed = MVM.onFleetChanged, hooks = MVM.clientMenuHooks }
 local regs, floats, refreshes = {}, {}, 0
+local rev = 18 -- 車隊視窗要的最低框架版本（右欄捲動容器、分組側欄、不透明視窗、斷行）
 local function loadFleet(capabilities, accept)
-    MinidoracatUI = { v1 = { API_MAJOR = 1, API_REVISION = 13, CAPABILITIES = capabilities,
+    MinidoracatUI = { v1 = { API_MAJOR = 1, API_REVISION = rev, CAPABILITIES = capabilities,
         Theme = { create = function(options) return options end },
         FloatButton = { new = function(opts)
             floats[#floats + 1] = opts
@@ -6022,7 +6023,10 @@ ISPanel = { derive = function() return {} end }
 UIFont = { Small = 1, Medium = 2, Large = 3 }
 getCore = function() return { getScreenWidth = function() return 1920 end, getScreenHeight = function() return 1080 end } end
 ISLayoutManager = { RegisterWindow = function() end, TryRestore = function() end, OnPostSave = function() end }
-local function caps(dock) return { window = true, controls = true, dialog = true, virtualList = true, floatButton = true, dock = dock } end
+local function caps(dock)
+    return { window = true, controls = true, dialog = true, virtualList = true, floatButton = true, scrollPanel = true,
+        navList = true, opaqueWindow = true, textWrap = true, dock = dock }
+end
 
 local docked = loadFleet(caps(true), true)
 local spec = regs[1]
@@ -6053,6 +6057,11 @@ check(#regs == 0 and #floats == 1 and old.start == 1 and old.res == 1 and MVM.Fl
 regs, floats = {}, {}
 local refused = loadFleet(caps(true), false)
 check(#regs == 1 and #floats == 1 and refused.res == 1, "Dock 拒絕登記：退回浮鈕")
+regs, floats, rev = {}, {}, 17
+MVM.FleetWindow = nil
+loadFleet(caps(true), true)
+check(MVM.FleetWindow == nil and #regs == 0 and #floats == 0, "框架 rev 17：不建車隊視窗、不登記入口也不建浮鈕（只記一行 log）")
+regs, floats, rev = {}, {}, 18
 
 -- 玩家選項「顯示車隊按鈕」：假 PZAPI.ModOptions，ini[頁][選項] 是 ModOptions.ini 裡的值；每次 newGame 是一次 Lua 重載
 local ini = {}
