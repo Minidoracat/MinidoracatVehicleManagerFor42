@@ -1680,13 +1680,15 @@ function Look.open(fleet, row)
     local W = 460
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     local win = UI.Window.new({ x = math.floor((sw - W) / 2), y = math.floor(sh / 2 - 260), width = W, height = 520,
-        title = getText("IGUI_MVM_AppearanceTitle", L.label), icon = "sliders", theme = theme, opaque = true,
+        icon = "sliders", theme = theme, opaque = true,
         onClose = function(w)
             if fleet.look == L then fleet.look = nil end
             w:removeFromUIManager()
         end })
     L.win = win
     local top = win:contentTop()
+    -- 框架標題不截字：長車名會壓到右上關閉鈕（左留白＋圖示約 30，關閉鈕寬＝標題列高）；完整車名在內容第一行
+    win:setTitle(fit(getText("IGUI_MVM_AppearanceTitle", L.label), W - 30 - top - GAP))
     -- 內容放捲動區、按鈕列固定在視窗底（同付費名額視窗）：大字級在 720p 時內容比畫面高
     local pane = UI.ScrollPanel.new({ x = 0, y = top, width = W, height = 400, theme = theme, font = FS })
     win:addChild(pane)
@@ -1743,9 +1745,11 @@ function Look.open(fleet, row)
     end
     local two = PAD + reset.width + GAP + pairW > W - PAD
     local footH = (two and ch + GAP or 0) + ch + PAD
-    local h = math.max(0, math.min(y, sh - 20 - top - footH))
+    -- 內容被捲動區裁掉時和按鈕列隔一段：裁切邊貼著按鈕看起來像被按鈕壓住
+    local cut = y > sh - 20 - top - footH and GAP or 0
+    local h = math.max(0, math.min(y, sh - 20 - top - footH - cut))
     pane:setHeight(h)
-    local by = top + h
+    local by = top + h + cut
     reset:setY(by)
     if two then by = by + ch + GAP end
     local x = W - PAD
@@ -1755,7 +1759,7 @@ function Look.open(fleet, row)
         b:setY(by)
         x = x - GAP
     end
-    win:setHeight(top + h + footH)
+    win:setHeight(top + h + cut + footH)
     win:setY(math.max(0, math.floor((sh - win.height) / 2)))
     win:addToUIManager()
     win:bringToTop()
