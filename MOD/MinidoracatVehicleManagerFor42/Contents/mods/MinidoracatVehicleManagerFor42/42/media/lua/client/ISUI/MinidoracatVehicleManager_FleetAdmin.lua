@@ -117,6 +117,15 @@ function FW:toolRows(rows)
         for i, c in ipairs(list) do w = w + c.width + (i > 1 and GAP or 0) end
         return w
     end
+    -- 一排控制項從 x 往右放，放不下的換到下一行左緣（大字級長譯文，例：俄文字級 5 的地圖＋傳送）；回傳下一行的 y
+    local function lay(list, x, y)
+        for _, c in ipairs(list) do
+            if c.width > right then c:setWidth(right) end
+            if x > x0 and x + c.width > right then x, y = x0, y + step end
+            x = place(c, x, y)
+        end
+        return y + step
+    end
     for _, r in ipairs(rows) do
         if r.gap then y = y + PAD end
         local inline = col + width(r.buttons) <= right
@@ -128,13 +137,8 @@ function FW:toolRows(rows)
             self:heading(r.title)
             y = self.y
         end
-        for _, c in ipairs(r.buttons) do x = place(c, x, y) end
-        y = y + step
-        if r.next then
-            x = (inline and col + width(r.next) <= right) and col or x0
-            for _, c in ipairs(r.next) do x = place(c, x, y) end
-            y = y + step
-        end
+        y = lay(r.buttons, x, y)
+        if r.next then y = lay(r.next, (inline and col + width(r.next) <= right) and col or x0, y) end
     end
     self.y = y
 end
