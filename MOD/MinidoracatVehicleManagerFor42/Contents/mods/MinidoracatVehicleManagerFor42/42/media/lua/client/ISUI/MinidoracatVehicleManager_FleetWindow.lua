@@ -1005,15 +1005,29 @@ function FleetWindow:rebuild()
             rows = top
         end
     end
-    self:placeColumns()
+    -- 分頁標籤先定（未讀數改寬度），placeColumns 才量得到頂列放不放得下
     local unread = MVM.noticeUnread(b)
     self.tabs:setItemLabel("LOG", unread > 0 and getText("IGUI_MVM_Tab_LOG_N", unread) or getText("IGUI_MVM_Tab_LOG"))
+    self:placeColumns()
     local keep = F.keepIndex(rows, self.selectedOid, self.share)
     self.list:setItems(rows)
     self.list:setSelectedIndex(keep)
     -- 分享頁開著、原選取被搜尋篩掉：不改選（草稿留著，清掉搜尋字就回來）
     if keep or self.share == nil then self:select(keep and rows[keep] or nil) end
     self:layoutDetail()
+end
+
+-- 頂列：分頁靠左，名額鈕＋搜尋框靠右；大字級（例：德文字級 5）放不下就把右邊兩個移到第二行。回傳下面內容的上緣
+function FleetWindow:layoutHeader()
+    local h, right = self.ch, self.body.width - PAD
+    local searchW, slots = self.search.width, self.btnSlots
+    local y = PAD
+    if PAD + self.tabs.width + GAP + slots.width + GAP + searchW > right then y = PAD + h + GAP end
+    self.search:setX(right - searchW)
+    self.search:setY(y)
+    slots:setX(right - searchW - GAP - slots.width)
+    slots:setY(y)
+    return y + h + PAD
 end
 
 -- 左欄清單與右欄的上緣：管理頁頂列（layoutAdminTop）在兩欄之上，管理頁左欄頭（layoutAdminLeft）與紀錄左欄頭
@@ -1026,7 +1040,7 @@ function FleetWindow:placeColumns()
     if nav and self.search:isFocused() then self.search._entry:unfocus() end
     self.search:setVisible(not nav)
     self.search.placeholder = self.tab == "LOG" and self.logSearchHint or self.searchHint -- 框架見到不同就重算截字
-    local top, bottom = self.listTop, self.listTop + self.listH
+    local top, bottom = self:layoutHeader(), self.listTop + self.listH
     local listY = top
     if self.tab == "ADMIN" then
         top = self:layoutAdminTop(top)
@@ -1205,7 +1219,12 @@ function FleetWindow:layoutDetail()
         MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_TargetGone", self.share.who), false)
     end
     local mode = MVM.guardModeFor(b)
-    if mode ~= self.disclosureMode then self.disclosureMode, self.disclosure = mode, getText("IGUI_MVM_Disclosure_" .. mode) end
+    if mode ~= self.disclosureMode then
+        -- 頁尾右側兩行：放不下就換行；越權中第二行讓給越權提示，說明截成一行
+        local s, fw = getText("IGUI_MVM_Disclosure_" .. mode), self.body.width - self.detailX - PAD
+        self.disclosureMode, self.disclosure = mode, s
+        self.disclosureLines, self.disclosureFit = UI.Text.wrap(s, fw, FS), fit(s, fw)
+    end
     for _, c in ipairs(self.detailControls) do c:setVisible(false) end
     self.headings, self.lines = {}, {}
     -- 分享頁與伺服器設定子頁沒有詳情卡
@@ -1303,20 +1322,31 @@ function FleetWindow:layoutCard(lines, row, b)
         elseif l.copy then
             local copy = self.btnCopy
             local tw = measure(l.text, FS)
-            out[#out + 1] = { text = l.text, token = l.token, h = ch + 4, ty = math.floor((ch + 4 - fh) / 2) }
             if 12 + tw + GAP + copy.width <= w - 12 then
+                out[#out + 1] = { text = l.text, token = l.token, h = ch + 4, ty = math.floor((ch + 4 - fh) / 2) }
                 place(copy, 12 + tw + GAP, y + 2)
                 y = y + ch + 4
             else
-                y = y + ch + 4
+                -- 座標字放不下按鈕就把按鈕放下一行；字本身比卡片寬就換行
+                local parts = UI.Text.wrap(l.text, w - 24, FS)
+                out[#out + 1] = { text = l.text, token = l.token, parts = parts, lineH = fh + 2, h = #parts * (fh + 2) }
+                y = y + #parts * (fh + 2)
                 place(copy, 12, y + 2)
                 out[#out + 1] = { text = "", token = l.token, h = ch + 4 }
                 y = y + ch + 4
             end
             self.copyValue = l.copy
         else
-            out[#out + 1] = l
-            y = y + lh
+            -- 比卡片寬的行換行畫（parts）；text 留原句，E2E 照舊比得到
+            local font = l.big and FM or FS
+            local parts = measure(l.text, font) > w - 24 and UI.Text.wrap(l.text, w - 24, font)
+            if parts and #parts > 1 then
+                out[#out + 1] = { text = l.text, token = l.token, big = l.big, parts = parts, lineH = lh, h = #parts * lh }
+                y = y + #parts * lh
+            else
+                out[#out + 1] = l
+                y = y + lh
+            end
         end
     end
     self.card = out
@@ -1341,7 +1371,11 @@ function FleetWindow:drawPage(el)
     y = y + 10
     for _, l in ipairs(self.card or {}) do
         local lh = l.h or (l.big and fontH(FM) + 4 or fh + 2)
-        if not l.hidden and l.text ~= "" then text(el, l.text, 12, y + (l.ty or 0), l.token, l.big and FM or FS) end
+        if l.parts then
+            for i, s in ipairs(l.parts) do text(el, s, 12, y + (i - 1) * l.lineH, l.token, l.big and FM or FS) end
+        elseif not l.hidden and l.text ~= "" then
+            text(el, l.text, 12, y + (l.ty or 0), l.token, l.big and FM or FS)
+        end
         y = y + lh
     end
     for _, h in ipairs(self.headings) do text(el, h.text, 0, h.y, h.token or "text") end
@@ -1388,7 +1422,13 @@ function FleetWindow:draw(el)
         end
     end
     if quota then text(el, quota, PAD, fy + 6, "text") end
-    text(el, self.disclosure, self.detailX, fy + 6, "textMuted")
+    local override = MVM.clientOverride(0)
+    local dl = self.disclosureLines or {}
+    if override and #dl > 1 then
+        text(el, self.disclosureFit, self.detailX, fy + 6, "textMuted", FS)
+    else
+        for i = 1, math.min(#dl, 2) do text(el, dl[i], self.detailX, fy + 6 + (i - 1) * (fh + 2), "textMuted", FS) end
+    end
     local msg, color = nil, "text"
     if self.pending then
         msg, color = getText("IGUI_MVM_Pending"), "textMuted"
@@ -1397,7 +1437,7 @@ function FleetWindow:draw(el)
     end
     if msg then text(el, msg, PAD, fy + 8 + fh, color) end
     -- 越權指示和訊息同一行：訊息長到會碰到它就不畫（管理頁的越權開關與工具列圖示仍看得到）
-    if MVM.clientOverride(0) and (msg == nil or getTextManager():MeasureStringX(FS, msg) <= self.detailX - PAD * 2) then
+    if override and (msg == nil or getTextManager():MeasureStringX(FS, msg) <= self.detailX - PAD * 2) then
         text(el, self.overrideActive, self.detailX, fy + 8 + fh, "errorText")
     end
 end
@@ -1681,18 +1721,24 @@ function Look.open(fleet, row)
     body:addChild(picker)
     L.picker = picker
     y = y + picker:getHeight() + PAD
-    -- 按鈕列：左「恢復預設」，右「取消」「套用」（由右往左排）
+    -- 按鈕列：左「恢復預設」，右「取消」「套用」（由右往左排）；大字級放不下時「恢復預設」自成一行、另兩顆排下一行
     local reset = UI.Button.new({ x = PAD, y = y, height = ch, title = getText("IGUI_MVM_Btn_ResetLook"), theme = theme,
         target = L, onClick = Look.reset })
     body:addChild(reset)
-    local x = W - PAD
+    local pair, pairW = {}, 0
     for _, spec in ipairs({ { "IGUI_MVM_Btn_Apply", Look.apply, "primary" }, { "UI_Cancel", Look.cancel, "normal" } }) do
         local b = UI.Button.new({ x = 0, y = y, height = ch, title = getText(spec[1]), style = spec[3], theme = theme,
             target = L, onClick = spec[2] })
+        pair[#pair + 1], pairW = b, pairW + b.width + GAP
+        body:addChild(b)
+    end
+    if PAD + reset.width + GAP + pairW > W - PAD then y = y + ch + GAP end
+    local x = W - PAD
+    for _, b in ipairs(pair) do
         x = x - b.width
         b:setX(x)
+        b:setY(y)
         x = x - GAP
-        body:addChild(b)
     end
     y = y + ch + PAD
     body:setHeight(y)

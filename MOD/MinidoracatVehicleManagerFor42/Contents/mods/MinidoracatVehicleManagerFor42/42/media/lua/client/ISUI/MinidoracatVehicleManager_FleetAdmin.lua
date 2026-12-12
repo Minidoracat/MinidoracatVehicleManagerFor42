@@ -54,8 +54,16 @@ function FW:buildAdmin()
         c.internal, c._focusGroup = id, "adminFilter"
         self.adminChips[i] = c
     end
-    self.batchBox = fixed(self, UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_Batch_Title"), theme = theme,
+    local batchLabel = getText("IGUI_MVM_Batch_Title")
+    self.batchBox = fixed(self, UI.Checkbox.new({ x = 0, y = 0, label = batchLabel, theme = theme,
         target = self, onChange = FW.onBatchMode }))
+    -- 大字級時標籤比左欄寬：截字（完整文字放提示），不壓到右欄
+    local box = self.batchBox
+    if box.width > self.listW then
+        box:setLabel(U.fit(batchLabel, self.listW - (box.width - measure(batchLabel, FS))))
+        box:setWidth(self.listW)
+        box:setTooltip(batchLabel)
+    end
     -- 伺服器設定的左欄：分組導覽（分組依伺服器狀態，navGroups）
     self.nav = fixed(self, UI.NavList.new({ x = 0, y = 0, width = self.listW, height = self.listH, theme = theme, font = FS,
         target = self, onSelect = FW.onSettingsGroup, selected = "quota", groups = {} }))
