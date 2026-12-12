@@ -207,7 +207,7 @@
     "IGUI_MVM_Slots_SheetRestart": "%1 枠を %2 日間もう一度レンタル（支払い時から開始）",
     "IGUI_MVM_Slots_SheetAuto": "このレンタル（%1 枠）を %2 日ごとに自動更新します。1 期間 %3 %4。",
     "IGUI_MVM_Slots_SheetAutoNote": "料金、通貨、日数が変わると、もう一度同意するまで停止します。いつでもオフにできます。",
-    "IGUI_MVM_Slots_PriceChanged": "価格が変わったため、支払いは行われていません。新しい金額を確認してから支払ってください。",
+    "IGUI_MVM_Slots_PriceChanged": "プランが変わったため、支払いは行われていません。新しい金額と条件を確認してから支払ってください。",
     "IGUI_MVM_Btn_PayN": "%1 を支払う",
     "IGUI_MVM_Btn_Agree": "同意する",
     "IGUI_MVM_Slots_PaidDone": "支払いが完了しました。",

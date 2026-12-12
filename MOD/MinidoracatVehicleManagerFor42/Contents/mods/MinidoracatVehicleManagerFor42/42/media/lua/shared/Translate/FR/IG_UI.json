@@ -207,7 +207,7 @@
     "IGUI_MVM_Slots_SheetRestart": "Relancer cette location de %1 empl. pour %2 jours, à partir du paiement",
     "IGUI_MVM_Slots_SheetAuto": "Renouveler automatiquement cette location de %1 empl. tous les %2 jours pour %3 %4 par période.",
     "IGUI_MVM_Slots_SheetAutoNote": "Si le loyer, la devise ou la durée change, il se met en pause jusqu'à ce que vous acceptiez à nouveau. Vous pouvez le désactiver à tout moment.",
-    "IGUI_MVM_Slots_PriceChanged": "Le prix vient de changer et rien n'a été payé. Vérifiez le nouveau montant, puis payez.",
+    "IGUI_MVM_Slots_PriceChanged": "L'offre vient de changer et rien n'a été payé. Vérifiez le nouveau montant et les conditions, puis payez.",
     "IGUI_MVM_Btn_PayN": "Payer %1",
     "IGUI_MVM_Btn_Agree": "Accepter",
     "IGUI_MVM_Slots_PaidDone": "Paiement effectué.",

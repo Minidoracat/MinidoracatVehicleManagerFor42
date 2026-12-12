@@ -3184,10 +3184,12 @@ local amount, cur, n = BU.sheetMoney(renewEnv, { kind = "renew", rental = "r9" }
 local pAmount, pCur, pN = BU.sheetMoney(renewEnv, { kind = "permanent", qty = 2 })
 local rAmount = BU.sheetMoney(renewEnv, { kind = "rental", qty = 4 })
 check(amount == 750 and cur == "survivor" and n == 3 and pAmount == 2000 and pCur == "survivor" and pN == 2 and rAmount == 1000
-    and BU.quoteMatches({ amount = 750, currency = "survivor" }, { amount = 750, currency = "survivor" })
-    and not BU.quoteMatches({ amount = 900, currency = "survivor" }, { amount = 750, currency = "survivor" })
-    and not BU.quoteMatches({ amount = 750, currency = "cat" }, { amount = 750, currency = "survivor" }),
-    "確認頁金額：買斷／新租約＝數量×單價、續租＝該張名額×目前租金；報價金額或幣別不同就不算相符")
+    and BU.quoteMatches({ amount = 750, currency = "survivor", termsRevision = 4 }, { amount = 750, currency = "survivor", terms = 4 })
+    and not BU.quoteMatches({ amount = 900, currency = "survivor", termsRevision = 4 }, { amount = 750, currency = "survivor", terms = 4 })
+    and not BU.quoteMatches({ amount = 750, currency = "cat", termsRevision = 4 }, { amount = 750, currency = "survivor", terms = 4 })
+    and not BU.quoteMatches({ amount = 750, currency = "survivor", termsRevision = 5 }, { amount = 750, currency = "survivor", terms = 4 })
+    and not BU.quoteMatches({ amount = 750, currency = "survivor" }, { amount = 750, currency = "survivor", terms = 4 }),
+    "確認頁金額：買斷／新租約＝數量×單價、續租＝該張名額×目前租金；報價金額、幣別或方案版本（同價改天數）不同就不算相符")
 local wrapped = {}
 BU.wrap(wrapped, "-------12 days", 8, nil, function(s) return #s end)
 check(wrapped[1] == "-------" and wrapped[2] == "12 days" and wrapped[3] == nil,
@@ -3596,11 +3598,18 @@ w:onPay()
 check(w.sheet.kind == "permanent" and lastQuote.kind == "permanent" and lastQuote.qty == 8 and lastQuote.rental == nil
     and w.sheet.expect.amount == 8000, "買斷確認頁：送出數量夾回可買上限，記下畫面上的金額")
 local before = purchaseCount
-lastQuote.cb({ ok = true, quote = { id = "q-p1", orderId = "o-p1", kind = "permanent", quantity = 8, amount = 9600, currency = "survivor" } })
+lastQuote.cb({ ok = true, quote = { id = "q-p1", orderId = "o-p1", kind = "permanent", quantity = 8, amount = 9600, currency = "survivor",
+    termsRevision = 3 } })
 check(purchaseCount == before and w.sheet ~= nil and w.sheet.notice == true and w.order == nil,
     "報價金額和確認頁不同（方案剛改）：不付款，留在確認頁提示價格已變更")
 w:onPay()
-lastQuote.cb({ ok = true, quote = { id = "q-p2", orderId = "o-p2", kind = "permanent", quantity = 8, amount = 8000, currency = "survivor" } })
+lastQuote.cb({ ok = true, quote = { id = "q-p1b", orderId = "o-p1b", kind = "permanent", quantity = 8, amount = 8000, currency = "survivor",
+    termsRevision = 4 } })
+check(purchaseCount == before and w.sheet.notice == true and w.order == nil and w.sheet.expect.terms == 3,
+    "報價金額幣別相同但方案版本比畫面新（同價改天數，客戶端還沒收到變更）：不付款，留在確認頁提示")
+w:onPay()
+lastQuote.cb({ ok = true, quote = { id = "q-p2", orderId = "o-p2", kind = "permanent", quantity = 8, amount = 8000, currency = "survivor",
+    termsRevision = 3 } })
 check(purchaseCount == before + 1 and lastQuote.paid == "q-p2" and w.sheet.notice == nil,
     "報價金額相符：立刻以同一張報價付款")
 purchaseReply({ ok = true, orderId = "o-p2" })

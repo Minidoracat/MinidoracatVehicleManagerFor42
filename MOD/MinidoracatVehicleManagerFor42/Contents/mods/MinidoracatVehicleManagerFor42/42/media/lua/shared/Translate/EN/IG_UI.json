@@ -207,7 +207,7 @@
     "IGUI_MVM_Slots_SheetRestart": "Restart this %1-slot rental for %2 days, starting when you pay",
     "IGUI_MVM_Slots_SheetAuto": "Renew this %1-slot rental automatically every %2 days for %3 %4 per period.",
     "IGUI_MVM_Slots_SheetAutoNote": "If the rent, currency or length changes, it pauses until you accept again. You can turn it off at any time.",
-    "IGUI_MVM_Slots_PriceChanged": "The price just changed and nothing was paid. Check the new amount, then pay.",
+    "IGUI_MVM_Slots_PriceChanged": "The plan just changed and nothing was paid. Check the new amount and terms, then pay.",
     "IGUI_MVM_Btn_PayN": "Pay %1",
     "IGUI_MVM_Btn_Agree": "Accept",
     "IGUI_MVM_Slots_PaidDone": "Payment complete.",

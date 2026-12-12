@@ -350,9 +350,10 @@ function BU.sheetMoney(env, sheet)
     return (plan.rentalPrice or 0) * n, plan.rentalCurrency, n
 end
 
--- 報價和確認頁上的金額、幣別一致才付款
+-- 報價和確認頁上的金額、幣別、方案版本都一致才付款：同價改天數時金額一樣，只有版本看得出玩家看到的是舊條款
 function BU.quoteMatches(q, expect)
     return type(q) == "table" and type(expect) == "table" and q.amount == expect.amount and q.currency == expect.currency
+        and q.termsRevision == expect.terms
 end
 
 function BU.balance(env, currency)
@@ -1059,7 +1060,7 @@ function W:onPay()
     if s.kind == "auto" then return self:sendAutoRenew(true, ent.revision, plan.revision, s.rental) end
     if s.kind ~= "renew" then s.qty = BU.clamp(s.qty, BU.sheetMax(env, s.kind)) end
     local amount, cur, n = BU.sheetMoney(env, s)
-    s.expect = { amount = amount, currency = cur }
+    s.expect = { amount = amount, currency = cur, terms = plan.revision }
     -- 續租不送數量：server 依該張租約的名額報價
     if s.kind == "renew" then return self:startQuote("rental", nil, s.rental) end
     self:startQuote(s.kind, n)
