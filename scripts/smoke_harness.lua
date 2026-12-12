@@ -3546,73 +3546,97 @@ do -- 手把開窗：GET 回來第一次排出表單後落到第一個目標，�
         "關閉設定視窗：前景與鍵盤交回開它的視窗；開啟者已關或沒有開啟者時不動")
     v1.CAPABILITIES.focus, v1.Focus = nil, nil
 end
-do -- 套用前試算：暫停 > 0 時確認框先寫張數、確認鈕改 danger、只問一次；結果以 setPlan 的計數為準
-    local reqs, dialogs = {}, {}
+do -- 套用前試算：同一個視窗換成複核頁；暫停 > 0 時先寫張數、「套用變更」用 danger；原因必填；結果以 setPlan 的計數為準
+    local reqs = {}
     local C0 = MVM.Client
-    local realReq, realShow, realPlayer = C0.request, MinidoracatUI.v1.Dialog.show, getSpecificPlayer
+    local realReq, realPlayer = C0.request, getSpecificPlayer
     local sent = true
     C0.request = function(_, name, args, cb) reqs[#reqs + 1] = { name = name, args = args, cb = cb }; return sent end
-    MinidoracatUI.v1.Dialog.show = function(opts) dialogs[#dialogs + 1] = opts; return opts end
     getSpecificPlayer = function() return {} end
+    local function cur(id) return "cur:" .. tostring(id) end
     local function win()
         local pw = setmetatable({ product = MVM.ECON_PRODUCT, base = {}, data = {}, opened = 1, visible = true }, rev11)
         pw.win = { getIsVisible = function() return pw.visible end }
+        pw.reasonEntry = { text = "x", getText = function(e) return e.text end, setText = function(e, t) e.text = t end,
+            setInvalid = function(e, v) e.invalid = v end }
         for k, v in pairs(BASE) do pw.base[k] = v end
         pw.draft = PS.draftOf(pw.base)
         pw.draft.rentalPrice = "300"
         pw:onApply()
-        return pw, reqs[#reqs], #dialogs
+        return pw, reqs[#reqs]
     end
-    local pw, r1, nd = win()
+    local function lines(pw) return PS.reviewLines(pw.base, pw.draft, pw.review.pv, cur) end
+    local function has(ls, s)
+        for _, l in ipairs(ls) do if l[1] and l[1]:find(s, 1, true) then return true end end
+        return false
+    end
+    local pw, r1 = win()
     local previewSent = r1.name == "adminPaidSlots" and r1.args.op == "PREVIEW" and r1.args.values.rentalPrice == 300
-        and r1.args.expectedRevision == nil and pw.busy == "preview" and nd == 0
+        and r1.args.expectedRevision == nil and pw.busy == "preview" and pw.review == nil
     r1.cb({ ok = true, preview = true, revision = BASE.revision, pausedConsents = 2, pausedAccounts = 1, resumedConsents = 0 })
-    local d = dialogs[#dialogs]
-    local warned = d.danger == true and d.text:find("IGUI_MVM_Paid_PausedWarn(2,1)", 1, true) == 1
-        and d.text:find("IGUI_MVM_Paid_ResumedNote", 1, true) == nil and pw.busy == nil
-    d.onResult(true, "  ")
-    local again = dialogs[#dialogs]
-    local kept = again ~= d and again.danger == true and again.text:find("IGUI_MVM_Paid_PausedWarn(2,1)", 1, true) ~= nil
-        and again.text:find("IGUI_MVM_Reason_NEED_REASON", 1, true) == 1
+    local ls, danger = lines(pw)
+    local warned = pw.review ~= nil and pw.review.revision == BASE.revision and danger == true
+        and ls[1][1] == "IGUI_MVM_Paid_PausedWarn(2,1)" and ls[1][2] == "errorText" and has(ls, "IGUI_MVM_Paid_ChangeLine")
+        and not has(ls, "IGUI_MVM_Paid_ResumedNote") and pw.busy == nil and pw.reasonEntry.text == ""
     local nReq = #reqs
-    again.onResult(true, " raise ")
+    pw.reasonEntry.text = "  "
+    pw:onConfirm()
+    local blank = #reqs == nReq and pw.reasonEntry.invalid == true and pw.review ~= nil
+        and pw.message == "IGUI_MVM_Reason_NEED_REASON" and pw.messageToken == "errorText"
+    pw.reasonEntry.text = " raise "
+    pw:onConfirm()
     local r2 = reqs[nReq + 1]
     local setSent = #reqs == nReq + 1 and r2.args.op == "SET" and r2.args.expectedRevision == BASE.revision and r2.args.reason == "raise"
     r2.cb({ ok = true, revision = 5, changed = { "rentalPrice" }, pausedConsents = 3, pausedAccounts = 2, resumedConsents = 1 })
-    check(previewSent and warned and kept and setSent
+    check(previewSent and warned and blank and setSent and pw.review == nil
         and pw.message == "IGUI_MVM_Paid_Applied IGUI_MVM_Paid_PausedDone(3,2) IGUI_MVM_Paid_ResumedDone(1)",
-        "設定視窗套用：先送 PREVIEW；會暫停 2 張時確認框第一行寫張數與玩家數、確認鈕 danger，原因空白再問時照樣在；"
-        .. "確認後 SET 帶試算時的 revision，完成訊息用 setPlan 回的計數（3 張、2 位、恢復 1 張）")
+        "設定視窗套用：先送 PREVIEW；複核頁第一行寫暫停張數與玩家數、「套用變更」danger；原因空白標出原因欄、不送；"
+        .. "填了才送 SET 帶試算時的 revision，完成回表單，訊息用 setPlan 回的計數（3 張、2 位、恢復 1 張）")
     local zw, zr = win()
     zr.cb({ ok = true, preview = true, revision = BASE.revision, pausedConsents = 0, pausedAccounts = 0, resumedConsents = 1 })
-    local zd = dialogs[#dialogs]
+    local zl, zdanger = lines(zw)
     local ow, orq = win()
     orq.cb({ ok = true, preview = false })
-    local od = dialogs[#dialogs]
-    check(zd.danger == false and zd.text:find("PausedWarn", 1, true) == nil
-        and zd.text:find("IGUI_MVM_Paid_ImpactItem(IGUI_MVM_Paid_ResumedNote(1))", 1, true) ~= nil
-        and od ~= zd and od.danger == false and od.text:find("PausedWarn", 1, true) == nil and zw.busy == nil and ow.busy == nil,
-        "試算沒有暫停：確認框照舊、不是 danger，恢復張數列在會影響裡；舊 Economy（preview=false）照舊直接確認")
-    local sw, sr, sn = win()
+    local ol, odanger = lines(ow)
+    check(zdanger == false and not has(zl, "PausedWarn") and has(zl, "IGUI_MVM_Paid_ImpactItem(IGUI_MVM_Paid_ResumedNote(1))")
+        and ow.review ~= nil and ow.review.pv == nil and odanger == false and not has(ol, "PausedWarn")
+        and zw.busy == nil and ow.busy == nil,
+        "試算沒有暫停：複核頁照舊、不是 danger，恢復張數列在會影響裡；舊 Economy（preview=false）照樣進複核頁")
+    local back = ow:escape() and ow.review == nil and ow.draft.rentalPrice == "300" and ow:escape() == false
+    local tw, tr = win()
+    tr.cb({ ok = true, preview = true, revision = BASE.revision, pausedConsents = 0 })
+    tw.reasonEntry.text = "r"
+    tw:onConfirm()
+    reqs[#reqs].cb({ ok = false, reason = "STALE_REVISION" })
+    local staleSet = tw.review == nil and reqs[#reqs].args.op == "GET"
+    local ew, er = win()
+    er.cb({ ok = true, preview = true, revision = BASE.revision, pausedConsents = 0 })
+    local savedInst = rev11.instances
+    rev11.instances = { [MVM.ECON_PRODUCT] = ew }
+    rev11.onEconomyChanged({ sourceMod = MVM.ECON_SOURCE, productId = MVM.ECON_PRODUCT, plan = { revision = BASE.revision + 1 } })
+    rev11.instances = savedInst
+    check(back and staleSet and ew.review == nil and reqs[#reqs].args.op == "GET",
+        "複核頁：返回修改／Esc 回表單、草稿不動（在表單交回框架）；套用時別人先改了（STALE_REVISION）或 Economy 推播新方案：回表單並重新讀")
+    local sw, sr = win()
     sr.cb({ ok = true, preview = true, revision = BASE.revision + 1, pausedConsents = 0 })
     local reload = reqs[#reqs]
-    local bw, br, bn = win()
+    local bw, br = win()
     br.cb({ ok = false, reason = "INVALID_PLAN", field = "rent.price" })
-    check(#dialogs == sn and sw.message == MVM.reasonText("STALE_REVISION") and reload.args.op == "GET"
-        and #dialogs == bn and bw.badField == "rentalPrice" and bw.messageToken == "errorText",
-        "試算時方案已被別人改過（revision 不同）：不開確認框、說明並重新讀；試算被拒：標出欄位、不開確認框")
-    local cw, cr, cn = win()
+    check(sw.review == nil and sw.message == MVM.reasonText("STALE_REVISION") and reload.args.op == "GET"
+        and bw.review == nil and bw.badField == "rentalPrice" and bw.messageToken == "errorText",
+        "試算時方案已被別人改過（revision 不同）：不進複核頁、說明並重新讀；試算被拒：標出欄位、不進複核頁")
+    local cw, cr = win()
     cw.visible = false
     cr.cb({ ok = true, preview = true, revision = BASE.revision, pausedConsents = 0, pausedAccounts = 0, resumedConsents = 0 })
-    local rw, rr, rn = win()
+    local rw, rr = win()
     rw.opened, rw.busy = 2, "get"
     rr.cb({ ok = true, preview = true, revision = BASE.revision, pausedConsents = 0, pausedAccounts = 0, resumedConsents = 0 })
     sent = false
     local mw = win()
     sent = true
-    check(#dialogs == cn and #dialogs == rn and rw.busy == "get" and mw.busy == nil,
-        "試算回來時視窗已關掉或重開過：不開舊草稿的確認框、不動重開後的忙碌狀態；協定不符沒送出：不卡在試算中")
-    C0.request, MinidoracatUI.v1.Dialog.show, getSpecificPlayer = realReq, realShow, realPlayer
+    check(cw.review == nil and rw.review == nil and rw.busy == "get" and mw.busy == nil,
+        "試算回來時視窗已關掉或重開過：不進舊草稿的複核頁、不動重開後的忙碌狀態；協定不符沒送出：不卡在試算中")
+    C0.request, getSpecificPlayer = realReq, realPlayer
 end
 MVM.PaidSlotsWindow = savedPaid
 MinidoracatUI.v1.API_REVISION = 7

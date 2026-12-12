@@ -2,7 +2,8 @@
 -- 伺服器存在設定檔（綁定名額 paid-slots.json、保全名額 guard-slots.json）並交給 Economy setPlan；這裡只透過
 -- adminPaidSlots 指令讀（GET）、試算（PREVIEW）與套用（SET），都帶商品。一個商品一個視窗實例，開另一個商品不動這個視窗的草稿。
 -- 版面照管理端設計稿：買斷／租用兩組，改過的欄位標「原 X」，寬限、提醒、允許自動續租收在「進階設定」；
--- 套用前先請伺服器試算（PREVIEW）這次會暫停幾張自動續租，確認框列出變更前後、這次會影響的事與暫停張數，原因必填（寫入稽核）。
+-- 套用前先請伺服器試算（PREVIEW）這次會暫停幾張自動續租，同一個視窗換成複核頁列出變更前後、這次會影響的事與暫停張數，
+-- 原因必填（寫入稽核）；「返回修改」或 Esc 回表單。
 -- 伺服器方案版本變了（SET 回 STALE_REVISION、PREVIEW 回的版本和草稿基準不同，或 Economy 推播的方案版本與草稿基準不同）就重新 GET：
 -- 沒改的欄位換成最新值、改過的保留，橫幅說明誰改了什麼。伺服器照樣比對版本，不會蓋掉別人的修改。
 -- 內容放不下（大字級、小螢幕、展開進階設定）時捲動，頁尾（狀態、已修改 N 項、放棄／套用）固定在視窗底部；
@@ -153,6 +154,33 @@ end
 local function actorText(lc)
     if lc.origin == "file" then return getText("IGUI_MVM_Paid_FileActor") end
     return tostring(lc.actor or "?")
+end
+
+-- 複核頁內容：{ 文字, 色彩 }（{ gap = true }＝段落間距）。試算會暫停自動續租時先寫張數，再列變更前後與會影響的事。
+-- 第二個回傳值＝會暫停自動續租（「套用變更」用危險樣式）
+function PS.reviewLines(base, draft, pv, currencyName)
+    local out = {}
+    local paused = pv and pv.pausedConsents or 0
+    if paused > 0 then
+        out[1] = { getText("IGUI_MVM_Paid_PausedWarn", paused, pv.pausedAccounts or 0), "errorText" }
+        out[2] = { gap = true }
+    end
+    for _, k in ipairs(PS.changes(base, draft)) do
+        out[#out + 1] = { PS.changeLine(k, base[k], draft[k], currencyName), "text" }
+    end
+    local impacts = PS.impacts(base, draft)
+    local resumed = pv and pv.resumedConsents or 0
+    if #impacts > 0 or resumed > 0 then
+        out[#out + 1] = { gap = true }
+        out[#out + 1] = { getText("IGUI_MVM_Paid_ImpactHead"), "textMuted" }
+        for _, m in ipairs(impacts) do
+            out[#out + 1] = { getText("IGUI_MVM_Paid_ImpactItem", m[2] ~= nil and getText(m[1], m[2]) or getText(m[1])), "text" }
+        end
+        if resumed > 0 then
+            out[#out + 1] = { getText("IGUI_MVM_Paid_ImpactItem", getText("IGUI_MVM_Paid_ResumedNote", resumed)), "text" }
+        end
+    end
+    return out, paused > 0
 end
 
 -- 上次修改：誰（設定檔或管理員）與原因
@@ -330,6 +358,7 @@ function P.new(product)
         title = getText(BU.TEXTS[product].admin), icon = "settings", theme = theme })
     -- 鍵盤／手把目標＝排版記下的全部控制項（含捲出可視範圍的），描述帶 scrollOwner，落點前先捲過去
     self.win.keyboardTargets = function() return self.focusList end
+    self.win.onEscape = function() return self:escape() end
     local body = Body:new(0, self.win:contentTop(), w, 100)
     body.background = false
     body.owner = self
@@ -357,11 +386,18 @@ function P.new(product)
             self.labelW = math.max(self.labelW, measure(PS.name(k), FS))
         end
     end
+    self.reasonEntry = self:adopt(UI.TextField.new({ x = 0, y = 0, width = 200, height = self.ch,
+        placeholder = getText("IGUI_MVM_Paid_ReasonHint"), theme = theme,
+        onChange = function(field) field:setInvalid(false, nil) end }))
+    self.reasonEntry.scrollTo = function(field) self:scrollTo(field) end
     self.btnAdvanced = self:button(getText("IGUI_MVM_Paid_Advanced"), P.onAdvanced, "ghost")
     self.btnReload = self:footButton(getText("IGUI_MVM_Btn_Refresh"), P.load, "ghost", "reload")
     self.btnDiscard = self:footButton(getText("IGUI_MVM_Btn_Discard"), P.onDiscard)
     self.btnApply = self:footButton(getText("IGUI_MVM_Btn_ApplyChanges"), P.onApply, "primary")
+    self.btnBack = self:footButton(getText("IGUI_MVM_Btn_BackEdit"), P.escape, nil, nil)
+    self.btnConfirm = self:footButton(getText("IGUI_MVM_Paid_ApplyTitle"), P.onConfirm, "primary", nil)
     self.btnDiscard._focusGroup, self.btnApply._focusGroup = "foot", "foot"
+    self.btnBack._focusGroup, self.btnConfirm._focusGroup = "foot", "foot"
     return self
 end
 
@@ -634,6 +670,26 @@ function P:layoutForm(d)
     end
 end
 
+-- 複核頁：標題、（會暫停續租時）張數、變更前後、會影響的事、原因欄
+function P:layoutReview()
+    self:textAt(getText("IGUI_MVM_Paid_ApplyTitle"), PAD, self.y, "text", FM)
+    self.y = self.y + fontH(FM) + GAP
+    local lines, danger = PS.reviewLines(self.base, self.draft, self.review.pv, currencyName)
+    for _, l in ipairs(lines) do
+        if l.gap then self.y = self.y + GAP else self:addText(l[1], l[2], nil, nil) end
+    end
+    self.y = self.y + GAP
+    local top = self.y
+    self:addText(getText("IGUI_MVM_Paid_ReasonPrompt"), "text", nil, nil)
+    local e = self.reasonEntry
+    e:setEnabled(self.busy == nil)
+    e:setWidth(self.innerW)
+    self:put(e, PAD, self.y, self.ch)
+    e.scrollTop = top
+    self.y = self.y + self.ch + GAP
+    return danger
+end
+
 -- 頁尾一列文字（頁尾面板自己的座標）
 function P:footText(s, token, y)
     local parts = {}
@@ -671,7 +727,10 @@ function P:layout()
     end
     local d = self.data
     local form = d ~= nil and d.economy == "READY" and self.base ~= nil
-    if form then
+    local danger
+    if form and self.review then
+        danger = self:layoutReview()
+    elseif form then
         self:layoutForm(d)
     elseif d ~= nil and d.economy ~= "READY" then
         self:addText(getText("IGUI_MVM_Reason_ECONOMY_UNAVAILABLE"), "errorText")
@@ -679,14 +738,14 @@ function P:layout()
         self:addText(getText("IGUI_MVM_Paid_Loading"), "textMuted")
     end
     self.contentH = self.y + PAD
-    for _, input in pairs(self.inputs) do
-        if not input.onPage then
+    for _, input in ipairs(self.controls) do
+        if input._entry and not input.onPage then
             if input:isFocused() then input._entry:unfocus() end
             input:setVisible(false)
         end
     end
 
-    -- 頁尾：狀態訊息、已修改 N 項 [放棄修改][套用變更...]；沒有表單時只有重新整理
+    -- 頁尾：狀態訊息、已修改 N 項 [放棄修改][套用變更...]；複核頁 [返回修改][套用變更]；沒有表單時只有重新整理
     local fy = GAP
     if self.busy and form then
         fy = self:footText(getText("IGUI_MVM_Slots_Busy"), "textMuted", fy)
@@ -694,7 +753,14 @@ function P:layout()
         fy = self:footText(self.message, self.messageToken, fy)
     end
     local rowH = self.ch
-    if form then
+    if form and self.review then
+        self.btnBack:setEnabled(self.busy == nil)
+        self.btnConfirm:setEnabled(self.busy == nil)
+        self.btnConfirm:setStyle(danger and "danger" or "primary")
+        local ax = PAD + self.innerW - self.btnConfirm.width
+        putFoot(self, self.btnBack, ax - GAP - self.btnBack.width, fy)
+        putFoot(self, self.btnConfirm, ax, fy)
+    elseif form then
         local n = #PS.changes(self.base, self.draft)
         if n > 0 then
             self.footLines[#self.footLines + 1] = { text = getText("IGUI_MVM_Paid_Modified", n), x = PAD,
@@ -832,43 +898,31 @@ function P:onPreview(ack, keys, values, revision, opened)
     if not ack.ok then return self:rejected(ack) end
     -- 試算時伺服器方案已經不是草稿的基準：照「別人先改了」重新讀，不拿新版本直接蓋過別人的修改
     if ack.preview and ack.revision ~= revision then return self:rejected({ reason = "STALE_REVISION" }) end
-    self:confirm(keys, values, revision, nil, ack.preview and ack or nil)
+    -- 同一個視窗換成複核頁（舊 Economy 回 preview=false：沒有試算數字，照樣複核）
+    self.review = { keys = keys, values = values, revision = revision, pv = ack.preview and ack or nil }
+    self.reasonEntry:setText("")
+    self.reasonEntry:setInvalid(false, nil)
+    self.scroll = 0
 end
 
--- 確認框：試算會暫停自動續租時先寫張數、變更前後、會影響的事、原因（必填；空白就再問一次，不送出）
-function P:confirm(keys, values, revision, warn, pv)
-    local lines = {}
-    if warn then lines[1], lines[2] = warn, "" end
-    local paused = pv and pv.pausedConsents or 0
-    if paused > 0 then
-        lines[#lines + 1] = getText("IGUI_MVM_Paid_PausedWarn", paused, pv.pausedAccounts or 0)
-        lines[#lines + 1] = ""
+-- 返回修改／Esc／手把 B：複核頁回表單（草稿不動）；表單交回框架關窗
+function P:escape()
+    if self.review == nil or self.busy then return self.review ~= nil end
+    self.review, self.scroll = nil, 0
+    self:say(nil, nil)
+    return true
+end
+
+-- 套用變更：原因必填（寫入稽核），空白就標出原因欄、不送出
+function P:onConfirm()
+    local r = self.review
+    if r == nil or self.busy then return end
+    local reason = PS.trim(self.reasonEntry:getText())
+    if reason == "" then
+        self.reasonEntry:setInvalid(true, getText("IGUI_MVM_Reason_NEED_REASON"))
+        return self:say(getText("IGUI_MVM_Reason_NEED_REASON"), "errorText")
     end
-    for _, k in ipairs(keys) do lines[#lines + 1] = PS.changeLine(k, self.base[k], self.draft[k], currencyName) end
-    local impacts = PS.impacts(self.base, self.draft)
-    local resumed = pv and pv.resumedConsents or 0
-    if #impacts > 0 or resumed > 0 then
-        lines[#lines + 1] = ""
-        lines[#lines + 1] = getText("IGUI_MVM_Paid_ImpactHead")
-        for _, m in ipairs(impacts) do
-            lines[#lines + 1] = getText("IGUI_MVM_Paid_ImpactItem", m[2] ~= nil and getText(m[1], m[2]) or getText(m[1]))
-        end
-        if resumed > 0 then
-            lines[#lines + 1] = getText("IGUI_MVM_Paid_ImpactItem", getText("IGUI_MVM_Paid_ResumedNote", resumed))
-        end
-    end
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = getText("IGUI_MVM_Paid_ReasonPrompt")
-    UI.Dialog.show({ title = getText("IGUI_MVM_Paid_ApplyTitle"), theme = theme,
-        width = math.min(480, getCore():getScreenWidth() - 40), text = table.concat(lines, "\n", 1, #lines),
-        input = { placeholder = getText("IGUI_MVM_Paid_ReasonHint") }, danger = paused > 0,
-        confirmText = getText("IGUI_MVM_Btn_Apply"), cancelText = getText("UI_Cancel"),
-        onResult = function(ok, text)
-            if not ok then return end
-            local reason = PS.trim(text)
-            if reason == "" then return self:confirm(keys, values, revision, getText("IGUI_MVM_Reason_NEED_REASON"), pv) end
-            self:send(values, revision, reason)
-        end })
+    self:send(r.values, r.revision, reason)
 end
 
 function P:send(values, revision, reason)
@@ -892,17 +946,22 @@ function P:onSet(ack)
     end
     if (ack.resumedConsents or 0) > 0 then msg = msg .. " " .. getText("IGUI_MVM_Paid_ResumedDone", ack.resumedConsents) end
     self:say(msg, ack.fileError and "errorText" or "text")
-    self.base, self.banner, self.badField = nil, nil, nil
+    self.base, self.banner, self.badField, self.review = nil, nil, nil, nil
     return self:load()
 end
 
--- 試算或套用被拒：標出欄位或說原因；別人先改了就重新讀，沒改的欄位換成最新值、改過的保留，橫幅說明
+-- 試算或套用被拒：標出欄位或說原因；別人先改了就重新讀，沒改的欄位換成最新值、改過的保留，橫幅說明。
+-- 這兩種都回表單（要改的是草稿）；其他原因（逾時等）留在複核頁，原因欄不用重打
 function P:rejected(ack)
     local f = BY_FILE[tostring(ack.field)]
     self.badField = f and f.key or nil
     local text = f and getText("IGUI_MVM_Paid_RejectedNamed", PS.name(f.key)) or MVM.reasonText(ack.reason)
     self:say(text, "errorText")
-    if ack.reason == "STALE_REVISION" then self:load() end
+    if f then self.review = nil end
+    if ack.reason == "STALE_REVISION" then
+        self.review = nil
+        self:load()
+    end
 end
 
 -- Economy 推播的方案版本和草稿基準不同：重新讀（別的管理員或設定檔剛改了）；只看同一個商品的視窗
@@ -910,7 +969,10 @@ function P.onEconomyChanged(env)
     if type(env) ~= "table" or env.sourceMod ~= SRC or type(env.plan) ~= "table" then return end
     local w = P.instances[env.productId]
     if w == nil or w.busy or w.base == nil or not w.win:getIsVisible() then return end
-    if env.plan.revision ~= nil and env.plan.revision ~= w.base.revision then w:load() end
+    if env.plan.revision ~= nil and env.plan.revision ~= w.base.revision then
+        w.review = nil
+        w:load()
+    end
 end
 
 -- 關閉（關閉鈕、Esc／手把 B、程式呼叫 setVisible(false) 都走 Window:setVisible）後把前景與鍵盤交回開啟者：
@@ -948,7 +1010,7 @@ function P.open(opener, product)
     w.opener = opener
     w.win:setVisible(true)
     w.win:bringToTop()
-    w.busy, w.base, w.draft, w.data, w.banner, w.badField, w.message = nil, nil, nil, nil, nil, nil, nil
+    w.busy, w.base, w.draft, w.data, w.banner, w.badField, w.message, w.review = nil, nil, nil, nil, nil, nil, nil, nil
     w.opened = (w.opened or 0) + 1
     w.dirty, w.scroll, w.landPending = true, 0, true
     stopDrag(w.body)
