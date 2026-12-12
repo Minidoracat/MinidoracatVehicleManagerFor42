@@ -1331,7 +1331,7 @@ for i = 2, 3 do O.mapSet("quotaOverrides", "user" .. i, 9) end
 O.bump(nil)
 GOS.save()
 local meta3, gmd3, files = deepcopy(O.R.meta), deepcopy(gmd), deepcopy(GOS.disk)
--- 舊版在 RC2（查檔被擋時改用的暫讀）第一場存過資料，下一場就判成掉資料
+-- 42.23 RC1／RC2 擋查檔時，直接呼叫的舊版（0.17.1 以前）第一場存過資料，下一場就判成掉資料
 boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
 check(O.ready() == true and #O.R.shards == 3, "存過資料再重開：3 片、READY")
 check(GOS.live[NAME .. "4"] == nil and SGlobalObjects.getSystemCount() == SGlobalObjects.others + 4, "沒有檔的第 4 片只查不註冊：不佔全服 GOS 名額")
@@ -1359,9 +1359,10 @@ check(GOS.live[NAME .. "2"] == nil and GOS.disk[NAME .. "2"].data.quotaOverrides
 GOS.disk = deepcopy(files)
 GOS.lie = { [NAME .. "2"] = false, [NAME .. "3"] = false }
 boot(deepcopy(meta1), true, true); gmd = deepcopy(gmd1)
+check(O.ready() == true and #O.R.shards == 1 and GOS.live[NAME .. "2"] == nil, "16c 前置：開服只開第 1 片")
 O.mapSet("quotaOverrides", "user4", 9)
-check(O.ready() == false and O.R.meta.recovery == "LEDGER_SHARD_MISSING" and O.R.shards[2] == nil and O.R.meta.sizes[2] == nil,
-    "擴片時查檔說沒有、註冊卻讀到第 2 片：RECOVERY_REQUIRED，帳本不用這片")
+check(O.ready() == false and O.R.meta.recovery == "LEDGER_SHARD_MISSING" and O.R.shards[2] == nil and O.R.meta.sizes[2] == nil
+    and GOS.live[NAME .. "2"] ~= nil, "擴片時查檔說沒有、註冊卻讀到第 2 片：RECOVERY_REQUIRED，帳本不用這片（已註冊）")
 GOS.lie = {}
 GOS.save()
 check(GOS.disk[NAME .. "2"].data.quotaOverrides.user2 == 9 and GOS.disk[NAME .. "2"].data.quotaOverrides.user4 == nil
@@ -1390,7 +1391,9 @@ check(O.ready() == false and O.R.loadFault == "LEDGER_RECORDS_MISSING" and O.sta
 local MAINF = "MinidoracatVehicleManagerOwnership"
 for _, how in ipairs({ "missing", "nil", "str", "false" }) do
     GOS.disk = deepcopy(files)
-    if how == "missing" then checkSaveFileExists = nil else GOS.lie[MAINF] = how == "false" and false or how end
+    if how == "missing" then checkSaveFileExists = nil
+    elseif how == "false" then GOS.lie[MAINF] = false
+    else GOS.lie[MAINF] = how end
     boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
     check(O.ready() == false and GOS.why("LEDGER_CHECK_UNAVAILABLE") and #O.R.shards == 3 and O.state().quotaOverrides.user3 == 9
         and O.R.meta.recovery == nil and gmd.MinidoracatVehicleManagerSentinel.recovery == nil,
@@ -1420,6 +1423,19 @@ GOS.lie = { [NAME .. "2"] = "nil" }
 boot(deepcopy(meta1), true, true); gmd = deepcopy(gmd1)
 check(O.ready() == false and #O.R.shards == 1 and O.R.loadFault == nil and O.R.meta.recovery == nil,
     "第 2 片查不了（第 3 片在）：不把查不了的那片判成缺洞記進存檔")
+-- 第 2 片查不了、主檔記的第 3 片被截空（主檔記它 0 筆）：沒掃到的片讀不進來要再問，確定在＝掉資料，記進存檔
+local meta3e = deepcopy(meta3)
+meta3e.sizes[3] = { 0, 0 }
+GOS.disk[NAME .. "3"] = {}
+GOS.lie = { [NAME .. "2"] = "nil" }
+boot(deepcopy(meta3e), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == false and O.R.loadFault == "LEDGER_RECORDS_MISSING" and O.R.meta.recovery == "LEDGER_RECORDS_MISSING"
+    and gmd.MinidoracatVehicleManagerSentinel.recovery == "LEDGER_RECORDS_MISSING",
+    "掃描停在第 2 片、主檔記的第 3 片截空：再問確定在，判掉資料並記進主檔與 sentinel")
+GOS.save()
+GOS.lie = {}
+boot(deepcopy(O.R.meta), true, true)
+check(O.ready() == false and O.R.meta.recovery == "LEDGER_RECORDS_MISSING", "存檔重開（截空的片已存成空片）：仍 RECOVERY_REQUIRED")
 GOS.lie = {}
 -- 查不了檔又撞到 GOS 上限：沒開的片不知道在不在，不能判成掉資料記進存檔
 GOS.disk = deepcopy(files)
