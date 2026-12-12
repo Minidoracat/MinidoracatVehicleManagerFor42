@@ -221,14 +221,17 @@ function F.cardLines(row, tab, b, query, now)
         local kept = tab ~= "ADMIN" and row.role == "OWNER" and not row.lock and (row.state == "ACTIVE" or row.state == "WITNESS_STALE")
             and F.keptText(b.releaseDays, now)
         add(kept and (state .. getText("IGUI_MVM_Sep") .. kept) or state, F.stateToken(row))
+        -- alert＝車主的鎖定原因（車輛頁放在詳情卡上方的提醒框）；guard＝保全行（SLOTS 模式車輛頁換成開關列）
         local lock = F.lockText(row)
+        local own = tab ~= "ADMIN" and row.role == "OWNER"
         if lock then
             add(lock, "errorText")
-            if tab ~= "ADMIN" and row.role == "OWNER" then add(getText("IGUI_MVM_Lock_RentHint")) end
+            lines[#lines].alert = own
+            if own then add(getText("IGUI_MVM_Lock_RentHint"), "text", nil); lines[#lines].alert = true end
         end
         if tab ~= "ADMIN" then
             local guard, token = F.guardText(row, b.guard)
-            if guard then add(guard, token) end
+            if guard then add(guard, token); lines[#lines].guard = true end
         end
         add(F.locationText(row, now))
         lines[#lines].copy = F.coordsText(row)
@@ -245,6 +248,7 @@ end
 -- 分頁過濾＋搜尋（大小寫不敏感、純字串比對，中文照原字比）；依名稱排序
 function F.filter(rows, tab, query)
     local out, keys = {}, {}
+    local histLast = tab ~= "ADMIN" -- 我的車、分享給我：歷史紀錄排在最後
     local q = query and query:lower() or ""
     for _, row in pairs(rows or {}) do
         local inTab = (tab == "OWNED" and row.role == "OWNER") or (tab == "SHARED" and row.role ~= "OWNER") or tab == "ADMIN"
@@ -254,7 +258,7 @@ function F.filter(rows, tab, query)
                 .. tostring(row.script or ""):lower()
             if q == "" or hay:find(q, 1, true) then
                 out[#out + 1] = row
-                keys[row] = name
+                keys[row] = histLast and ((F.isHistory(row) and "1" or "0") .. name) or name
             end
         end
     end
@@ -586,9 +590,11 @@ end
 local function place(ctrl, x, y) ctrl:setX(x); ctrl:setY(y); ctrl:setVisible(true); return x + ctrl.width + GAP end
 
 -- 清單列：選取狀態存在 list，cell 只是投影；文字在 bind 時算好，render 不配置。
--- 管理頁的玩家列最左畫批次勾選框（BOX_W 寬的點擊區），再畫展開箭頭與右側「已用 / 上限」，車輛列縮排在玩家底下
+-- 管理頁批次模式的玩家列最左畫批次開關（BOX_W 寬的點擊區），選了的第二行右側寫「已加入」；再畫展開箭頭與右側
+-- 「已用 / 上限」，車輛列縮排在玩家底下
 local INDENT = 24
-local BOX_W = 26
+local BOX_W = 40
+local PICK_COLORS = { off = COL.well, on = COL.accent, border = COL.border }
 local Cell = ISPanel:derive("MVMFleetCell")
 function Cell:render()
     local row = self.row
@@ -604,18 +610,17 @@ function Cell:render()
     local x = self.indent
     if self.player then
         if self.box then
-            local by = math.floor((h - 14) / 2)
-            if self.fleet.picked[row.user] then
-                theme:fill(self, x + 6, by, 14, 14, "accent", "rect")
-            else
-                theme:border(self, x + 6, by, 14, 14, "textMuted", "rect")
-            end
+            UI.Skin.toggle(self, x + 4, math.floor((h - 20) / 2), 32, 20, self.added, PICK_COLORS)
             x = x + BOX_W
         end
         if not UI.Icons.draw(self, row.open and "chevronDown" or "chevronRight", x + 10, math.floor((h - 16) / 2), 16, COL.textMuted, 1) then
             text(self, row.open and "-" or "+", x + 14, math.floor((h - fh) / 2), "textMuted")
         end
         text(self, self.count, self.width - 10 - self.countW, math.floor(h / 2) - fh - 1, "text")
+        if self.added then
+            local f = self.fleet
+            text(self, f.batchAdded, self.width - 10 - f.batchAddedW, math.floor(h / 2) + 1, "accent", nil)
+        end
     -- 車輛列左側畫這台車在地圖上的圖示與顏色（外觀設定），框架缺圖時退回狀態圓點
     elseif not UI.Icons.draw(self, self.icon, x + 8, math.floor((h - 20) / 2), 20, self.color, 1) then
         UI.Skin.dot(self, x + 12, math.floor(h / 2) - 4, 8, COL[self.token])
@@ -641,18 +646,10 @@ function Body:prerender()
 end
 function Body:render() self.fleet:draw(self) end
 
--- 右欄內容（捲動容器 pane 唯一的子元件，內容座標）：畫詳情卡、段落標題與文字行，各頁的控制項都是它的子元件
+-- 右欄內容（捲動容器 pane 唯一的子元件，內容座標）：畫提醒框、詳情卡、段落標題與文字行，各頁的控制項都是它的子元件。
+-- 在 prerender 畫：詳情卡裡有控制項（複製座標、防破壞開關），PZ 先畫子元件再呼叫 render，底色會蓋掉它們
 local Page = ISPanel:derive("MVMFleetPage")
-function Page:render() self.fleet:drawPage(self) end
--- 詳情卡的座標列（drawPage 記下 copyHit）：點一下複製座標
-function Page:onMouseDown(x, y)
-    local hit = self.fleet.copyHit
-    if hit and x >= hit.x and x < hit.x + hit.w and y >= hit.y and y < hit.y + hit.h then
-        self.fleet:copyCoords(hit.value)
-        return true
-    end
-    return ISPanel.onMouseDown(self, x, y)
-end
+function Page:prerender() self.fleet:drawPage(self) end
 
 local FleetWindow = {}
 FleetWindow.__index = FleetWindow
@@ -724,6 +721,8 @@ function FleetWindow:build()
     self.fh, self.ch = fh, fh + 10
     self.guardTag = getText("IGUI_MVM_Guard_Tag")
     self.guardTagW = 18 + measure(self.guardTag, FS)
+    self.batchAdded = getText("IGUI_MVM_Batch_Added")
+    self.batchAddedW = measure(self.batchAdded, FS)
     local W, H = body.width, body.height
 
     self.tabs = UI.Tabs.new({ x = PAD, y = PAD, height = self.ch, theme = theme, target = self, onSelect = FleetWindow.onTab,
@@ -759,7 +758,8 @@ function FleetWindow:build()
         bindCell = function(_, c, row, index)
             c.row, c.index = row, index
             c.player = row.kind == "PLAYER"
-            c.box = self.tab == "ADMIN" and F.pickable(row)
+            c.box = self.tab == "ADMIN" and self.batchMode and F.pickable(row)
+            c.added = c.box and self.picked[row.user] == true
             c.indent = (self.tab == "ADMIN" and not c.player) and INDENT or 0
             c.tag, c.subToken = nil, nil
             local w = c.width - c.indent - 36 - 10 - (c.box and BOX_W or 0)
@@ -768,7 +768,7 @@ function FleetWindow:build()
                 c.count = info and (info.used .. " / " .. info.limit) or ""
                 c.countW = getTextManager():MeasureStringX(FS, c.count)
                 c.title = fit(row.user == "" and getText("IGUI_MVM_Admin_NoOwner") or row.user, w - c.countW - GAP)
-                c.sub, c.titleToken = fit(row.summary, w), "text"
+                c.sub, c.titleToken = fit(row.summary, c.added and w - self.batchAddedW - GAP or w), "text"
             elseif row.kind == "FPAUSE" or row.kind == "FPAUSED_SHARED" then
                 -- 陣營分享暫停列：陣營圖示與標題用強調色（要處理），副標寫幾台
                 c.icon, c.color, c.token, c.titleToken = "users", COL.accent, "accent", "accent"
@@ -810,7 +810,7 @@ function FleetWindow:build()
     self.list.onMouseDown = function(l, x, y)
         local i = l:indexAt(x, y)
         local row = i and l:getItems()[i]
-        if self.tab == "ADMIN" and x < BOX_W and F.pickable(row) then
+        if self.tab == "ADMIN" and self.batchMode and x < BOX_W and F.pickable(row) then
             self:togglePick(row)
             return true
         end
@@ -840,6 +840,10 @@ function FleetWindow:build()
     -- 兩句都寫得夠短，不截字
     self.overrideActive = getText("IGUI_MVM_Override_Active")
 
+    -- 我的車：鎖定提醒框的「查看綁定租約」、詳情卡座標列的「複製座標」、分享摘要的「管理分享」
+    self.btnLease = self:button(getText("IGUI_MVM_Btn_ViewLease"), FleetWindow.onSlots, "primary", nil)
+    self.btnCopy = self:button(getText("IGUI_MVM_Btn_CopyCoords"), FleetWindow.onCopy, "ghost", "copy")
+    self.btnShare = self:button(getText("IGUI_MVM_Btn_ManageShare"), FleetWindow.onManageShare, "ghost", nil)
     self.btnRename = self:button(getText("IGUI_MVM_Btn_Rename"), FleetWindow.onRename)
     self.btnTransfer = self:button(getText("IGUI_MVM_Btn_Transfer"), FleetWindow.onTransfer)
     self.btnUnclaim = self:button(getText("IGUI_MVM_Btn_Unclaim"), FleetWindow.onUnclaim, "danger")
@@ -850,20 +854,17 @@ function FleetWindow:build()
     self.btnMap = self:button(getText("IGUI_MVM_Btn_Map"), FleetWindow.onMap, "normal", "locate")
     self.btnLook = self:button(getText("IGUI_MVM_Btn_Appearance"), FleetWindow.onAppearance, "normal", "sliders")
     self.btnLeave = self:button(getText("IGUI_MVM_Btn_Leave"), FleetWindow.onLeave, "danger")
-    -- 車主的停車保全開關（SLOTS 模式）：Checkbox 沒有 tooltip，借原版按鈕的畫法（ISButton.lua:316-346；
-    -- 開關隱藏時 ISToolTip 自己收掉：ISToolTip.lua:58-61）
+    -- 車主的停車保全開關（SLOTS 模式，詳情卡裡）：標籤換成保全狀態那句（layoutCard），tooltip 是框架 rev 17 的
     self.guardBox = UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_Guard_Toggle"), theme = theme,
-        target = self, onChange = FleetWindow.onGuard })
-    self.guardBox.tooltip = getText("IGUI_MVM_Guard_Toggle_Tip")
-    local boxPrerender = self.guardBox.prerender
-    self.guardBox.prerender = function(cb) boxPrerender(cb); ISButton.updateTooltip(cb) end
+        target = self, onChange = FleetWindow.onGuard, tooltip = getText("IGUI_MVM_Guard_Toggle_Tip") })
     self.guardBox:setVisible(false)
     self.page:addChild(self.guardBox)
     self.btnGuardSlots = self:button(getText("IGUI_MVM_Btn_GuardSlots"), FleetWindow.onGuardSlots, "normal", "coins")
     self.actionButtons = { self.btnRename, self.btnTransfer, self.btnUnclaim, self.btnReport, self.btnCancel, self.btnReissue,
         self.btnDismiss, self.btnLeave, self.guardBox }
     self.detailControls = { self.btnRename, self.btnTransfer, self.btnUnclaim, self.btnReport, self.btnCancel, self.btnReissue,
-        self.btnDismiss, self.btnMap, self.btnLeave, self.btnLook, self.guardBox, self.btnGuardSlots }
+        self.btnDismiss, self.btnMap, self.btnLeave, self.btnLook, self.guardBox, self.btnGuardSlots, self.btnLease, self.btnCopy,
+        self.btnShare }
     -- 各頁的控制項（FleetShare／FleetAdmin／FleetLog.lua）用 adopt 登記進上面兩張表
     self:buildShare()
     self:buildAdmin()
@@ -992,6 +993,10 @@ end
 -- （layoutLogHead）在清單之上；三個都由頁檔排自己的固定控制項（fixedControls）並回傳排完的 y
 function FleetWindow:placeColumns()
     for _, c in ipairs(self.fixedControls) do c:setVisible(false) end
+    -- 管理員「伺服器設定」子頁的左欄是分組導覽（FleetAdmin 放在 fixedControls），清單與搜尋收起來
+    local nav = self.tab == "ADMIN" and self.adminPage == "SETTINGS"
+    self.list:setVisible(not nav)
+    self.search:setVisible(not nav)
     local top, bottom = self.listTop, self.listTop + self.listH
     local listY = top
     if self.tab == "ADMIN" then
@@ -1021,7 +1026,8 @@ function FleetWindow:heading(s)
 end
 
 -- 一段文字依寬度換行（x 省略＝0、width 省略＝x 到右緣），每行記進 self.lines（page 畫）
-function FleetWindow:text(s, token, x, width)
+function FleetWindow:text(s, token, ...)
+    local x, width = ...
     x = x or 0
     for _, l in ipairs(UI.Text.wrap(s, width or (self.innerW - x), FS)) do
         self.lines[#self.lines + 1] = { text = l, x = x, y = self.y, token = token or "text" }
@@ -1062,14 +1068,24 @@ function FleetWindow:liveText(fn)
     self.y = self.y + self.fh + 2
 end
 
--- 車：MVCK 待轉、已結束（歷史）、車主的車。車主的車：動作列在最上面（最常用）→ 停車保全開關（SLOTS 模式）
--- → 分享（FleetShare.lua 的 layoutShareSection）
+-- 分隔線＋段落標題（淡色）：危險或少用的動作放在它下面
+function FleetWindow:section(s)
+    self:gap(PAD)
+    self.lines[#self.lines + 1] = { rule = true, x = 0, y = self.y }
+    self:gap(PAD)
+    if s then
+        self:heading(s)
+        self.headings[#self.headings].token = "textMuted"
+    end
+end
+
+-- 車：MVCK 待轉、已結束（歷史）、車主的車。車主的車（照設計稿）：詳情卡（layoutCard：鎖定提醒、複製座標、防破壞開關）
+-- → 動作列 → 分享摘要＋「管理分享」（分享頁在 FleetShare.lua 的 openShare／layoutShare）→ 最底「所有權」（轉讓、解除）
 function FleetWindow:layoutCar(row, b)
     if row.state == "PENDING_REBIND" then -- MVCK 待轉：車被載入時自動轉正；車找不到（例：拖車裝卸後舊編號消失）時車主可以放棄、釋出名額
-        local acts = {}
-        if row.lastKnownX then acts[1] = self.btnMap end
-        acts[#acts + 1] = self.btnUnclaim
-        return self:row(acts)
+        if row.lastKnownX then self:row({ self.btnMap }) end
+        self:section(getText("IGUI_MVM_Car_Ownership"))
+        return self:row({ self.btnUnclaim })
     end
     if F.isHistory(row) then return self:row({ self.btnDismiss }) end
     local near = F.findLoaded(row)
@@ -1081,34 +1097,48 @@ function FleetWindow:layoutCar(row, b)
     if row.lastKnownX then acts[#acts + 1] = self.btnMap end
     if F.onMap(row) then acts[#acts + 1] = self.btnLook end
     acts[#acts + 1] = self.btnRename
-    if not pending then
-        if near then acts[#acts + 1] = self.btnTransfer end
-        -- 車不在身邊（客戶端沒載入這台車，F.findLoaded）時是「車已遺失，解除綁定」：等沙盒 ReleaseFinalizeHours 才解除
-        -- （期間伺服器看到車就取消），提示寫清楚不會通知管理員
-        if not near then self.btnReport:setTooltip(getText("IGUI_MVM_ReportLost_Tip", MVM.sandbox("ReleaseFinalizeHours", 24))) end
-        acts[#acts + 1] = near and self.btnUnclaim or self.btnReport
-    end
     self:row(acts)
-    self:gap(PAD)
-    -- 停車保全：勾＝這台現在有保全（伺服器的列 guard＝ON）；名額不夠的車（OVER）不勾，勾下去＝把名額移到這台。
-    -- 保全名額視窗在 Economy 可用時才給
-    if MVM.guardModeFor(b) == MVM.GUARD.SLOTS and GUARDABLE[row.state] then
-        self.guardBox:setChecked(row.guard == "ON", true)
-        local g = { self.guardBox }
-        if b.guard and b.guard.economy == "READY" then g[2] = self.btnGuardSlots end
-        self:row(g)
-        self:gap(PAD)
-    end
-    return self:layoutShareSection(row)
+    self:shareSummary(row)
+    if pending then return end
+    self:section(getText("IGUI_MVM_Car_Ownership"))
+    local own = {}
+    if near then own[1] = self.btnTransfer end
+    -- 車不在身邊（客戶端沒載入這台車，F.findLoaded）時是「車已遺失，解除綁定」：等沙盒 ReleaseFinalizeHours 才解除
+    -- （期間伺服器看到車就取消），提示寫清楚不會通知管理員
+    if not near then self.btnReport:setTooltip(getText("IGUI_MVM_ReportLost_Tip", MVM.sandbox("ReleaseFinalizeHours", 24))) end
+    own[#own + 1] = near and self.btnUnclaim or self.btnReport
+    self:row(own)
 end
 
--- 分享給我、別人的車（成員、陣營、公開）
+-- 分享摘要：「分享（N）」＋右側「管理分享」，下面每個對象一行（左對象、右權限）。只讀伺服器的列
+function FleetWindow:shareSummary(row)
+    local targets = F.shareTargets(row)
+    local fh, ch, w = self.fh, self.ch, self.innerW
+    self:gap(PAD)
+    self.headings[#self.headings + 1] = { text = getText("IGUI_MVM_Share_Count", #targets), y = self.y + math.floor((ch - fh) / 2),
+        token = "textMuted" }
+    place(self.btnShare, w - self.btnShare.width, self.y)
+    self.y = self.y + ch + 2
+    for _, t in ipairs(targets) do
+        local who = t.paused and getText("IGUI_MVM_Share_FactionSuspended", tostring(t.name)) or t.who
+        local whoW = math.min(measure(who, FS), math.floor((w - 24) / 2))
+        local acts = fit(F.actionsText(t.bits), w - 24 - whoW - PAD)
+        self.lines[#self.lines + 1] = { text = fit(who, whoW), x = 12, y = self.y + 3, token = "text" }
+        self.lines[#self.lines + 1] = { text = acts, x = w - 12 - measure(acts, FS), y = self.y + 3, token = "textMuted" }
+        self.y = self.y + fh + 8
+    end
+end
+
+-- 分享給我、別人的車（成員、陣營、公開）：退出分享（危險）放最下
 function FleetWindow:layoutShared(row, b)
     local acts = {}
     if row.lastKnownX then acts[#acts + 1] = self.btnMap end
     if F.onMap(row) then acts[#acts + 1] = self.btnLook end
-    if row.role == "MEMBER" then acts[#acts + 1] = self.btnLeave end
-    self:row(acts)
+    if #acts > 0 then self:row(acts) end
+    if row.role == "MEMBER" then
+        if #acts > 0 then self:section(nil) end
+        self:row({ self.btnLeave })
+    end
 end
 
 -- 頁面分派：layoutShare（分享頁，self.share 有值時）與 layoutAdminSettings（self.adminPage＝"SETTINGS"）由頁檔提供
@@ -1139,25 +1169,16 @@ function FleetWindow:layoutDetail()
         self.share.mode, self.share.bits0 = "new", 0
         MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_TargetGone", self.share.who), false)
     end
-    -- 長文字（通知內容、紀錄分頁的說明）依詳情寬度換行
-    local card = {}
-    for _, l in ipairs(F.cardLines(row, self.tab, b, self.query, getTimestampMs())) do
-        if l.wrap then
-            local parts = {}
-            MVM.BillingUI.wrap(parts, l.text, self.innerW - 24, FS, measure)
-            for _, s in ipairs(parts) do card[#card + 1] = { text = s, token = l.token } end
-        else
-            card[#card + 1] = l
-        end
-    end
-    self.card = card
     local mode = MVM.guardModeFor(b)
     if mode ~= self.disclosureMode then self.disclosureMode, self.disclosure = mode, getText("IGUI_MVM_Disclosure_" .. mode) end
-    local h = 20
-    for _, l in ipairs(self.card) do h = h + (l.big and fontH(FM) + 4 or self.fh + 2) end
-    self.infoH = h
     for _, c in ipairs(self.detailControls) do c:setVisible(false) end
-    self.headings, self.lines, self.y = {}, {}, h + PAD
+    self.headings, self.lines = {}, {}
+    -- 分享頁與伺服器設定子頁沒有詳情卡
+    if self.share or (self.tab == "ADMIN" and self.adminPage == "SETTINGS") then
+        self.card, self.infoH, self.cardY, self.alert, self.y = {}, 0, 0, nil, 0
+    else
+        self:layoutCard(F.cardLines(row, self.tab, b, self.query, getTimestampMs()), row, b)
+    end
     self:layoutPage(row, b)
     self.page:setHeight(self.y)
     self:updateEnabled(recovery)
@@ -1175,31 +1196,120 @@ function FleetWindow:tick()
     if self.dirty then self:rebuild() end
 end
 
--- 右欄內容（page 的內容座標）：詳情卡、段落標題、文字行
+-- 詳情卡（page 頂端）：車主的鎖定原因抽到卡片上方的提醒框（右側「查看綁定租約」）；座標列後面放「複製座標」，放不下
+-- 就換到下一行；SLOTS 模式的車輛頁把保全那行換成開關（標籤＝保全狀態）＋右側「防破壞名額」。
+-- 算出 self.alert、self.cardY、self.card（每行 h＝行高、ty＝字在行內的位移）、self.infoH，游標 self.y 停在卡片下方
+function FleetWindow:layoutCard(lines, row, b)
+    local w, fh, ch = self.innerW, self.fh, self.ch
+    local carPage = self.tab ~= "ADMIN" and row ~= nil and row.kind == nil and row.role == "OWNER"
+    local alert, card = {}, {}
+    for _, l in ipairs(lines) do
+        if l.alert and carPage then
+            alert[#alert + 1] = l
+        elseif l.wrap then -- 長文字（通知內容、紀錄分頁的說明）依詳情寬度換行
+            local parts = {}
+            MVM.BillingUI.wrap(parts, l.text, w - 24, FS, measure)
+            for _, s in ipairs(parts) do card[#card + 1] = { text = s, token = l.token } end
+        else
+            card[#card + 1] = l
+        end
+    end
+    self.alert, self.cardY, self.copyValue = nil, 0, nil
+    if #alert > 0 then
+        local lease = self.btnLease
+        local tw = w - 24 - lease.width - PAD
+        local a = { y = 0, lines = {} }
+        local y = 10
+        for _, l in ipairs(alert) do
+            for _, s in ipairs(UI.Text.wrap(l.text, tw, FS)) do
+                a.lines[#a.lines + 1] = { text = s, y = y, token = l.token }
+                y = y + fh + 2
+            end
+        end
+        a.h = math.max(y, ch) + 10
+        place(lease, w - 12 - lease.width, math.floor((a.h - ch) / 2))
+        self.alert, self.cardY = a, a.h + GAP
+    end
+    -- 保全開關：勾＝這台現在有保全（伺服器的列 guard＝ON）；名額不夠的車（OVER）不勾，勾下去＝把名額移到這台。
+    -- 保全名額視窗在 Economy 可用時才給
+    local guardRow = carPage and not F.isHistory(row) and row.state ~= "PENDING_REBIND" and MVM.guardModeFor(b) == MVM.GUARD.SLOTS
+        and GUARDABLE[row.state]
+    local slots = guardRow and b.guard and b.guard.economy == "READY" and self.btnGuardSlots
+    local y = self.cardY + 10
+    local out = {}
+    for _, l in ipairs(card) do
+        local lh = l.big and fontH(FM) + 4 or fh + 2
+        if l.guard and guardRow then
+            local box = self.guardBox
+            box:setChecked(row.guard == "ON", true)
+            local natural = 44 + measure(l.text, FS)
+            local room = w - 24 - (slots and slots.width + GAP or 0)
+            local wrapSlots = slots and natural > room
+            local label = natural > w - 24 and fit(l.text, w - 24 - 44) or l.text
+            box:setLabel(label)
+            box:setWidth(44 + measure(label, FS))
+            place(box, 12, y + 2)
+            out[#out + 1] = { text = "", token = l.token, h = ch + 4 }
+            y = y + ch + 4
+            if slots then
+                if wrapSlots then
+                    place(slots, 12, y + 2)
+                    out[#out + 1] = { text = "", token = l.token, h = ch + 4 }
+                    y = y + ch + 4
+                else
+                    place(slots, w - 12 - slots.width, y - ch - 2)
+                end
+            end
+        elseif l.copy then
+            local copy = self.btnCopy
+            local tw = measure(l.text, FS)
+            out[#out + 1] = { text = l.text, token = l.token, h = ch + 4, ty = math.floor((ch + 4 - fh) / 2) }
+            if 12 + tw + GAP + copy.width <= w - 12 then
+                place(copy, 12 + tw + GAP, y + 2)
+                y = y + ch + 4
+            else
+                y = y + ch + 4
+                place(copy, 12, y + 2)
+                out[#out + 1] = { text = "", token = l.token, h = ch + 4 }
+                y = y + ch + 4
+            end
+            self.copyValue = l.copy
+        else
+            out[#out + 1] = l
+            y = y + lh
+        end
+    end
+    self.card = out
+    self.infoH = y + 10 - self.cardY
+    self.y = self.cardY + self.infoH + PAD
+end
+
+-- 右欄內容（page 的內容座標）：提醒框、詳情卡、段落標題、文字行（rule＝分隔線）
 function FleetWindow:drawPage(el)
     local fh = self.fh
-    theme:fill(el, 0, 0, self.innerW, self.infoH, "well")
-    theme:border(el, 0, 0, self.innerW, self.infoH, "border")
-    local x, y = 12, 10
-    self.copyHit = nil
+    local a = self.alert
+    if a then
+        theme:fill(el, 0, a.y, self.innerW, a.h, "errorSurface")
+        theme:border(el, 0, a.y, self.innerW, a.h, "errorText")
+        for _, l in ipairs(a.lines) do text(el, l.text, 12, a.y + l.y, l.token, FS) end
+    end
+    local y = self.cardY or 0
+    if (self.infoH or 0) > 0 then
+        theme:fill(el, 0, y, self.innerW, self.infoH, "well")
+        theme:border(el, 0, y, self.innerW, self.infoH, "border")
+    end
+    y = y + 10
     for _, l in ipairs(self.card or {}) do
-        local lh = l.big and fontH(FM) + 4 or fh + 2
-        if l.copy then -- 座標列：滑鼠移上去反白，後面畫複製圖示，點一下複製（Body:onMouseDown）
-            local w = getTextManager():MeasureStringX(FS, l.text) + 4 + fh
-            local mx, my = el:getMouseX(), el:getMouseY()
-            local over = el:isMouseOver() and mx >= x - 4 and mx < x + w + 4 and my >= y - 1 and my < y + lh
-            if over then el:drawRect(x - 4, y - 1, w + 8, lh, COL.hover.a, COL.hover.r, COL.hover.g, COL.hover.b) end
-            text(el, l.text, x, y, over and "text" or l.token, FS)
-            UI.Icons.draw(el, "copy", x + w - fh, y + 1, fh - 2, over and COL.text or COL.textMuted, 1)
-            self.copyHit = { x = x - 4, y = y - 1, w = w + 8, h = lh, value = l.copy }
-        else
-            text(el, l.text, x, y, l.token, l.big and FM or FS)
-        end
+        local lh = l.h or (l.big and fontH(FM) + 4 or fh + 2)
+        if l.text ~= "" then text(el, l.text, 12, y + (l.ty or 0), l.token, l.big and FM or FS) end
         y = y + lh
     end
-    for _, h in ipairs(self.headings) do text(el, h.text, 0, h.y, "text") end
+    for _, h in ipairs(self.headings) do text(el, h.text, 0, h.y, h.token or "text") end
+    local bc = COL.border
     for _, l in ipairs(self.lines) do
-        if l.fn then
+        if l.rule then
+            el:drawRect(0, l.y, self.innerW, 1, bc.a, bc.r, bc.g, bc.b)
+        elseif l.fn then
             local s, token = l.fn()
             if s then text(el, s, l.x, l.y, token or "text", FS) end
         else
@@ -1218,8 +1328,8 @@ function FleetWindow:draw(el)
     local q = b and b.quota
     local used, total = MVM.quotaNumbers(b)
     local quota
-    if self.tab == "ADMIN" then -- 管理頁顯示全服總數，不顯示管理員自己的名額
-        quota = self.totals and getText("IGUI_MVM_Admin_Totals", self.totals.players, self.totals.bound)
+    if self.tab == "ADMIN" then -- 管理頁不顯示管理員自己的名額（全服總數在管理頁頂列的摘要）
+        quota = nil
     elseif used ~= nil then
         quota = getText("IGUI_MVM_Quota", used, total)
         if q and (q.paid or 0) > 0 then
@@ -1372,7 +1482,17 @@ end
 function FleetWindow:copyCoords(value)
     if Clipboard and Clipboard.setClipboard and pcall(Clipboard.setClipboard, value) then
         self.message, self.messageBad = getText("IGUI_MVM_CoordsCopied", value), false
+        MVM.notify(getSpecificPlayer(0), self.message, false)
     end
+end
+
+-- 詳情卡的「複製座標」：layoutCard 記下的 x,y,z
+function FleetWindow:onCopy() if self.copyValue then self:copyCoords(self.copyValue) end end
+
+-- 「管理分享」：右欄換成分享頁（FleetShare.lua 的 openShare）
+function FleetWindow:onManageShare()
+    local row = self.current
+    if row and self.openShare then self:openShare(row) end
 end
 
 -- 管理操作後重抓總表：同一連線依序處理，快照一定反映這次變更
@@ -1409,12 +1529,13 @@ function LookBody:render()
     local c = L.color
     -- 預覽依所選大小縮放（最大 2.5 倍時剛好填滿預覽區）
     local k = MVM.Appearance.scale(L.size) / 2.5
-    local cx, cy = PAD + 30, PAD + 30
+    local cx, cy = PAD + 30, L.top + 30
     local ring, badge, icon = math.floor(56 * k), math.floor(50 * k), math.floor(34 * k)
     UI.Skin.dot(self, cx - math.floor(ring / 2), cy - math.floor(ring / 2), ring, c)
     UI.Skin.dot(self, cx - math.floor(badge / 2), cy - math.floor(badge / 2), badge, BADGE)
     UI.Icons.draw(self, L.icon, cx - math.floor(icon / 2), cy - math.floor(icon / 2), icon, c, 1)
     self:drawText(L.label, cx + 42, cy - math.floor(fontH(FM) / 2), c.r, c.g, c.b, 1, FM)
+    text(self, L.note, PAD, PAD, "textMuted", nil)
     for _, h in ipairs(L.headings) do text(self, h.text, PAD, h.y, "textMuted") end
 end
 
@@ -1448,11 +1569,12 @@ function Look.cancel(L) L.win:close() end
 function Look.open(fleet, row)
     local color, icon, _, size = MVM.Appearance.get(row)
     local L = { fleet = fleet, oid = row.oid, icon = icon, size = size, label = F.displayName(row), headings = {},
-        color = { r = color.r, g = color.g, b = color.b }, iconButtons = {} }
+        color = { r = color.r, g = color.g, b = color.b }, iconButtons = {}, note = getText("IGUI_MVM_Look_LocalNote"),
+        top = PAD + fontH(FS) + GAP }
     local W = 460
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     local win = UI.Window.new({ x = math.floor((sw - W) / 2), y = math.floor(sh / 2 - 260), width = W, height = 520,
-        title = getText("IGUI_MVM_AppearanceTitle", L.label), icon = "sliders", theme = theme,
+        title = getText("IGUI_MVM_AppearanceTitle", L.label), icon = "sliders", theme = theme, opaque = true,
         onClose = function(w)
             if fleet.look == L then fleet.look = nil end
             w:removeFromUIManager()
@@ -1465,7 +1587,7 @@ function Look.open(fleet, row)
     body:initialise()
     win:addChild(body)
     local fh, ch = fontH(FS), fontH(FS) + 10
-    local y = PAD + 60 + PAD
+    local y = L.top + 60 + PAD
     L.headings[1] = { text = getText("IGUI_MVM_Section_Icon"), y = y }
     y = y + fh + 4
     local cell = 44
@@ -1496,9 +1618,12 @@ function Look.open(fleet, row)
     body:addChild(picker)
     L.picker = picker
     y = y + picker:getHeight() + PAD
+    -- 按鈕列：左「恢復預設」，右「取消」「套用」（由右往左排）
+    local reset = UI.Button.new({ x = PAD, y = y, height = ch, title = getText("IGUI_MVM_Btn_ResetLook"), theme = theme,
+        target = L, onClick = Look.reset })
+    body:addChild(reset)
     local x = W - PAD
-    for _, spec in ipairs({ { "UI_Cancel", Look.cancel, "normal" }, { "IGUI_MVM_Btn_ResetLook", Look.reset, "normal" },
-        { "IGUI_MVM_Btn_Apply", Look.apply, "primary" } }) do
+    for _, spec in ipairs({ { "IGUI_MVM_Btn_Apply", Look.apply, "primary" }, { "UI_Cancel", Look.cancel, "normal" } }) do
         local b = UI.Button.new({ x = 0, y = y, height = ch, title = getText(spec[1]), style = spec[3], theme = theme,
             target = L, onClick = spec[2] })
         x = x - b.width
