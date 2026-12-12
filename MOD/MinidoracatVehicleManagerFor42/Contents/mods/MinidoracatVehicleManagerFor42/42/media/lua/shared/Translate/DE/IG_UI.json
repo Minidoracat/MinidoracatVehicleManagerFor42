@@ -524,6 +524,6 @@
     "IGUI_MVM_Btn_BackEdit": "Zurück zum Bearbeiten",
     "IGUI_MVM_Look_LocalNote": "Betrifft nur deine eigene Karte",
     "IGUI_MVM_ProtectedNeed": "Dieses Fahrzeug gehört %1. Der Eigentümer muss \"%2\" mit dir teilen.",
-    "IGUI_MVM_ProtectedOwner": "Dieses Fahrzeug gehört %1. Der Eigentümer muss es mit dir teilen, damit du es nutzen kannst.",
+    "IGUI_MVM_ProtectedOwner": "Dieses Fahrzeug gehört %1. Du kannst es nur nutzen, wenn der Eigentümer es mit dir teilt.",
     "IGUI_MVM_Protected_AdminHint": "Admins können die Übersteuerung im Admin-Tab des Fuhrpark-Fensters einschalten."
 }

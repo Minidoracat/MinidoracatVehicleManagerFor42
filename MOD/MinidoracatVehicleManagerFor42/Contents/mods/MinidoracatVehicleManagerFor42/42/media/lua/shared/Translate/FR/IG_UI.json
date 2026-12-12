@@ -524,6 +524,6 @@
     "IGUI_MVM_Btn_BackEdit": "Revenir à la modification",
     "IGUI_MVM_Look_LocalNote": "N'affecte que votre propre carte",
     "IGUI_MVM_ProtectedNeed": "Ce véhicule appartient à %1. Le propriétaire doit vous partager « %2 ».",
-    "IGUI_MVM_ProtectedOwner": "Ce véhicule appartient à %1. Le propriétaire doit vous le partager pour que vous puissiez l'utiliser.",
+    "IGUI_MVM_ProtectedOwner": "Ce véhicule appartient à %1. Sans partage du propriétaire, vous ne pouvez pas l'utiliser.",
     "IGUI_MVM_Protected_AdminHint": "Les admins peuvent activer le contournement dans l'onglet Admin de la fenêtre de la flotte."
 }
