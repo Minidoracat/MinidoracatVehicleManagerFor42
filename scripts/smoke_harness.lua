@@ -1435,7 +1435,18 @@ check(O.ready() == false and O.R.loadFault == "LEDGER_RECORDS_MISSING" and O.R.m
 GOS.save()
 GOS.lie = {}
 boot(deepcopy(O.R.meta), true, true)
-check(O.ready() == false and O.R.meta.recovery == "LEDGER_RECORDS_MISSING", "存檔重開（截空的片已存成空片）：仍 RECOVERY_REQUIRED")
+check(O.ready() == false and O.R.meta.recovery == "LEDGER_RECORDS_MISSING" and O.R.loadFault == nil and O.R.shards[3].read,
+    "存檔重開（截空的片已存成可讀的空片，載入判不出）：靠記號仍 RECOVERY_REQUIRED")
+-- 對照：同樣停在第 2 片，主檔記的第 3 片其實沒有檔（再問回 false 或查不了）：不判掉資料，只是這一場查不了
+for _, again in ipairs({ false, "nil" }) do
+    GOS.disk = deepcopy(files)
+    GOS.disk[NAME .. "3"] = nil
+    GOS.lie = { [NAME .. "2"] = "nil", [NAME .. "3"] = again }
+    boot(deepcopy(meta3e), true, true); gmd = deepcopy(gmd3)
+    check(O.ready() == false and GOS.why("LEDGER_CHECK_UNAVAILABLE") and O.R.loadFault == nil and O.R.meta.recovery == nil
+        and gmd.MinidoracatVehicleManagerSentinel.recovery == nil,
+        "停在第 2 片、主檔記 0 筆的第 3 片沒有檔（再問回 " .. tostring(again) .. "）：不判掉資料、不記進存檔")
+end
 GOS.lie = {}
 -- 查不了檔又撞到 GOS 上限：沒開的片不知道在不在，不能判成掉資料記進存檔
 GOS.disk = deepcopy(files)

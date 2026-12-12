@@ -410,8 +410,8 @@ local function loadLedger(saved)
         end
         local sh = openShard(k)
         -- 正式讀到也算在：查檔之後才出現、或查不了而沒掃的片，不能讓掃描結果蓋過這一次。沒掃到的片讀不進來時再問一次：
-        -- 確定在＝檔在卻讀壞（截空），要判掉資料；不然這一場存檔把它寫成合法的空片，證據就沒了
-        if sh.found or (k > checked and shardFound(k) == true) then onDisk[k] = true end
+        -- 確定在＝檔在卻讀壞（截空），要判掉資料；不然這一場存檔把它寫成合法的空片，證據就沒了。主檔都查不到時不信它的「在」
+        if sh.found or (seen and k > checked and shardFound(k) == true) then onDisk[k] = true end
         for _, m in ipairs(O.SHARDED_MAPS) do
             local t, where, dup = sh.data[m], R.where[m], nil
             for key, value in pairs(t) do
@@ -545,9 +545,8 @@ function O.ready()
             .. " but vehicles recorded in the shards that were not opened are unprotected until then."
             or bad == "LEDGER_CHECK_UNAVAILABLE"
             and "Cannot check which ledger files exist (checkSaveFileExists is missing, gave no answer, or did not see the loaded main file):"
-            .. " restart the server; if it keeps happening, update the game (42.23 RC1/RC2 block this check) or this mod. No shard file that"
-            .. " may be on disk was opened or overwritten, and this state is not saved; vehicles in shards that were not loaded are unprotected"
-            .. " until then."
+            .. " restart the server; if it keeps happening, update the game (42.23 RC1/RC2 block this check) or this mod. This state is not"
+            .. " saved; shards loaded this session are saved as usual, and vehicles in shards that were not loaded are unprotected until then."
             or "Stop the server, delete every gos_" .. SYSTEM_NAME .. "*.bin in the save folder, then restore the whole world save, vehicles.db, gos_*.bin and global_mod_data.bin from one backup."))
         return false, "RECOVERY_REQUIRED"
     end
