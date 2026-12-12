@@ -1,5 +1,6 @@
--- 車隊視窗的管理員分頁右欄：選到的玩家（名額、保全名額、批次選取）或車（解除綁定、刪除、地圖、傳送）、批次設定名額、
--- 身分驗證、MVCK 匯入、付費名額、全服設定（預設名額、閒置解除天數、停車保全模式與名額）與越權開關。
+-- 車隊視窗的管理員分頁：頂列（子頁「玩家與車輛／伺服器設定」、總數、重新整理、越權開關，兩個子頁都在）、
+-- 玩家與車輛（左欄篩選籤與批次開關；右欄選到的玩家的名額或車的解除、刪除、地圖、傳送，批次設定名額）、
+-- 伺服器設定（左欄 NavList 分組；右欄全服名額與閒置天數、防破壞、付費名額、身分驗證與 MVCK 匯入）。
 -- 管理員資格與每個指令都由伺服器判定；殼（清單、分頁、排版工具、送出與確認）在 FleetWindow.lua
 require "ISUI/MinidoracatVehicleManager_FleetWindow"
 
@@ -10,46 +11,86 @@ local F = MVM.FleetUI
 local UI = MinidoracatUI.v1
 local theme, U = FW.theme, FW.util
 local GAP, PAD, FS = U.GAP, U.PAD, U.FS
-local place = U.place
+local place, measure = U.place, U.measure
+
+-- 頂列的一段字（總數）：固定區沒有畫字的地方，用一個只畫字的小面板
+local Label = ISPanel:derive("MVMAdminLabel")
+function Label:render()
+    local c = theme.colors[self.token]
+    self:drawText(self.text, 0, math.floor((self.height - self.fh) / 2), c.r, c.g, c.b, c.a, FS)
+end
+
+-- 固定區（body 上、不隨右欄捲動）的控制項：換分頁時殼的 placeColumns 先全部隱藏
+local function fixed(self, c)
+    c:setVisible(false)
+    self.body:addChild(c)
+    self.fixedControls[#self.fixedControls + 1] = c
+    return c
+end
+
+local FILTERS = { "ALL", "ATTN", "LOCK" }
+local FILTER_KEY = { ALL = "IGUI_MVM_Admin_Filter_All", ATTN = "IGUI_MVM_Admin_Filter_Attn", LOCK = "IGUI_MVM_Admin_Filter_Lock" }
 
 function FW:buildAdmin()
+    -- 頂列：子頁、總數、重新整理、越權開關（越權在兩個子頁都看得到）
+    self.adminTabs = fixed(self, UI.Tabs.new({ x = 0, y = 0, height = self.ch, theme = theme, target = self,
+        onSelect = FW.onAdminPage, selected = "PLAYERS", items = {
+            { id = "PLAYERS", label = getText("IGUI_MVM_Admin_Tab_Players") },
+            { id = "SETTINGS", label = getText("IGUI_MVM_Admin_Tab_Settings") } } }))
+    local sum = Label:new(0, 0, 0, self.ch)
+    sum.background, sum.text, sum.token, sum.fh = false, "", "textMuted", self.fh
+    sum:initialise()
+    self.adminSummary = fixed(self, sum)
+    self.btnAdminRefresh = fixed(self, UI.Button.new({ x = 0, y = 0, height = self.ch, title = getText("IGUI_MVM_Btn_Refresh"),
+        style = "ghost", icon = "reload", theme = theme, target = self, onClick = FW.onAdminRefresh }))
+    self.overrideBox = fixed(self, UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_Section_Override"), theme = theme,
+        tooltip = getText("IGUI_MVM_Override_Toggle"), target = self, onChange = FW.onOverride }))
+    self.actionButtons[#self.actionButtons + 1] = self.overrideBox -- 等待回覆時停用（updateEnabled）
+    -- 玩家與車輛的左欄頭：篩選籤（F.adminItems 的 mode）與批次開關（開著時清單的玩家列多一個加入批次的開關）
+    self.adminChips = {}
+    for i, id in ipairs(FILTERS) do
+        local c = fixed(self, UI.Button.new({ x = 0, y = 0, height = self.ch, title = getText(FILTER_KEY[id]), style = "chip",
+            theme = theme, target = self, onClick = FW.onAdminFilter }))
+        c.internal, c._focusGroup = id, "adminFilter"
+        self.adminChips[i] = c
+    end
+    self.batchBox = fixed(self, UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_Batch_Title"), theme = theme,
+        target = self, onChange = FW.onBatchMode }))
+    -- 伺服器設定的左欄：分組導覽（分組依伺服器狀態，navGroups）
+    self.nav = fixed(self, UI.NavList.new({ x = 0, y = 0, width = self.listW, height = self.listH, theme = theme, font = FS,
+        target = self, onSelect = FW.onSettingsGroup, selected = "quota", groups = {} }))
+
     self.btnTeleport = self:adopt(self:button(getText("IGUI_MVM_Btn_Teleport"), FW.onTeleport, "normal", "pin"), false)
     self.btnAdminRelease = self:adopt(self:button(getText("IGUI_MVM_Btn_AdminRelease"), FW.onAdminRelease, "danger", nil), true)
     self.btnAdminDelete = self:adopt(self:button(getText("IGUI_MVM_Btn_AdminDelete"), FW.onAdminDelete, "danger", nil), true)
     self.quotaEntry = self:adopt(self:field(80, nil, true), false)
     self.btnQuota = self:adopt(self:button(getText("IGUI_MVM_Btn_Quota"), FW.onQuota, "primary", nil), true)
     self.btnQuotaDefault = self:adopt(self:button(getText("IGUI_MVM_Btn_QuotaDefault"), FW.onQuotaDefault, nil, nil), true)
-    -- 手把沒有勾選框可點：玩家詳情的「加入批次／移出批次」
-    self.btnPick = self:adopt(self:button(getText("IGUI_MVM_Btn_PickAdd"), FW.onPick, nil, nil), false)
+    -- 手把點不到清單列上的批次開關：玩家詳情的「加入批次／移出批次」（批次開著時）
+    self.btnPick = self:adopt(self:button(getText("IGUI_MVM_Btn_PickAdd"), FW.onPick, "chip", nil), false)
     self.btnPickShown = self:adopt(self:button(getText("IGUI_MVM_Btn_PickShown"), FW.onPickShown, nil, nil), false)
-    self.btnPickClear = self:adopt(self:button(getText("IGUI_MVM_Btn_PickClear"), FW.onPickClear, nil, nil), false)
+    self.btnPickClear = self:adopt(self:button(getText("IGUI_MVM_Btn_PickClear"), FW.onPickClear, "ghost", nil), false)
     self.batchEntry = self:adopt(self:field(80, "0-100", true), false)
-    self.btnBatch = self:adopt(self:button(getText("IGUI_MVM_Btn_BatchQuota"), FW.onBatchQuota, nil, nil), true)
+    self.btnBatch = self:adopt(self:button(getText("IGUI_MVM_Btn_BatchQuota"), FW.onBatchQuota, "primary", nil), true)
     self.btnBatchDefault = self:adopt(self:button(getText("IGUI_MVM_Btn_QuotaDefault"), FW.onBatchDefault, nil, nil), true)
     self.defaultEntry = self:adopt(self:field(80, "0-20", true), false)
     self.btnDefaultQuota = self:adopt(self:button(getText("IGUI_MVM_Btn_Apply"), FW.onDefaultQuota, nil, nil), true)
-    self.btnDefaultQuota:setTooltip(getText("IGUI_MVM_DefaultQuota_Tip"))
     self.releaseEntry = self:adopt(self:field(80, "0-365", true), false)
     self.btnReleaseDays = self:adopt(self:button(getText("IGUI_MVM_Btn_Apply"), FW.onReleaseDays, nil, nil), true)
-    self.btnReleaseDays:setTooltip(getText("IGUI_MVM_ReleaseDays_Tip"))
     self.btnMigrate = self:adopt(self:button(getText("IGUI_MVM_Btn_ImportMVCK"), FW.onImportMVCK, nil, nil), true)
     self.btnIdentity = self:adopt(self:button(getText("IGUI_MVM_Btn_ImportIdentity"), FW.onImportIdentity, nil, nil), true)
     self.btnRebind = self:adopt(self:button("", FW.onRebindIdentity, "danger", nil), true)
     self.btnPaidSlots = self:adopt(self:button(getText("IGUI_MVM_Btn_PaidSettings"), FW.onPaidSlots, "normal", "settings"), false)
     self.btnPaidGuard = self:adopt(self:button(getText("IGUI_MVM_Btn_PaidGuardSettings"), FW.onPaidGuard, "normal", "settings"), false)
-    self.overrideBox = self:adopt(UI.Checkbox.new({ x = 0, y = 0, label = getText("IGUI_MVM_Override_Toggle"), theme = theme,
-        target = self, onChange = FW.onOverride }), true)
-    -- 停車保全模式（管理頁）：三顆 chip（框架 rev 11），亮起的是伺服器現在的值；按別顆先確認
+    -- 防破壞模式：三顆 chip（框架 rev 11），亮起的是伺服器現在的值；按別顆先確認
     self.guardChips = {}
     for n = 1, 3 do
         local c = self:adopt(self:button(getText("IGUI_MVM_GuardMode_" .. n), FW.onGuardMode, "chip", nil), true)
         c.internal, c._focusGroup = n, "guardMode"
-        c:setTooltip(getText("IGUI_MVM_GuardMode_Tip"))
         self.guardChips[n] = c
     end
     self.guardSlotsEntry = self:adopt(self:field(80, "0-20", true), false)
     self.btnGuardSlotsDefault = self:adopt(self:button(getText("IGUI_MVM_Btn_Apply"), FW.onGuardSlotsDefault, nil, nil), true)
-    self.btnGuardSlotsDefault:setTooltip(getText("IGUI_MVM_GuardSlots_Tip"))
     self.guardQuotaEntry = self:adopt(self:field(80, nil, true), false)
     self.btnGuardQuota = self:adopt(self:button(getText("IGUI_MVM_Btn_GuardQuota"), FW.onGuardQuota, nil, nil), true)
     self.btnGuardQuotaDefault = self:adopt(self:button(getText("IGUI_MVM_Btn_QuotaDefault"), FW.onGuardQuotaDefault, nil, nil), true)
@@ -90,28 +131,104 @@ function FW:toolRows(rows)
     self.y = y
 end
 
--- 固定區（不隨右欄捲動）：管理頁頂列在兩欄之上、左欄頭在清單之上；回傳排完的 y（目前沒有固定控制項）
-function FW:layoutAdminTop(y) return y end
-function FW:layoutAdminLeft(y) return y end
+local function rowWidth(list)
+    local w = 0
+    for i, c in ipairs(list) do w = w + c.width + (i > 1 and GAP or 0) end
+    return w
+end
 
--- 管理頁詳情（資訊卡以下），全部一列一項、說明收進提示文字：選到的玩家（基本名額、保全名額）或車 → 批次 → 身分驗證
--- （Steam 伺服器）→ MVCK → 付費名額 → 全服預設名額 → 閒置解除天數 → 停車保全模式（＋全服保全名額）→ 越權
+-- 頂列（兩欄之上）：左邊子頁，右邊總數、重新整理、越權開關。一排放不下（大字級、長譯文）時右邊那組換到下一排靠右，
+-- 還放不下就不顯示總數（越權開關一定在）
+function FW:layoutAdminTop(y)
+    local b, h, W = self:bucket(), self.ch, self.body.width
+    self.adminTabs:setSelected(self.adminPage == "SETTINGS" and "SETTINGS" or "PLAYERS", true)
+    place(self.adminTabs, PAD, y)
+    self.overrideBox:setChecked(b ~= nil and b.adminOverride == true, true)
+    local sum, t = self.adminSummary, self.totals
+    sum.text = t and getText("IGUI_MVM_Admin_Totals", t.players, t.bound) or ""
+    sum:setWidth(measure(sum.text, FS))
+    local right = { sum, self.btnAdminRefresh, self.overrideBox }
+    local ry = y
+    if PAD + self.adminTabs.width + PAD + rowWidth(right) > W - PAD then
+        ry = y + h + GAP
+        if PAD + rowWidth(right) > W - PAD then table.remove(right, 1) end
+    end
+    local x = W - PAD - rowWidth(right)
+    for _, c in ipairs(right) do x = place(c, x, ry + math.floor((h - c.height) / 2)) end
+    return ry + h + PAD
+end
+
+-- 伺服器設定的分組：規則（名額與閒置、防破壞）、付費（付費名額）、資料（身分驗證與匯入：Steam 伺服器或有 MVCK 舊資料時）。
+-- 衝突數放在標籤文字裡（NavList 沒有徽章）；組成變了才重建（setGroups 會重設鍵盤游標）
+function FW:navGroups(b)
+    local data = b ~= nil and (b.identitySteam == true or b.migrationAvailable == true)
+    local n = data and b.identityConflicts and #b.identityConflicts or 0
+    local key = tostring(data) .. ":" .. n
+    if key == self.navKey then return end
+    self.navKey = key
+    local groups = {
+        { title = getText("IGUI_MVM_Set_Group_Rules"), items = {
+            { id = "quota", label = getText("IGUI_MVM_Set_Quota") },
+            { id = "guard", label = getText("IGUI_MVM_Section_Guard") } } },
+        { title = getText("IGUI_MVM_Set_Group_Paid"), items = { { id = "paid", label = getText("IGUI_MVM_Section_PaidSlots") } } } }
+    if data then
+        groups[3] = { title = getText("IGUI_MVM_Set_Group_Data"), items = { { id = "identity",
+            label = n > 0 and getText("IGUI_MVM_Set_IdentityN", n) or getText("IGUI_MVM_Set_Identity") } } }
+    end
+    self.nav:setGroups(groups)
+    -- 選著的分組不見了（例：MVCK 匯入完、不是 Steam 伺服器）：回到第一組
+    if self.nav:getSelected() == nil then self.nav:setSelected("quota", true) end
+    self.settingsGroup = self.nav:getSelected()
+end
+
+-- 左欄頭（清單之上）：玩家與車輛是篩選籤＋批次開關；伺服器設定整個左欄換成分組導覽（清單與搜尋由殼隱藏）
+function FW:layoutAdminLeft(y)
+    local x0, right = PAD, PAD + self.listW
+    if self.adminPage == "SETTINGS" then
+        self:navGroups(self:bucket())
+        self.nav:setWidth(self.listW)
+        self.nav:setHeight(self.listTop + self.listH - y)
+        place(self.nav, x0, y)
+        return y
+    end
+    local x, active = x0, self.adminFilter or "ALL"
+    for _, c in ipairs(self.adminChips) do
+        c:setActive(c.internal == active)
+        if x > x0 and x + c.width > right then x, y = x0, y + self.ch + GAP end
+        x = place(c, x, y)
+    end
+    y = y + self.ch + GAP
+    self.batchBox:setChecked(self.batchMode == true, true)
+    place(self.batchBox, x0, y + math.floor((self.ch - self.batchBox.height) / 2))
+    return y + self.ch + GAP
+end
+
+-- 玩家與車輛的右欄（詳情卡以下）：批次設定名額（批次開著時）→ 選到的玩家（只改這位：基本名額、防破壞名額）或車
+-- （解除綁定、刪除；地圖、傳送）。全服設定在伺服器設定子頁
 function FW:layoutAdminPlayers(row, b)
+    if self.batchMode then
+        local n = #F.pickedList(self.picked)
+        self:heading(getText("IGUI_MVM_Section_Batch", n))
+        -- 還沒選人時只有「全選目前清單」：名額欄與送出鈕有選取才出現（送出鈕由 updateEnabled 管啟用，不能拿來表示沒選）
+        if n > 0 then
+            self:row({ self.batchEntry, self.btnBatch, self.btnBatchDefault, self.btnPickShown, self.btnPickClear })
+        else
+            self:row({ self.btnPickShown })
+        end
+        self:gap(PAD)
+    end
     local rows = {}
     if row ~= nil and row.kind == "PLAYER" then
         local info = row.info
         if info then
+            self:text(getText("IGUI_MVM_Admin_OnlyUser", row.user), "textMuted", nil, nil)
             -- 預填目前基本名額；伺服器值變了（設定／恢復預設後的新快照）才重填，不蓋掉正在輸入的值
             local fill = row.user .. ":" .. info.base
             if self.quotaEntry.forKey ~= fill then self.quotaEntry.forKey = fill; self.quotaEntry:setText(tostring(info.base)) end
             local r = { title = getText("IGUI_MVM_Section_Quota"), buttons = { self.quotaEntry, self.btnQuota } }
             if info.custom then r.buttons[#r.buttons + 1] = self.btnQuotaDefault end
-            if F.pickable(row) then
-                self.btnPick:setTitle(getText(self.picked[row.user] and "IGUI_MVM_Btn_PickRemove" or "IGUI_MVM_Btn_PickAdd"))
-                r.buttons[#r.buttons + 1] = self.btnPick
-            end
             rows[#rows + 1] = r
-            -- 保全名額（伺服器只在 SLOTS 模式給 guardBase）：同基本名額，-1＝恢復伺服器預設
+            -- 防破壞名額（伺服器只在 SLOTS 模式給 guardBase）：同基本名額，-1＝恢復伺服器預設
             if info.guardBase ~= nil then
                 local gfill = row.user .. ":" .. info.guardBase
                 if self.guardQuotaEntry.forKey ~= gfill then
@@ -122,6 +239,13 @@ function FW:layoutAdminPlayers(row, b)
                 if info.guardCustom then g.buttons[3] = self.btnGuardQuotaDefault end
                 rows[#rows + 1] = g
             end
+            self:toolRows(rows)
+        end
+        if self.batchMode and F.pickable(row) then
+            local on = self.picked[row.user] == true
+            self.btnPick:setTitle(getText(on and "IGUI_MVM_Btn_PickRemove" or "IGUI_MVM_Btn_PickAdd"))
+            self.btnPick:setActive(on)
+            self:row({ self.btnPick })
         end
     elseif row ~= nil then
         -- 危險鈕（解除綁定、刪除車輛）一排，地圖與傳送放第二排：四顆同一排在窄視窗與長譯文時會超出
@@ -138,54 +262,97 @@ function FW:layoutAdminPlayers(row, b)
             local nav = { self.btnMap, self.btnTeleport }
             if #r.buttons > 0 then r.next = nav else r.buttons = nav end
         end
-        if #r.buttons > 0 then rows[#rows + 1] = r end
+        if #r.buttons > 0 then self:toolRows({ r }) end
     end
-    -- 伺服器工具：批次設定名額（全選目前清單常駐；有選取才多一排名額欄與送出按鈕）、身分驗證（只有 Steam
-    -- 伺服器；匯入前沿用帳號名判定，所以標題顯示是否已匯入）、MVCK 匯入、付費名額設定
-    local n = #F.pickedList(self.picked)
-    local batch = { title = getText("IGUI_MVM_Section_Batch", n), buttons = { self.btnPickShown }, gap = #rows > 0 }
-    if n > 0 then
-        batch.buttons[2] = self.btnPickClear
-        batch.next = { self.batchEntry, self.btnBatch, self.btnBatchDefault }
-    end
-    rows[#rows + 1] = batch
-    if b ~= nil and b.identitySteam then
-        local r = { title = getText(b.identityImported and "IGUI_MVM_Section_IdentityOn" or "IGUI_MVM_Section_IdentityPending"),
-            buttons = { self.btnIdentity } }
-        local c = b.identityConflicts and #b.identityConflicts or 0
-        if c > 0 then
-            self.btnRebind:setTitle(getText("IGUI_MVM_Btn_RebindIdentity", c))
-            r.buttons[2] = self.btnRebind
-        end
-        rows[#rows + 1] = r
-    end
-    if b ~= nil and b.migrationAvailable then
-        rows[#rows + 1] = { title = getText("IGUI_MVM_Section_MVCK"), buttons = { self.btnMigrate } }
-    end
-    local mode = b and b.adminGuardMode or MVM.guardModeFor(b)
-    local paid = { title = getText("IGUI_MVM_Section_PaidSlots"), buttons = { self.btnPaidSlots } }
-    if mode == MVM.GUARD.SLOTS then paid.buttons[2] = self.btnPaidGuard end
-    rows[#rows + 1] = paid
-    -- 全服設定：預填伺服器值，值變了才重填（不蓋掉正在輸入的值）
-    local def, days = b and b.adminDefaultQuota, b and b.adminReleaseDays
-    if def ~= nil and self.defaultEntry.forValue ~= def then self.defaultEntry.forValue = def; self.defaultEntry:setText(tostring(def)) end
-    if days ~= nil and self.releaseEntry.forValue ~= days then self.releaseEntry.forValue = days; self.releaseEntry:setText(tostring(days)) end
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_DefaultQuota"), buttons = { self.defaultEntry, self.btnDefaultQuota }, gap = true }
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_ReleaseDays"), buttons = { self.releaseEntry, self.btnReleaseDays } }
-    for k, c in ipairs(self.guardChips) do if c.setActive then c:setActive(k == mode) end end
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_Guard"), buttons = self.guardChips }
-    if mode == MVM.GUARD.SLOTS then
-        local slots = b and b.adminGuardSlots
-        if slots ~= nil and self.guardSlotsEntry.forValue ~= slots then
-            self.guardSlotsEntry.forValue = slots
-            self.guardSlotsEntry:setText(tostring(slots))
-        end
-        rows[#rows + 1] = { title = getText("IGUI_MVM_Section_GuardSlots"), buttons = { self.guardSlotsEntry, self.btnGuardSlotsDefault } }
-    end
-    self.overrideBox:setChecked(b ~= nil and b.adminOverride == true, true)
-    rows[#rows + 1] = { title = getText("IGUI_MVM_Section_Override"), buttons = { self.overrideBox } }
-    self:toolRows(rows)
 end
+
+-- 伺服器設定的一項：標題（nil＝沿用組標題）、說明（淡字）、控制項一排
+local function setting(self, title, tip, ctrls)
+    if title then self:heading(title) end
+    if tip then self:text(tip, "textMuted", nil, nil) end
+    self:row(ctrls)
+    self:gap(PAD)
+end
+
+-- 全服設定欄預填伺服器值，值變了才重填（不蓋掉正在輸入的值）
+local function prefill(field, value)
+    if value ~= nil and field.forValue ~= value then field.forValue = value; field:setText(tostring(value)) end
+end
+
+-- 伺服器設定的右欄：左欄選的那一組（self.settingsGroup）。殼在這個子頁不畫詳情卡，從頂端排
+function FW:layoutAdminSettings(row, b)
+    local g = self.settingsGroup or "quota"
+    local mode = b and b.adminGuardMode or MVM.guardModeFor(b)
+    if g == "quota" then
+        self:heading(getText("IGUI_MVM_Set_Quota"))
+        self:text(getText("IGUI_MVM_Set_Note"), "textMuted", nil, nil)
+        self:gap(PAD)
+        prefill(self.defaultEntry, b and b.adminDefaultQuota)
+        prefill(self.releaseEntry, b and b.adminReleaseDays)
+        setting(self, getText("IGUI_MVM_Section_DefaultQuota"), getText("IGUI_MVM_DefaultQuota_Tip"), { self.defaultEntry, self.btnDefaultQuota })
+        setting(self, getText("IGUI_MVM_Section_ReleaseDays"), getText("IGUI_MVM_ReleaseDays_Tip"), { self.releaseEntry, self.btnReleaseDays })
+    elseif g == "guard" then
+        self:heading(getText("IGUI_MVM_Section_Guard"))
+        self:text(getText("IGUI_MVM_Set_Note"), "textMuted", nil, nil)
+        self:gap(PAD)
+        for k, c in ipairs(self.guardChips) do c:setActive(k == mode) end
+        setting(self, nil, getText("IGUI_MVM_GuardMode_Tip"), self.guardChips)
+        if mode == MVM.GUARD.SLOTS then
+            prefill(self.guardSlotsEntry, b and b.adminGuardSlots)
+            setting(self, getText("IGUI_MVM_Section_GuardSlots"), getText("IGUI_MVM_GuardSlots_Tip"),
+                { self.guardSlotsEntry, self.btnGuardSlotsDefault })
+        end
+    elseif g == "paid" then
+        local paid = { self.btnPaidSlots }
+        if mode == MVM.GUARD.SLOTS then paid[2] = self.btnPaidGuard end
+        setting(self, getText("IGUI_MVM_Section_PaidSlots"), nil, paid)
+    elseif g == "identity" and b ~= nil then
+        -- 身分驗證只有 Steam 伺服器；匯入前沿用帳號名判定，所以標題寫是否已匯入。衝突帳號全部列出（右欄可捲），
+        -- 改綁的確認框只寫個數（「上面列出的」）
+        if b.identitySteam then
+            setting(self, getText(b.identityImported and "IGUI_MVM_Section_IdentityOn" or "IGUI_MVM_Section_IdentityPending"), nil,
+                { self.btnIdentity })
+            local names = b.identityConflicts or {}
+            if #names > 0 then
+                self:heading(getText("IGUI_MVM_Identity_ConflictList", #names))
+                self:text(table.concat(names, getText("IGUI_MVM_ListSep")), "textMuted", nil, nil)
+                self.btnRebind:setTitle(getText("IGUI_MVM_Btn_RebindIdentity", #names))
+                self:row({ self.btnRebind })
+                self:gap(PAD)
+            end
+        end
+        if b.migrationAvailable then setting(self, getText("IGUI_MVM_Section_MVCK"), nil, { self.btnMigrate }) end
+    end
+end
+
+function FW:onAdminPage(id)
+    self.adminPage = id == "SETTINGS" and "SETTINGS" or nil
+    self.pane:setYScroll(0)
+    self.dirty = true
+end
+
+function FW:onSettingsGroup(id)
+    self.settingsGroup = id
+    self.pane:setYScroll(0)
+    self:layoutDetail()
+end
+
+function FW:onAdminFilter(button)
+    local id = button.internal
+    self.adminFilter = id ~= "ALL" and id or nil
+    self.pane:setYScroll(0)
+    self.dirty = true
+end
+
+-- 批次開關：開著時清單的玩家列畫加入批次的開關（殼的 Cell 讀 batchMode）；關掉就清掉選取（看不到的選取不該被送出）
+function FW:onBatchMode(checked)
+    self.batchMode = checked == true
+    if not self.batchMode then F.clearPicks(self.picked) end
+    self.dirty = true
+end
+
+-- 重新整理：殼的分頁切換重抓管理總表（選取與捲動歸零，子頁、篩選與批次選取保留）
+function FW:onAdminRefresh() self:onTab("ADMIN") end
 
 -- 管理員：傳送到這台車的位置（已載入的車是開管理頁當下的位置，其餘是最後出現或 MVCK 匯入時的位置）；
 -- 原版管理員傳送指令，權限由伺服器判定，沒有權限時按鈕停用（鍵盤、手把仍可能觸發，這裡再擋一次）
@@ -237,9 +404,9 @@ function FW:onQuotaDefault()
     self:adminSend("adminSetQuota", { usernames = { row.user }, amount = -1 }, nil)
 end
 
--- 批次選取變了：清單勾選框每幀讀 picked，詳情區的已選人數與按鈕要重排
+-- 批次選取變了：清單的批次開關每幀讀 picked，詳情區的已選人數與按鈕要重排
 function FW:togglePick(row)
-    if not F.togglePick(self.picked, row) then return false end
+    if not self.batchMode or not F.togglePick(self.picked, row) then return false end
     self:layoutDetail()
     return true
 end
@@ -271,18 +438,27 @@ end
 
 function FW:onBatchDefault() self:batch(-1, "IGUI_MVM_ConfirmBatchReset") end
 
+-- 全服設定（影響所有玩家）：先確認，寫出伺服器現在的值與新值；變嚴（F.settingDanger）用危險樣式。取消就不送
+local function applySetting(self, kind, field, hi, errKey, old, confirmKey, command, savedKey)
+    local n = wholeIn(field, 0, hi)
+    if n == nil then return self:fieldError(field, errKey) end
+    self:confirm(confirmKey, { tostring(old or "-"), n }, function(w)
+        w:adminSend(command, { amount = n }, function(ack) return getText(savedKey, ack.amount) end)
+    end, { ok = "IGUI_MVM_Btn_Apply", danger = old ~= nil and F.settingDanger(kind, old, n) })
+end
+
 -- 全服預設名額＝沙盒 ClaimsPerPlayer（0–20）；伺服器存檔成功才回 ok
 function FW:onDefaultQuota()
-    local n = wholeIn(self.defaultEntry, 0, 20)
-    if n == nil then return self:fieldError(self.defaultEntry, "IGUI_MVM_NeedDefaultRange") end
-    self:adminSend("adminSetDefaultQuota", { amount = n }, function(ack) return getText("IGUI_MVM_DefaultQuotaSaved", ack.amount) end)
+    local b = self:bucket()
+    applySetting(self, "QUOTA", self.defaultEntry, 20, "IGUI_MVM_NeedDefaultRange", b and b.adminDefaultQuota,
+        "IGUI_MVM_ConfirmSetDefaultQuota", "adminSetDefaultQuota", "IGUI_MVM_DefaultQuotaSaved")
 end
 
 -- 閒置解除天數＝沙盒 InactivityReleaseDays（0–365，0＝不解除）；伺服器存檔成功才回 ok
 function FW:onReleaseDays()
-    local n = wholeIn(self.releaseEntry, 0, 365)
-    if n == nil then return self:fieldError(self.releaseEntry, "IGUI_MVM_NeedReleaseRange") end
-    self:adminSend("adminSetReleaseDays", { amount = n }, function(ack) return getText("IGUI_MVM_ReleaseDaysSaved", ack.amount) end)
+    local b = self:bucket()
+    applySetting(self, "RELEASE_DAYS", self.releaseEntry, 365, "IGUI_MVM_NeedReleaseRange", b and b.adminReleaseDays,
+        "IGUI_MVM_ConfirmSetReleaseDays", "adminSetReleaseDays", "IGUI_MVM_ReleaseDaysSaved")
 end
 
 -- 停車保全模式＝沙盒 ParkedGuard（1 關、2 全部綁定的車、3 依保全名額）：按亮著的那顆不動；換模式先確認，
@@ -301,9 +477,9 @@ end
 
 -- 每位玩家的免費保全名額＝沙盒 GuardSlotsPerPlayer（0–20）；伺服器存檔成功才回 ok
 function FW:onGuardSlotsDefault()
-    local n = wholeIn(self.guardSlotsEntry, 0, 20)
-    if n == nil then return self:fieldError(self.guardSlotsEntry, "IGUI_MVM_NeedDefaultRange") end
-    self:adminSend("adminSetGuardSlots", { amount = n }, function(ack) return getText("IGUI_MVM_GuardSlotsSaved", ack.amount) end)
+    local b = self:bucket()
+    applySetting(self, "GUARD_SLOTS", self.guardSlotsEntry, 20, "IGUI_MVM_NeedDefaultRange", b and b.adminGuardSlots,
+        "IGUI_MVM_ConfirmSetGuardSlots", "adminSetGuardSlots", "IGUI_MVM_GuardSlotsSaved")
 end
 
 -- 單一玩家的保全名額（0–100），-1＝恢復伺服器預設
@@ -363,15 +539,12 @@ local function onUsersReceived()
 end
 Events.OnNetworkUsersReceived.Add(onUsersReceived)
 
--- 衝突改綁：確認框列出前 10 個帳號
+-- 衝突改綁：帳號全部列在右欄，確認框只寫個數；結果照伺服器實際改綁的數目
 function FW:onRebindIdentity()
     local b = self:bucket()
     local names = b and b.identityConflicts or {}
     if #names == 0 then return end
-    local shown = {}
-    for i = 1, math.min(#names, 10) do shown[i] = names[i] end
-    local list = table.concat(shown, ", ") .. (#names > 10 and ", ..." or "")
-    self:confirm("IGUI_MVM_ConfirmRebindIdentity", { #names, list }, function(w)
+    self:confirm("IGUI_MVM_ConfirmRebindIdentity", #names, function(w)
         w:adminSend("adminIdentity", { op = "REBIND" }, function(ack) return getText("IGUI_MVM_IdentityRebound", ack.rebound or 0) end)
     end, { ok = "IGUI_MVM_Btn_Rebind", danger = true })
 end
