@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 a pris le volant du véhicule qui remorquait votre %1 : il a été détaché.",
     "IGUI_MVM_Notice_AdminDeleted": "Un admin a supprimé votre %1. Sa revendication est terminée et l'emplacement est libéré.",
     "IGUI_MVM_Notice_AdminReleased": "Un admin a libéré votre %1. L'emplacement est libéré.",
-    "IGUI_MVM_WhatsNew": "Verrouiller ou déverrouiller une porte demande sa permission : le coffre, Coffre ; le capot, Réparer ou Démonter.",
+    "IGUI_MVM_WhatsNew": "Fenêtre de flotte repensée : choisissez d'abord avec qui partager, modifiez les partages, filtrez les Avis par type. Emplacements en onglets.",
     "IGUI_MVM_FactionPaused_Title": "La faction %1 a changé de chef",
     "IGUI_MVM_FactionPaused_TitleOther": "Faction %1 : partage en pause",
     "IGUI_MVM_FactionPaused_Count": "Partage de faction en pause pour les véhicules : %1",

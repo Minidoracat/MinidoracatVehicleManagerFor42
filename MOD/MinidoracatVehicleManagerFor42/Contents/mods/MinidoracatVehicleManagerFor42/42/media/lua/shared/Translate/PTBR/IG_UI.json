@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 assumiu o volante do veículo que rebocava seu %1, que foi solto.",
     "IGUI_MVM_Notice_AdminDeleted": "Um admin excluiu seu %1. A reivindicação terminou e a vaga ficou livre.",
     "IGUI_MVM_Notice_AdminReleased": "Um admin liberou seu %1. A vaga ficou livre.",
-    "IGUI_MVM_WhatsNew": "Trancar ou destrancar uma porta agora exige a permissão dela: porta-malas, Porta-malas; capô, Reparar ou Desmontar.",
+    "IGUI_MVM_WhatsNew": "Janela da frota renovada: escolha primeiro com quem compartilhar, edite compartilhamentos e filtre Avisos por tipo. Vagas em abas.",
     "IGUI_MVM_FactionPaused_Title": "A facção %1 mudou de líder",
     "IGUI_MVM_FactionPaused_TitleOther": "Facção %1: compartilhamento pausado",
     "IGUI_MVM_FactionPaused_Count": "Compartilhamento com a facção pausado para os veículos: %1",

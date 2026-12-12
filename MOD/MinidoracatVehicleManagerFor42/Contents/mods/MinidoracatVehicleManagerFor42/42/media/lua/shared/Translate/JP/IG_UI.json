@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 があなたの「%1」を牽引中の車両の運転席に座ったため、連結を外しました",
     "IGUI_MVM_Notice_AdminDeleted": "管理者があなたの「%1」を削除しました。登録は終了し、枠が空きました。",
     "IGUI_MVM_Notice_AdminReleased": "管理者があなたの「%1」の登録を解除しました。枠が空きました。",
-    "IGUI_MVM_WhatsNew": "施錠・解錠にはそのドアの権限が必要になりました。トランクは「トランク」、ボンネットは「取付・修理」か「部品取外し」。",
+    "IGUI_MVM_WhatsNew": "車両一覧を刷新：共有は相手を選んでから権限を選択、既存の共有も編集可能。通知履歴は種類で絞り込み。車両の枠はタブで切替。",
     "IGUI_MVM_FactionPaused_Title": "派閥「%1」のリーダーが変わりました",
     "IGUI_MVM_FactionPaused_TitleOther": "派閥「%1」の共有は一時停止中",
     "IGUI_MVM_FactionPaused_Count": "%1 台の派閥共有が一時停止中",

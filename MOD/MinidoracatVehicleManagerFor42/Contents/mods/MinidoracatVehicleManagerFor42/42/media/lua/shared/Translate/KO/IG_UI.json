@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 님이 내 %1을(를) 견인하던 차량의 운전석에 앉아 연결이 분리되었습니다.",
     "IGUI_MVM_Notice_AdminDeleted": "관리자가 내 %1을(를) 삭제했습니다. 등록이 끝나고 슬롯이 비었습니다.",
     "IGUI_MVM_Notice_AdminReleased": "관리자가 내 %1의 등록을 해제했습니다. 슬롯이 비었습니다.",
-    "IGUI_MVM_WhatsNew": "문을 잠그거나 잠금을 풀려면 그 문의 권한이 필요합니다. 트렁크는 '트렁크', 보닛은 '수리' 또는 '분해'.",
+    "IGUI_MVM_WhatsNew": "차량 목록 개편: 공유는 대상부터 고르고 권한 선택, 기존 공유도 편집 가능. 알림은 종류별로 필터. 차량 슬롯은 탭으로 전환.",
     "IGUI_MVM_FactionPaused_Title": "조직 %1의 리더가 바뀌었습니다",
     "IGUI_MVM_FactionPaused_TitleOther": "조직 %1: 공유 일시 중지됨",
     "IGUI_MVM_FactionPaused_Count": "조직 공유가 일시 중지된 차량: %1",

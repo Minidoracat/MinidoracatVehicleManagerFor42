@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 usiadł(a) za kierownicą pojazdu holującego twój pojazd %1, więc go odczepiono.",
     "IGUI_MVM_Notice_AdminDeleted": "Admin usunął twój pojazd %1. Przypisanie się zakończyło, a miejsce jest wolne.",
     "IGUI_MVM_Notice_AdminReleased": "Admin zwolnił twój pojazd %1. Miejsce jest wolne.",
-    "IGUI_MVM_WhatsNew": "Zamykanie i otwieranie zamka drzwi wymaga teraz ich uprawnienia: bagażnik – Bagażnik, maska – Naprawa lub Demontaż.",
+    "IGUI_MVM_WhatsNew": "Nowe okno floty: najpierw wybierz komu udostępnić, edytuj udostępnienia, filtruj Powiadomienia po typie. Sloty pojazdów w kartach.",
     "IGUI_MVM_FactionPaused_Title": "Frakcja %1 zmieniła lidera",
     "IGUI_MVM_FactionPaused_TitleOther": "Frakcja %1: udostępnianie wstrzymane",
     "IGUI_MVM_FactionPaused_Count": "Udostępnianie frakcji wstrzymane dla pojazdów: %1",

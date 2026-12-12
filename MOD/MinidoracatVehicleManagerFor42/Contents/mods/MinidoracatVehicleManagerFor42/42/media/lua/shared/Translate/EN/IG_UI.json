@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 got in the driver's seat of the vehicle towing your %1, so it was unhitched.",
     "IGUI_MVM_Notice_AdminDeleted": "An admin deleted your %1. Its claim has ended and the slot is free again.",
     "IGUI_MVM_Notice_AdminReleased": "An admin unclaimed your %1. The slot is free again.",
-    "IGUI_MVM_WhatsNew": "Locking or unlocking a door now needs that door's permission: the trunk needs Trunk, the hood needs Repair or Salvage.",
+    "IGUI_MVM_WhatsNew": "Redesigned Vehicle Fleet window: pick who to share with first, edit existing shares, filter Notices by type. Vehicle slots now use tabs.",
     "IGUI_MVM_FactionPaused_Title": "Faction %1 changed leader",
     "IGUI_MVM_FactionPaused_TitleOther": "Faction %1: sharing paused",
     "IGUI_MVM_FactionPaused_Count": "Faction sharing paused for vehicles: %1",

@@ -441,7 +441,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 坐上了拖曳你「%1」那辆车的驾驶座，你的车已自动解除拖曳、留在原地",
     "IGUI_MVM_Notice_AdminDeleted": "管理员删除了你的「%1」，绑定已结束，名额已释放。",
     "IGUI_MVM_Notice_AdminReleased": "管理员解除了你的「%1」的绑定，名额已释放。",
-    "IGUI_MVM_WhatsNew": "锁、解锁一扇门要那扇门的权限：后车厢要「后车厢」，引擎盖要「安装修理」或「拆零件」。",
+    "IGUI_MVM_WhatsNew": "车队窗口改版：分享先选对象再勾权限，已分享的可直接编辑；记录可按类型筛选。名额窗口合成一个，用分页切换。",
     "IGUI_MVM_FactionPaused_Title": "阵营「%1」换了领袖",
     "IGUI_MVM_FactionPaused_TitleOther": "阵营「%1」的分享已暂停",
     "IGUI_MVM_FactionPaused_Count": "%1 辆车的阵营分享已暂停",

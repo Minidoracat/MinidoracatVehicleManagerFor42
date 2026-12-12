@@ -95,9 +95,12 @@ Set by admins:
 [h3]Sharing with players or your faction[/h3]
 [list]
 [*] [b]Private by default[/b]: nothing is shared automatically.
-[*] [b]Who[/b]: specific players or your faction, picking each permission.
+[*] [b]Sharing page[/b]: press "Manage sharing" in vehicle details. The top lists who it's shared with and what each can do; below, add a share by choosing who first (a player, your faction or everyone), then ticking each permission.
+[*] [b]Account name[/b]: use the exact account name; the player must have joined this server at least once.
 [*] [b]Select all[/b]: the button above the switches turns them all on (including Salvage, Tow and Location) and then becomes "Select none".
-[*] [b]Stop sharing[/b]: current shares are listed one per row, and one click stops each.
+[*] [b]Check before sending[/b]: the line above the button says which permissions are kept, added and removed.
+[*] [b]Edit[/b]: press "Edit" on an existing share to change its permissions.
+[*] [b]Stop sharing[/b]: every row has "Stop sharing"; after you confirm, they lose those permissions right away.
 [*] [b]Owner only[/b]: rename, share, unclaim and transfer; these rights can't be shared.
 [/list]
 [h3]Share with everyone[/h3]
@@ -117,6 +120,7 @@ Set by admins:
 [*] [b]What members see[/b]: which faction paused how many cars at the top of "Shared with me"; trying to use those cars tells them to ask the owner.
 [*] [b]Restoring after a leader change[/b]: the owner finds the faction at the top of "My vehicles" in the fleet window, ticks the cars to restore (all ticked by default) and presses once; permissions stay the same.
 [*] [b]After a rename or disband[/b]: share with the faction again.
+[*] [b]Paused shares can only be stopped[/b]: on the sharing page a paused faction only has "Stop sharing"; editing can't hand it to the new leader. To keep sharing, restore it as above or share again.
 [*] [b]Warning before handover[/b]: when a faction leader presses "Change Owner" in the vanilla faction window and the faction has cars shared with it, a warning first says how many cars will pause; the handover only happens after confirming.
 [/list]
 === 🧰 Fleet window
@@ -129,9 +133,9 @@ Set by admins:
 [/list]
 [h3]Viewing and managing[/h3]
 [list]
-[*] [b]See[/b]: your cars, cars shared with you and where they were last seen.
+[*] [b]See[/b]: your cars, cars shared with you and where they were last seen. Cars that need attention (locked, lost, faction sharing paused) are colored in the list, and their details say why at the top.
 [*] [b]Copy coordinates[/b]: click the coordinates in vehicle details to copy them and paste them to others.
-[*] [b]Actions[/b]: rename, share, transfer or unclaim.
+[*] [b]Actions[/b]: rename, manage sharing, transfer or unclaim. Buttons that can't be undone are at the bottom and ask first; a notice tells you what was done.
 [*] [b]Choose guarded cars[/b]: when the server uses guard slots, choose which cars have damage guard in their details (see "Damage guard").
 [/list]
 [h3]Notices tab[/h3]
@@ -144,7 +148,9 @@ Set by admins:
 [*] cars that lost damage guard because your guard slots went down
 [*] rented slots locking, unlocking, keeping or unclaiming cars
 [/list]
-[*] [b]Recorded while offline[/b]: when you log in with new notices you get a message, the steering wheel icon shows the unread count and the tab shows it as "Notices (count)". Opening the tab marks them read.
+[*] [b]Recorded while offline[/b]: when you log in with new notices you get a message, the steering wheel icon shows the unread count and the tab shows it as "Notices (count)". Opening the tab marks them read (not while a filter or search is on; use "Mark all as read").
+[*] [b]Filter[/b]: by type (Attacks & guard, Rent & slots, Factions & sharing), or search events, vehicles or players.
+[*] [b]See the car[/b]: pick a notice and the right side shows how that car is now, with "Go to this vehicle" and "Show on map".
 [*] [b]Grouped[/b]: repeated attacks on the same car by the same player within 10 minutes become one entry with a count.
 [*] [b]Kept[/b]: 30 days, up to 50, on the server; only you can see yours.
 [/list]
@@ -184,9 +190,9 @@ In MiniMap's Map Display Settings (the minimap's gear), the Vehicle Manager cate
 [list]
 [*] [b]Needs[/b]: a dedicated multiplayer server that also runs [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3801482125]Minidoracat Economy[/url].
 [*] [b]What's sold[/b]: the server owner can sell extra claim slots and damage guard slots for in-game money, to buy outright or to rent; nothing is sold by default.
-[*] [b]Where[/b]: press "Claim slots" in the fleet window; guard slots are under "Guard slots" in a car's details.
+[*] [b]Where[/b]: "Claim slots" in the fleet window and "Guard slots" in a car's details both open the slots window; switch between the two with the tabs at the top, with your wallet above them.
 [*] [b]Buy[/b]: several slots at once.
-[*] [b]Rent[/b]: each rental is separate, with its own slot count and end date, and is renewed or set to auto-renew on its own.
+[*] [b]Rent[/b]: each rental is separate, showing its slot count, end date and price per period, and is renewed or set to auto-renew on its own; rentals in grace are highlighted and payments still being confirmed are listed first.
 [*] [b]Before you pay[/b]: you see the quantity, price, your balance before and after, and how many cars you can claim (or guard) afterwards; the slots work the moment you pay.
 [*] [b]Price changes[/b]: if the rent, currency or period changes, auto-renew pauses until you accept the new terms. If you haven't accepted them by the end of that rental's grace period, it isn't renewed.
 [/list]
@@ -207,20 +213,21 @@ In MiniMap's Map Display Settings (the minimap's gear), the Vehicle Manager cate
 [*] [b]Two ways[/b]: edit the settings files on the server, or admins open "Paid claim slot settings" or "Paid guard slot settings" from the Admin tab or the slots window.
 [*] [b]What you can change[/b]: prices, currencies, limits, periods and grace hours.
 [*] [b]Logged[/b]: each change needs a reason and is logged.
-[*] [b]See the impact first[/b]: when you change the rent, currency or period in game, or stop rentals or auto-renew, the confirm dialog shows how many rentals will have auto-renew paused and how many players that affects (a lower rental limit isn't counted there).
+[*] [b]See the impact first[/b]: when you change the rent, currency or period in game, or stop rentals or auto-renew, pressing Apply first shows in the same window how many rentals will have auto-renew paused and how many players that affects (a lower rental limit isn't counted there); then apply or go back to edit.
 [/list]
 === ⚙️ Admin tools
 {{img:09-admin-en.jpg}}
 [h3]Admin tab[/h3]
 [list]
-[*] [b]Player list[/b]: players with their claimed count and limit; click a player to expand their cars. Cars locked by an ended rental show "Locked", and their details show when the grace or keep period ends; for a car that isn't here right now (carried on a trailer), check its details for the lock.
+[*] [b]Two pages[/b]: "Players & vehicles" and "Server settings"; "Override: use any vehicle" stays at the top of both.
+[*] [b]Player list[/b]: players with their claimed count and limit; click a player to expand their cars, or filter to "Needs attention" or "Rent-locked". Cars locked by an ended rental show "Locked", and their details show when the grace or keep period ends; for a car that isn't here right now (carried on a trailer), check its details for the lock.
 [*] [b]Per player[/b]: adjust their basic slots, or unclaim a problem vehicle as admin (the owner is notified).
 [*] [b]Delete vehicle[/b]: "Delete (admin)" in vehicle details removes a loaded car (a player is nearby) together with everything in it and any animals it carries; the claim ends, the slot frees up and the owner is notified. If the car isn't loaded, go there first. A car that isn't here right now (carried on a trailer) has no delete button: to delete it, unload it first and wait until it no longer shows "not here right now" and the delete button appears (unclaiming only frees the slot; the car stays on the trailer). You can't delete it while someone is in it or in its Project RV Interior room (including someone who logged out there; the message names them), or while it's a trailer still carrying a vehicle. Once the server sees the guest die or come back outside the room, you can delete it. Other vehicle-interior mods aren't checked, so make sure nobody is inside first. Room records left before this version, or where the server never saw the guest leave, still block. In those cases, or if the named player won't come back, and the room is surely empty: turn admin override on, remove the vehicle with the vanilla remove-vehicle option, then press "Unclaim (admin)". Every deletion is logged.
 [*] [b]Player details[/b]: when they were last online.
 [*] [b]Teleport to vehicle[/b]: in vehicle details, goes to the car: if it's loaded, where it was when the Admin tab last updated; otherwise where it was last seen. Needs the vanilla "teleport to coordinates" permission; without it the button is disabled.
 [/list]
 [h3]Server settings[/h3]
-Edited right in the Admin tab; these are the same settings as the sandbox options:
+Edited right on the Admin tab's "Server settings" page; these are the same settings as the sandbox options. You confirm before applying, with the old and new values; if another admin just changed the same setting, yours isn't applied over it and you're asked to check and try again.
 [list]
 [*] Default slots for all players
 [*] Auto-unclaim days (0 = never)
@@ -230,14 +237,14 @@ Edited right in the Admin tab; these are the same settings as the sandbox option
 [h3]Override: use any vehicle[/h3]
 [list]
 [*] [b]Default[/b]: admins are blocked like any other player.
-[*] [b]Turn it on[/b]: "Override: use any vehicle" in the Admin tab lets you use someone else's car.
+[*] [b]Turn it on[/b]: "Override: use any vehicle" at the top of the Admin tab lets you use someone else's car.
 [*] [b]Logged[/b]: every use is logged.
 [*] [b]Red frame[/b]: the steering wheel icon in the family toolbar gets a red frame while it's on.
 [*] [b]Turns off automatically[/b]: when you log in again or the server restarts.
 [/list]
 [h3]Identity check (SteamID)[/h3]
 [list]
-[*] [b]Run it once after installing[/b]: on a Steam server, press "Import accounts from the whitelist" under "Identity check (SteamID)" in the Admin tab soon after installing this mod, to bind existing accounts to the Steam account they log in with. Until then, accounts that aren't bound yet are matched by name only; players who register later are bound automatically when they create a character, so you don't need to press it again.
+[*] [b]Run it once after installing[/b]: on a Steam server, press "Import accounts from the whitelist" under "Identity & import" on the Admin tab's "Server settings" page soon after installing this mod, to bind existing accounts to the Steam account they log in with. Until then, accounts that aren't bound yet are matched by name only; players who register later are bound automatically when they create a character, so you don't need to press it again.
 [/list]
 [h3]Split-screen and AllowCoop[/h3]
 [list]
