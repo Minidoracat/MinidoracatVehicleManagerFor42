@@ -1684,11 +1684,14 @@ function Look.open(fleet, row)
         end })
     L.win = win
     local top = win:contentTop()
-    local body = LookBody:new(0, top, W, 400)
+    -- 內容放捲動區、按鈕列固定在視窗底（同付費名額視窗）：大字級在 720p 時內容比畫面高
+    local pane = UI.ScrollPanel.new({ x = 0, y = top, width = W, height = 400, theme = theme, font = FS })
+    win:addChild(pane)
+    local body = LookBody:new(0, 0, pane:contentWidth(), 400)
     body.background = false
     body.look = L
     body:initialise()
-    win:addChild(body)
+    pane:addChild(body)
     local fh, ch = fontH(FS), fontH(FS) + 10
     local y = L.top + 60 + PAD
     L.headings[1] = { text = getText("IGUI_MVM_Section_Icon"), y = y }
@@ -1721,28 +1724,34 @@ function Look.open(fleet, row)
     body:addChild(picker)
     L.picker = picker
     y = y + picker:getHeight() + PAD
+    body:setHeight(y)
     -- 按鈕列：左「恢復預設」，右「取消」「套用」（由右往左排）；大字級放不下時「恢復預設」自成一行、另兩顆排下一行
-    local reset = UI.Button.new({ x = PAD, y = y, height = ch, title = getText("IGUI_MVM_Btn_ResetLook"), theme = theme,
+    local reset = UI.Button.new({ x = PAD, y = 0, height = ch, title = getText("IGUI_MVM_Btn_ResetLook"), theme = theme,
         target = L, onClick = Look.reset })
-    body:addChild(reset)
+    win:addChild(reset)
     local pair, pairW = {}, 0
     for _, spec in ipairs({ { "IGUI_MVM_Btn_Apply", Look.apply, "primary" }, { "UI_Cancel", Look.cancel, "normal" } }) do
-        local b = UI.Button.new({ x = 0, y = y, height = ch, title = getText(spec[1]), style = spec[3], theme = theme,
+        local b = UI.Button.new({ x = 0, y = 0, height = ch, title = getText(spec[1]), style = spec[3], theme = theme,
             target = L, onClick = spec[2] })
         pair[#pair + 1], pairW = b, pairW + b.width + GAP
-        body:addChild(b)
+        win:addChild(b)
     end
-    if PAD + reset.width + GAP + pairW > W - PAD then y = y + ch + GAP end
+    local two = PAD + reset.width + GAP + pairW > W - PAD
+    local footH = (two and ch + GAP or 0) + ch + PAD
+    local h = math.max(0, math.min(y, sh - 20 - top - footH))
+    pane:setHeight(h)
+    local by = top + h
+    reset:setY(by)
+    if two then by = by + ch + GAP end
     local x = W - PAD
     for _, b in ipairs(pair) do
         x = x - b.width
         b:setX(x)
-        b:setY(y)
+        b:setY(by)
         x = x - GAP
     end
-    y = y + ch + PAD
-    body:setHeight(y)
-    win:setHeight(top + y)
+    win:setHeight(top + h + footH)
+    win:setY(math.max(0, math.floor((sh - win.height) / 2)))
     win:addToUIManager()
     win:bringToTop()
     return L
