@@ -134,9 +134,11 @@ local NO_START = codeSet({ 0x21, 0x29, 0x2C, 0x2E, 0x3A, 0x3B, 0x3F, 0x5D, 0x7D,
 local NO_END = codeSet({ 0x28, 0x5B, 0x7B, 0x2018, 0x201C, 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014,
     0x3016, 0x3018, 0x301A, 0x301D, 0xFF08, 0xFF3B, 0xFF5B, 0xFF62 })
 local function ideographic(c)
-    return (c >= 0x2E80 and c <= 0x9FFF) or (c >= 0xAC00 and c <= 0xD7AF) or (c >= 0xF900 and c <= 0xFAFF)
+    return (c >= 0x2E80 and c <= 0x9FFF) or (c >= 0xF900 and c <= 0xFAFF)
         or (c >= 0xFE30 and c <= 0xFE4F) or (c >= 0xFF00 and c <= 0xFFEF) or c >= ASTRAL
 end
+-- 諺文音節不算表意字：韓文詞間有空白，只在空白斷（同框架 TextWrap）；只在數字後當單位（「3 개」）
+local function unitChar(c) return ideographic(c) or (c >= 0xAC00 and c <= 0xD7AF) end
 local function digit(c) return c ~= nil and c >= 48 and c <= 57 end
 local function alnum(c) return digit(c) or (c ~= nil and ((c >= 65 and c <= 90) or (c >= 97 and c <= 122))) end
 -- 片假名（含長音ー）與半形片假名
@@ -180,8 +182,8 @@ end
 local function breakable(s, n)
     local left, right, li = around(s, n)
     -- 數字和後面的中日文單位黏在一起：7|日、7| 日、7 |日 都不斷
-    if digit(left) and ideographic((right == 32 and codeAt(s, n + 2)) or right or 0) then return false end
-    if left == 32 and li > 1 and ideographic(right or 0) and digit(codeAt(s, boundary(s, li - 2) + 1)) then return false end
+    if digit(left) and unitChar((right == 32 and codeAt(s, n + 2)) or right or 0) then return false end
+    if left == 32 and li > 1 and unitChar(right or 0) and digit(codeAt(s, boundary(s, li - 2) + 1)) then return false end
     if left == 32 or right == 32 then return true end
     if katakana(left) and katakana(right) then return false end
     return (ideographic(left) or ideographic(right)) and not NO_START[right] and not NO_END[left]

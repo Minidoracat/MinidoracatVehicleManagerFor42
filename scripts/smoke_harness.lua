@@ -3322,6 +3322,13 @@ wrapped = {}
 BU.wrap(wrapped, "あいうサバイバーコイン", 30, nil, function(s) return #s end)
 check(wrapped[1] == "あいう" and wrapped[2] == "サバイバーコイン" and wrapped[3] == nil,
     "名額視窗換行：片假名詞像英文單字一樣整個換到下一行，不切成「サバイバーコイ／ン」")
+wrapped = {}
+BU.wrap(wrapped, "가나 다라마", 12, nil, function(s) return #s end)
+local koWord = wrapped[1] == "가나" and wrapped[2] == "다라마" and wrapped[3] == nil
+wrapped = {}
+BU.wrap(wrapped, "가나다 3 개", 12, nil, function(s) return #s end)
+check(koWord and wrapped[1] == "가나다" and wrapped[2] == "3 개" and wrapped[3] == nil,
+    "名額視窗換行：韓文只在詞間空白斷、不切開一個詞（同框架 TextWrap）；數字和後面的韓文單位一起換行")
 
 -- 付費名額設定視窗純邏輯：變更清單、整份送出、草稿 rebase、影響說明
 isClient = function() return true end
