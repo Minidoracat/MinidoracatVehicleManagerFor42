@@ -444,6 +444,15 @@ require("MinidoracatVehicleManager_Tracking")
 require("MinidoracatVehicleManager_Migration")
 require("MinidoracatVehicleManager_Export")
 require("MinidoracatVehicleManager_Notices")
+-- 整輪送出過的通知鍵：最後檢查紀錄分頁的類別對照有沒有漏（F.NOTICE_KIND）
+HARNESS_NOTICE_KEYS = {}
+do
+    local add = MinidoracatVehicleManager.Notices.add
+    MinidoracatVehicleManager.Notices.add = function(owner, payload, live)
+        if payload and payload.key then HARNESS_NOTICE_KEYS[payload.key] = true end
+        return add(owner, payload, live)
+    end
+end
 require("MinidoracatVehicleManager_Economy")
 require("MinidoracatVehicleManager_PaidSlots")
 require("MinidoracatVehicleManager_ClaimTags")
@@ -1812,6 +1821,97 @@ check(FU.agoText(nowMs - 30000, nowMs) == "IGUI_MVM_Ago_Now" and FU.agoText(nowM
 check(FU.shareText({ role = "MEMBER", owner = "carol" }) == "IGUI_MVM_Share_ViaMember(carol)", "成員看到分享者")
 check(FU.publicBits(MVM.SHAREABLE_MASK) == MVM.PUBLIC_MASK and FU.publicBits(MVM.ACTIONS.TRACK + MVM.ACTIONS.TOW) == 0,
     "公開給所有人只帶得了公開允許的動作（位置、拖曳、拆解不帶）")
+do -- 改版契約：分享頁草稿只屬於一台車、紀錄篩選與自動已讀、管理員篩選、全服設定確認、清單副標
+    local A = MVM.ACTIONS
+    local cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "player" }, A.DRIVE + A.CARGO, "bob")
+    check(cmd == "addMember" and args.expectedOid == "a" and args.expectedEpoch == "e1" and args.username == "bob"
+        and args.actionBits == A.DRIVE + A.CARGO, "分享送出：玩家 addMember，車與 epoch 只取草稿")
+    cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "edit", target = "player", user = "bob" }, A.DRIVE, "carol")
+    check(cmd == "addMember" and args.username == "bob", "編輯玩家的分享：帳號取草稿，不取帳號欄")
+    cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "faction" }, A.FUEL, nil)
+    check(cmd == "setFactionShare" and args.enabled == true and args.expectedEpoch == "e1" and args.actionBits == A.FUEL,
+        "分享送出：陣營 setFactionShare enabled，帶 epoch")
+    cmd, args = FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "public" }, 255, nil)
+    check(cmd == "setPublicShare" and args.actionBits == MVM.PUBLIC_MASK and args.expectedOid == "a",
+        "分享送出：所有人只帶允許公開的權限（255 → 31）")
+    check(FU.shareRequest({ oid = "a", epoch = "e1", target = "player" }, 0, "bob") == nil
+        and FU.shareRequest({ oid = "a", epoch = "e1", target = "public" }, A.TRACK, nil) == nil
+        and FU.shareRequest({ oid = "a", epoch = "e1", mode = "new", target = "player" }, A.DRIVE, "") == nil,
+        "分享送出：權限 0（含公開後剩 0）或沒填帳號不送")
+
+    local car = { oid = "a", role = "OWNER", epoch = "e1", name = "zeta", script = "Base.CarNormal", state = "ACTIVE",
+        grants = { { user = "bob", bits = 3 } }, factionShare = true, factionName = "North", factionState = "SUSPENDED", factionActionBits = 1 }
+    local rows = { a = car }
+    local editBob = { oid = "a", epoch = "e1", mode = "edit", target = "player", user = "bob" }
+    check(FU.shareSync(editBob, rows) == nil and #FU.filter(rows, "OWNED", "no-such-car") == 0,
+        "分享草稿：那台只是被搜尋篩掉，草稿照舊")
+    check(FU.shareSync(editBob, {}) == "close", "分享草稿：那台不見了就關頁")
+    check(FU.shareSync({ oid = "a", epoch = "e0", mode = "new", target = "player" }, rows) == "close",
+        "分享草稿：epoch 換了（見證重發、管理員啟用）就關頁")
+    check(FU.shareSync(editBob, { a = { oid = "a", role = "MEMBER", epoch = "e1" } }) == "close", "分享草稿：已不是車主就關頁")
+    check(FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "player", user = "carol" }, rows) == "new"
+        and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "public" }, rows) == "new"
+        and FU.shareSync({ oid = "a", epoch = "e1", mode = "edit", target = "faction" }, rows) == nil,
+        "分享草稿：編輯的對象已不在名單就轉新增，還在就照舊")
+
+    check(FU.keepIndex({ { oid = "x" } }, "a", { oid = "a" }) == nil and FU.keepIndex({ { oid = "x" } }, "a", nil) == 1
+        and FU.keepIndex({ { oid = "x" }, { oid = "a" } }, "a", { oid = "a" }) == 2,
+        "重建清單：分享頁開著、原選取被篩掉時不改選別台（草稿不會換車）；沒開分享頁照舊選第一列")
+
+    local keep, add, remove = FU.shareDiff(A.PASSENGER + A.DRIVE, A.DRIVE + A.FUEL)
+    check(keep == A.DRIVE and add == A.FUEL and remove == A.PASSENGER, "權限變更：保留、新增、移除")
+    check(FU.shareSummary("W", 0, A.DRIVE) == "IGUI_MVM_Share_SummaryNew(W,IGUI_MVM_ActionShort_DRIVE)"
+        and FU.shareSummary("W", A.DRIVE, A.DRIVE + A.FUEL)
+            == "IGUI_MVM_Share_Summary(W,IGUI_MVM_ActionShort_DRIVE,IGUI_MVM_ActionShort_FUEL,IGUI_MVM_Share_None)",
+        "分享摘要：新增寫將可以，編輯寫保留／新增／移除，空的一組寫「無」")
+    car.publicBits = A.PASSENGER
+    local t = FU.shareTargets(car)
+    check(#t == 3 and t[1].target == "public" and t[2].target == "faction" and t[2].paused and t[2].who == "IGUI_MVM_Share_Faction(North)"
+        and t[3].target == "player" and t[3].user == "bob" and t[3].bits == 3, "目前分享給：所有人、陣營（暫停）、各成員")
+    car.publicBits = nil
+
+    local sub, token = FU.rowSub({ state = "ACTIVE", lock = { kind = "RENT" }, name = "x", script = "Base.CarNormal" }, nowMs)
+    check(token == "errorText" and sub:find("IGUI_MVM_State_LOCKED", 1, true) == 1
+        and select(2, FU.rowSub({ state = "ACTIVE", name = "", script = "Base.CarNormal" }, nowMs)) == "textMuted"
+        and FU.rowSub({ state = "ACTIVE", name = "x", script = "Base.CarNormal" }, nowMs):find("IGUI_MVM_Sep", 1, true) ~= nil,
+        "清單副標：租用鎖定用錯誤色、其餘淡色；改過名的接原始車名")
+
+    check(FU.settingDanger("QUOTA", 3, 2) and not FU.settingDanger("QUOTA", 3, 4) and FU.settingDanger("GUARD_SLOTS", 2, 1)
+        and FU.settingDanger("RELEASE_DAYS", 0, 30) and FU.settingDanger("RELEASE_DAYS", 30, 10)
+        and not FU.settingDanger("RELEASE_DAYS", 30, 0) and not FU.settingDanger("RELEASE_DAYS", 10, 30),
+        "全服設定確認：名額調降、閒置解除由不解除改成會解除或調短才用危險樣式")
+
+    local adminRows = {
+        a1 = { oid = "a1", owner = "alice", state = "ACTIVE", name = "a1", script = "Base.CarNormal" },
+        a2 = { oid = "a2", owner = "alice", state = "ACTIVE", lock = { kind = "RENT" }, name = "a2", script = "Base.CarNormal" },
+        b1 = { oid = "b1", owner = "bob", state = "QUARANTINED", name = "b1", script = "Base.CarNormal" },
+        c1 = { oid = "c1", owner = "carol", state = "ACTIVE", name = "c1", script = "Base.CarNormal" },
+    }
+    local players = { { user = "alice", used = 2, limit = 3 }, { user = "bob", used = 1, limit = 3 }, { user = "carol", used = 1, limit = 3 },
+        { user = "dave", used = 0, limit = 3 } }
+    local function oids(mode)
+        local s = {}
+        for _, it in ipairs(FU.adminItems(adminRows, players, "", {}, mode)) do s[#s + 1] = it.oid end
+        return table.concat(s, " ")
+    end
+    check(oids("ATTN") == "player:alice a2 player:bob b1" and oids("LOCK") == "player:alice a2"
+        and oids(nil) == "player:alice player:bob player:carol player:dave",
+        "管理員篩選：需要處理（隔離、待處理、租用鎖定）、租用鎖定只留符合的車並展開；全部照舊")
+
+    local nb = { streamId = "s", rows = {}, notices = {
+        { id = 1, t = 1, key = "IGUI_MVM_Attack_Guarded", live = true }, { id = 2, t = 2, key = "IGUI_MVM_Rent_Locked", live = true },
+        { id = 3, t = 3, key = "IGUI_MVM_Notice_FactionGone", live = true }, { id = 4, t = 4, key = "IGUI_MVM_Notice_AdminDeleted", live = true } } }
+    local function kinds(kind)
+        local s = {}
+        for _, it in ipairs(FU.noticeItems(nb, "", 0, kind)) do s[#s + 1] = it.e.id end
+        return table.concat(s, " ")
+    end
+    check(kinds("ALL") == "4 3 2 1" and kinds(nil) == "4 3 2 1" and kinds("GUARD") == "1" and kinds("SLOTS") == "2"
+        and kinds("SHARE") == "3" and kinds("OTHER") == "4" and FU.noticeKind("IGUI_MVM_Notice_AdminDeleted") == "OTHER",
+        "紀錄篩選：三個類別各自只留自己的通知，沒列的歸其他、只在全部出現")
+    check(FU.logAutoRead("", "ALL") and FU.logAutoRead("", nil) and not FU.logAutoRead("car", "ALL") and not FU.logAutoRead("", "GUARD"),
+        "紀錄自動已讀：只在「全部」且沒有搜尋字時送")
+end
 do -- 保留期限：天數 0 不顯示；日期照語系排列、月日補零
     local at = os.time({ year = 2026, month = 1, day = 2, hour = 12 }) * 1000
     check(FU.keptText(0, at) == nil and FU.keptText(30, at) == "IGUI_MVM_KeptUntil(IGUI_MVM_Date(2026,02,01))",
@@ -9895,6 +9995,15 @@ check(res == "RELEASED" and why == "QUOTA_EXCEEDED" and r5.recordState == "RELEA
     "買家只有寬限中的付費名額：RELEASED, QUOTA_EXCEEDED；重判只讀一次權益")
 RL.evaluate = ev0
 MinidoracatEconomy = nil
+end)();
+(function() -- 新增的通知鍵要決定歸哪一類；不歸類（只在「全部」出現）的要列進 other（主 chunk 的 local 已滿，包成函式）
+    local other = { IGUI_MVM_Notice_AdminReleased = true, IGUI_MVM_Notice_AdminDeleted = true }
+    local n, bad = 0, {}
+    for key in pairs(HARNESS_NOTICE_KEYS) do
+        n = n + 1
+        if MinidoracatVehicleManager.FleetUI.noticeKind(key) == "OTHER" and not other[key] then bad[#bad + 1] = key end
+    end
+    check(n >= 10 and #bad == 0, "紀錄分頁：整輪送出過的 " .. n .. " 種通知鍵都已歸類（未歸類：" .. table.concat(bad, ",") .. "）")
 end)();
 out("")
 if failures > 0 then

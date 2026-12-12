@@ -274,15 +274,28 @@ function F.playerSummary(g)
     return table.concat(parts, getText("IGUI_MVM_Sep"), 1, #parts)
 end
 
--- 「紀錄」分頁：通知新到舊（伺服器給舊到新），搜尋比對通知文字。readAt＝打開分頁當時的已讀時間：
--- 看的這段期間，離線時收到的通知照樣標成未讀（伺服器已讀時間在打開分頁時就往前推）
-function F.noticeItems(b, query, readAt)
+-- 紀錄分頁的類別（篩選籤）：通知鍵 → 類別；沒列的鍵（管理員解除、刪除與之後新增的）歸 OTHER，只在「全部」出現
+F.NOTICE_KIND = {
+    IGUI_MVM_Attack_Guarded = "GUARD", IGUI_MVM_Attack_Unguarded = "GUARD", IGUI_MVM_Guard_Paused = "GUARD",
+    IGUI_MVM_Guard_Repaired = "GUARD", IGUI_MVM_Notice_TowDetached = "GUARD",
+    IGUI_MVM_Rent_Locked = "SLOTS", IGUI_MVM_Rent_Unlocked = "SLOTS", IGUI_MVM_Rent_Kept = "SLOTS", IGUI_MVM_Rent_Released = "SLOTS",
+    IGUI_MVM_Notice_FactionPaused = "SHARE", IGUI_MVM_Notice_FactionGone = "SHARE",
+}
+function F.noticeKind(key) return F.NOTICE_KIND[key] or "OTHER" end
+
+-- 打開紀錄分頁時自動標成已讀：只有「全部」且沒有搜尋字（看到的就是全部通知）；其他情況靠「全部標為已讀」
+function F.logAutoRead(query, kind) return (query or "") == "" and (kind == nil or kind == "ALL") end
+
+-- 「紀錄」分頁：通知新到舊（伺服器給舊到新），搜尋比對通知文字；kind＝類別篩選（nil／ALL＝全部）。readAt＝打開分頁當時
+-- 的已讀時間：看的這段期間，離線時收到的通知照樣標成未讀（伺服器已讀時間在打開分頁時就往前推）
+function F.noticeItems(b, query, readAt, kind)
     local out, list = {}, b and b.notices or {}
     local q = query and query:lower() or ""
+    local all = kind == nil or kind == "ALL"
     for i = #list, 1, -1 do
         local e = list[i]
-        local s = MVM.noticeText(b, e)
-        if q == "" or s:lower():find(q, 1, true) then
+        local s = (all or F.noticeKind(e.key) == kind) and MVM.noticeText(b, e)
+        if s and (q == "" or s:lower():find(q, 1, true)) then
             out[#out + 1] = { kind = "NOTICE", oid = "notice:" .. tostring(e.id), e = e, text = s,
                 unread = not e.live and (e.t or 0) > (readAt or 0) }
         end
@@ -345,9 +358,18 @@ end
 
 -- 管理頁清單：玩家列（kind＝PLAYER）後面接展開時的車輛列。名額以 server 的 players 為準；沒有車主的紀錄
 -- （證據衝突的隔離紀錄）歸在 user＝"" 一組。搜尋：玩家名稱符合＝整組照常顯示；否則只留符合的車並自動展開。
--- 玩家依帳號排序；每組先列受保護與待處理的車，歷史紀錄排最後，各依名稱排序
-function F.adminItems(rows, players, query, expanded)
+-- 玩家依帳號排序；每組先列受保護與待處理的車，歷史紀錄排最後，各依名稱排序。
+-- mode＝篩選籤：ATTN（需要處理）、LOCK（租用鎖定）只留符合的車、沒有符合的玩家整組不列，符合的組自動展開；nil／ALL＝全部
+local ATTN = { QUARANTINED = true, PENDING_REBIND = true, PENDING_RELEASE = true, WITNESS_STALE = true }
+function F.adminMatch(row, mode)
+    if mode == "LOCK" then return row.lock ~= nil end
+    if mode == "ATTN" then return row.lock ~= nil or ATTN[row.state] == true end
+    return true
+end
+
+function F.adminItems(rows, players, query, expanded, mode)
     local q = query and query:lower() or ""
+    local filtering = mode == "ATTN" or mode == "LOCK"
     local groups, list, keys = {}, {}, {}
     local function group(user)
         local g = groups[user]
@@ -362,7 +384,7 @@ function F.adminItems(rows, players, query, expanded)
     for _, p in ipairs(players or {}) do group(p.user).info = p end
     for _, row in pairs(rows or {}) do
         local g = group(row.owner or "")
-        g.rows[#g.rows + 1] = row
+        if F.adminMatch(row, mode) then g.rows[#g.rows + 1] = row end
         local k = F.isHistory(row) and "HISTORY" or row.state
         g.counts[k] = (g.counts[k] or 0) + 1
     end
@@ -370,8 +392,8 @@ function F.adminItems(rows, players, query, expanded)
     for _, g in ipairs(MVM.sortByKey(list, keys)) do
         local nameHit = q == "" or g.user:lower():find(q, 1, true) ~= nil
         local shown = nameHit and g.rows or F.filter(g.rows, "ADMIN", q)
-        if nameHit or #shown > 0 then
-            g.open = expanded[g.user] == true or not nameHit
+        if (nameHit or #shown > 0) and not (filtering and #shown == 0) then
+            g.open = expanded[g.user] == true or not nameHit or filtering
             g.summary = F.playerSummary(g)
             out[#out + 1] = g
             if g.open then
@@ -407,6 +429,102 @@ function F.pickedList(picked)
     local list, keys = {}, {}
     for user in pairs(picked) do list[#list + 1] = user; keys[user] = user:lower() end
     return MVM.sortByKey(list, keys)
+end
+
+-- 全服設定的確認框要不要用危險樣式：名額（QUOTA 預設名額、GUARD_SLOTS 保全名額）調降；閒置解除天數由 0（不解除）
+-- 改成會解除，或調短
+function F.settingDanger(kind, old, new)
+    if kind == "RELEASE_DAYS" then return new ~= 0 and (old == 0 or new < old) end
+    return new < old
+end
+
+-- 清單車輛列的副標（狀態在前：寬度不夠時被截掉的是原始車名，不是狀態）與字色（租用鎖定用錯誤色）
+function F.rowSub(row, now)
+    local sub = F.stateText(row, now)
+    if F.renamed(row) then sub = sub .. getText("IGUI_MVM_Sep") .. F.modelName(row) end
+    return sub, F.stateToken(row) == "errorText" and row.lock ~= nil and "errorText" or "textMuted"
+end
+
+-- rebuild 選回哪一列：原選取還在就選它；分享頁開著時（草稿屬於原選取那台）找不到也不改選，否則選第一列
+function F.keepIndex(rows, oid, share)
+    for i, row in ipairs(rows) do if row.oid == oid then return i end end
+    if share == nil and #rows > 0 then return 1 end
+    return nil
+end
+
+-- ------------------------------------------------------------ 分享頁 ---
+-- 分享頁的狀態 self.share＝{ oid, epoch, mode＝"new"|"edit", target＝"player"|"faction"|"public", user, who, bits0 }：
+-- 草稿屬於 share.oid 那台（不讀目前選取）；who＝顯示用的對象名，bits0＝編輯前的權限（新增是 0）
+
+-- 對象的顯示名：玩家（帳號）、陣營（陣營名）、所有人
+function F.shareWho(target, name)
+    if target == "public" then return getText("IGUI_MVM_Everyone") end
+    if target == "faction" then return getText("IGUI_MVM_Share_Faction", tostring(name or "?")) end
+    return getText("IGUI_MVM_Share_PlayerName", tostring(name or "?"))
+end
+
+-- 「目前分享給」的列：所有人、陣營（paused＝暫停中）、各成員
+function F.shareTargets(row)
+    local out = {}
+    if (row.publicBits or 0) > 0 then
+        out[#out + 1] = { target = "public", bits = row.publicBits, who = F.shareWho("public", nil) }
+    end
+    if row.factionShare then
+        out[#out + 1] = { target = "faction", name = row.factionName, bits = row.factionActionBits or 0,
+            paused = row.factionState == "SUSPENDED", who = F.shareWho("faction", row.factionName) }
+    end
+    for _, g in ipairs(row.grants or {}) do
+        out[#out + 1] = { target = "player", user = g.user, bits = g.bits or 0, who = F.shareWho("player", g.user) }
+    end
+    return out
+end
+
+-- 權限變更：保留、新增、移除三組（位元）
+function F.shareDiff(old, new)
+    local keep, add, remove = 0, 0, 0
+    for _, a in ipairs(SHAREABLE) do
+        local bit = MVM.ACTIONS[a]
+        local had, has = MVM.hasBit(old or 0, bit), MVM.hasBit(new or 0, bit)
+        if had and has then keep = keep + bit elseif has then add = add + bit elseif had then remove = remove + bit end
+    end
+    return keep, add, remove
+end
+
+-- 送出前的摘要：新增寫「對方將可以」，編輯寫保留、新增、移除（空的那組寫「無」）
+function F.shareSummary(who, old, new)
+    local function list(bits) return bits > 0 and F.actionsText(bits) or getText("IGUI_MVM_Share_None") end
+    if (old or 0) == 0 then return getText("IGUI_MVM_Share_SummaryNew", who, list(new or 0)) end
+    local keep, add, remove = F.shareDiff(old, new)
+    return getText("IGUI_MVM_Share_Summary", who, list(keep), list(add), list(remove))
+end
+
+-- 每次重排先檢查草稿：nil＝照舊；"close"＝關頁（那台不在、不是自己的或 epoch 換了）；"new"＝編輯的對象已不在名單，
+-- 轉成新增。rows＝快照的 b.rows（不是篩選後的清單：被搜尋篩掉不算不在）
+function F.shareSync(share, rows)
+    local row = rows and rows[share.oid]
+    if row == nil or row.role ~= "OWNER" or row.epoch ~= share.epoch then return "close" end
+    if share.mode ~= "edit" then return nil end
+    for _, t in ipairs(F.shareTargets(row)) do
+        if t.target == share.target and (t.target ~= "player" or t.user == share.user) then return nil end
+    end
+    return "new"
+end
+
+-- 分享頁送出的指令與參數：車只取草稿的 oid／epoch（不讀目前選取，換車也送不到別台）；編輯玩家用草稿的帳號。
+-- 所有人只帶允許公開的權限；權限 0 或沒填帳號回 nil（伺服器會回 BAD_ARGS）
+function F.shareRequest(share, bits, user)
+    if share.target == "public" then bits = F.publicBits(bits) end
+    if (bits or 0) == 0 then return nil end
+    local args = { expectedOid = share.oid, expectedEpoch = share.epoch, actionBits = bits }
+    if share.target == "faction" then
+        args.enabled = true
+        return "setFactionShare", args
+    elseif share.target == "public" then
+        return "setPublicShare", args
+    end
+    args.username = share.mode == "edit" and share.user or user
+    if (args.username or "") == "" then return nil end
+    return "addMember", args
 end
 
 -- 找到身邊這筆紀錄的車（解除綁定／轉讓／重新核發需要車在身邊）。先以見證對 oid；WITNESS_STALE 的見證可能不見或對錯，
@@ -503,7 +621,7 @@ function Cell:render()
         UI.Skin.dot(self, x + 12, math.floor(h / 2) - 4, 8, COL[self.token])
     end
     text(self, self.title, x + 36, math.floor(h / 2) - fh - 1, self.titleToken)
-    text(self, self.sub, x + 36, math.floor(h / 2) + 1, row.subToken or "textMuted")
+    text(self, self.sub, x + 36, math.floor(h / 2) + 1, self.subToken or "textMuted")
     -- 防破壞中的車：副標右側盾牌＋字，清單上一眼看得到（寬度在 build 量好）
     if self.tag then
         local f, y = self.fleet, math.floor(h / 2) + 1
@@ -643,7 +761,7 @@ function FleetWindow:build()
             c.player = row.kind == "PLAYER"
             c.box = self.tab == "ADMIN" and F.pickable(row)
             c.indent = (self.tab == "ADMIN" and not c.player) and INDENT or 0
-            c.tag = nil
+            c.tag, c.subToken = nil, nil
             local w = c.width - c.indent - 36 - 10 - (c.box and BOX_W or 0)
             if c.player then
                 local info = row.info
@@ -665,9 +783,8 @@ function FleetWindow:build()
                 c.titleToken = "text"
             else
                 c.color, c.icon = MVM.Appearance.get(row)
-                -- 狀態在前：清單寬度不夠時被截掉的是原始車名，不是狀態
-                local sub = F.stateText(row, getTimestampMs())
-                if F.renamed(row) then sub = sub .. getText("IGUI_MVM_Sep") .. F.modelName(row) end
+                local sub
+                sub, c.subToken = F.rowSub(row, getTimestampMs())
                 c.tag = row.guard == "ON"
                 c.title, c.sub = fit(F.displayName(row), w), fit(sub, c.tag and w - self.guardTagW - GAP or w)
                 c.token, c.titleToken = F.stateToken(row), F.isHistory(row) and "textMuted" or "text"
@@ -766,12 +883,13 @@ end
 
 function FleetWindow:selectedRow() return self.current end
 
--- 換到另一列：詳情捲回頂端；權限開關與帳號欄是「這次要給的分享」草稿、不是這台車現有的分享，換車就清空
--- （rebuild 找不到原選取而改選別列時也走這裡，草稿才不會送到另一台）
+-- 換到另一列：詳情捲回頂端、分享頁關閉；權限開關與帳號欄是「這次要給的分享」草稿、不是這台車現有的分享，換車就清空
+-- （rebuild 找不到原選取而改選別列時也走這裡，草稿才不會送到另一台；分享頁開著時 rebuild 不改選，見 F.keepIndex）
 function FleetWindow:select(row)
     local oid = row and row.oid
     if oid ~= self.selectedOid then
         self.pane:setYScroll(0)
+        self.share = nil
         for _, cb in ipairs(self.checks or {}) do cb:setChecked(false, true) end
         if self.userEntry then self.userEntry:setText("") end
     end
@@ -844,13 +962,13 @@ function FleetWindow:rebuild()
     if self.tab == "ADMIN" and not admin then self.tab = "OWNED"; self.tabs:setSelected("OWNED", true) end
     local rows
     if self.tab == "ADMIN" then
-        rows = F.adminItems(b.admin, b.adminPlayers, self.query, self.expanded)
+        rows = F.adminItems(b.admin, b.adminPlayers, self.query, self.expanded, self.adminFilter)
         local t = { players = 0, bound = 0 }
         for _, p in ipairs(b.adminPlayers or {}) do t.players, t.bound = t.players + 1, t.bound + p.used end
         self.totals = t
     elseif self.tab == "LOG" then
-        rows = F.noticeItems(b, self.query, self.logReadAt)
-        self:markNoticesRead(b)
+        rows = F.noticeItems(b, self.query, self.logReadAt, self.logKind)
+        if F.logAutoRead(self.query, self.logKind) then self:markNoticesRead(b) end
     else
         rows = F.filter(b and b.rows, self.tab, self.query)
         if self.query == "" then
@@ -862,12 +980,11 @@ function FleetWindow:rebuild()
     self:placeColumns()
     local unread = MVM.noticeUnread(b)
     self.tabs:setItemLabel("LOG", unread > 0 and getText("IGUI_MVM_Tab_LOG_N", unread) or getText("IGUI_MVM_Tab_LOG"))
-    local keep = nil
-    for i, row in ipairs(rows) do if row.oid == self.selectedOid then keep = i end end
-    if keep == nil and #rows > 0 then keep = 1 end
+    local keep = F.keepIndex(rows, self.selectedOid, self.share)
     self.list:setItems(rows)
     self.list:setSelectedIndex(keep)
-    self:select(keep and rows[keep] or nil)
+    -- 分享頁開著、原選取被搜尋篩掉：不改選（草稿留著，清掉搜尋字就回來）
+    if keep or self.share == nil then self:select(keep and rows[keep] or nil) end
     self:layoutDetail()
 end
 
@@ -1013,6 +1130,15 @@ end
 function FleetWindow:layoutDetail()
     local row, b = self.current, self:bucket()
     local recovery = b ~= nil and b.status == "RECOVERY_REQUIRED"
+    -- 分享草稿先對快照：那台不在、不是自己的或 epoch 換了就關頁（下一幀 rebuild 照常選列）；編輯的對象不在就轉新增
+    local sync = self.share and F.shareSync(self.share, b and b.rows)
+    if sync == "close" then
+        self.share, self.dirty = nil, true
+        MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_Closed"), false)
+    elseif sync == "new" then
+        self.share.mode, self.share.bits0 = "new", 0
+        MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_TargetGone", self.share.who), false)
+    end
     -- 長文字（通知內容、紀錄分頁的說明）依詳情寬度換行
     local card = {}
     for _, l in ipairs(F.cardLines(row, self.tab, b, self.query, getTimestampMs())) do
@@ -1165,7 +1291,7 @@ end
 
 function FleetWindow:onTab(id)
     self.tab = id
-    self.selectedOid, self.current = nil, nil
+    self.selectedOid, self.current, self.share = nil, nil, nil
     self.pane:setYScroll(0)
     self.dirty = true
     if id == "ADMIN" then C.request(getSpecificPlayer(0), "adminList", {}) end
