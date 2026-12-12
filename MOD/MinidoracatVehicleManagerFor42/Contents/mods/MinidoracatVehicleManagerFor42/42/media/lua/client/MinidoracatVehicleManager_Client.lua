@@ -49,9 +49,10 @@ local function fleetRect()
 end
 -- 通知最多幾行：被擋提示含車主帳號（最長 32 字）＋管理員提示，長譯文在 300 寬要 5–6 行（E2E ui-tour 第 7 步照這個值量）
 MVM.NOTIFY_LINES = 6
--- 選填第 4 個參數 fresh＝true：不套同句去重（伺服器確認的成功，每筆都是不同的請求）
-function MVM.notify(player, text, bad, ...)
-    local fresh = ...
+-- 選填 bad＝true：錯誤配色；fresh＝true：不套同句去重（伺服器確認的成功，每筆都是不同的請求）
+-- 兩個都用 ... 接：vararg 函式沒傳的固定參數 Kahlua 不補 nil
+function MVM.notify(player, text, ...)
+    local bad, fresh = ...
     local UI = ui()
     if UI and UI.CAPABILITIES.toast and UI.Toast then
         if toastColors == nil then
