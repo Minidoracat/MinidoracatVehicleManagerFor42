@@ -825,12 +825,14 @@ end
 
 function FleetWindow:selectedRow() return self.current end
 
--- 換到另一列：詳情捲回頂端；權限開關是「這次要給的權限」、不是這台車現有的分享，換車就清空
+-- 換到另一列：詳情捲回頂端；權限開關與帳號欄是「這次要給的分享」草稿、不是這台車現有的分享，換車就清空
+-- （rebuild 找不到原選取而改選別列時也走這裡，草稿才不會送到另一台）
 function FleetWindow:select(row)
     local oid = row and row.oid
     if oid ~= self.selectedOid then
         self.scroll = 0
         for _, cb in ipairs(self.checks or {}) do cb:setChecked(false, true) end
+        if self.userEntry then self.userEntry:setText("") end
     end
     self.selectedOid, self.current = oid, row
 end
@@ -923,8 +925,7 @@ function FleetWindow:rebuild()
     if keep == nil and #rows > 0 then keep = 1 end
     self.list:setItems(rows)
     self.list:setSelectedIndex(keep)
-    self.current = keep and rows[keep] or nil
-    self.selectedOid = self.current and self.current.oid or nil
+    self:select(keep and rows[keep] or nil)
     self:layoutDetail()
 end
 
