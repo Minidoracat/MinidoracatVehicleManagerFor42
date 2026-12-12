@@ -7,6 +7,7 @@
 [*] Manage sharing: pick a player, faction or everyone first, then choose permissions; existing shares can be edited or stopped.
 [*] Notices can be filtered by type. Admins get Players & vehicles and Server settings pages; server-wide changes show the old and new value before applying.
 [*] Claim slots and Guard slots are now tabs in one window. Update the server and clients together: on an old server, new clients cannot share or change server settings.
+[*] Servers on PZ 42.23: a partly damaged vehicle ownership save no longer loads silently with those vehicles unprotected; the server log shows RECOVERY REQUIRED, as on 42.22.
 [/list]
 
 [h3]🔄 變更[/h3]
@@ -22,4 +23,9 @@
 [*] [b]名額視窗合成一個視窗[/b]：綁定名額與防破壞名額改成兩個分頁；錢包在最上面、每張租約寫每期金額、寬限中的租約會標色、還在確認的付款排最上面。管理員的付費名額設定，套用前在同一個視窗裡看完影響再按套用。
 [*] [b]車被擋下時，提示寫出車主是誰、缺哪一項權限[/b]；綁定確認框寫出車款。
 [*] [b]地圖標記外觀視窗[/b]改成不透明，按鈕順序改為「恢復預設｜取消、套用」，並註明只影響你自己的地圖。
+[/list]
+
+[h3]🔧 修正[/h3]
+[list]
+[*] [b]伺服器跑 PZ 42.23 時，車輛綁定的存檔有一部分壞掉（例如存檔途中當機）可能照常開服，那部分的車沒了保護也沒有任何提示[/b]：現在 42.22 與 42.23 一樣，會在伺服器紀錄印出「RECOVERY REQUIRED」、停止所有權變更，請照 README「還原備份時」從同一份備份還原。
 [/list]
