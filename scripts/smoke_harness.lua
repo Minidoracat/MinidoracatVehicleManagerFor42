@@ -737,19 +737,27 @@ check(not O.canUse(Cp, car, "CARGO"), "SUSPENDED 不會自動恢復")
 check(cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = MVM.ACTIONS.CARGO }).ok
     and O.canUse(Cp, car, "CARGO"), "owner 重新確認後恢復")
 do -- 編輯陣營權限帶分享綁的領袖：沒換照常；換了（還沒暫停或已暫停）回 STALE_TARGET，不由編輯改綁新領袖
-    local function editFaction(leader)
-        return cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = MVM.ACTIONS.CARGO,
+    local CD = MVM.ACTIONS.CARGO + MVM.ACTIONS.DRIVE
+    local function editFaction(leader, bits)
+        return cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = bits or MVM.ACTIONS.CARGO,
             expectedFaction = "Wolves", expectedLeader = leader })
+    end
+    local function reshare(bits)
+        return cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch, enabled = true, actionBits = bits }).ok
     end
     local same = editFaction("alice").ok and r.factionState == "GRANTED"
     fac.owner = "dave"; fac.members = { "carol", "alice" }
     local stale = editFaction("alice").reason == "STALE_TARGET" and r.factionState == "SUSPENDED" and r.factionOwnerUser == "alice"
     local newLeader = editFaction("dave").reason == "STALE_TARGET" and r.factionState == "SUSPENDED" and r.factionOwnerUser == "alice"
     local blocked = not O.canUse(Cp, car, "CARGO")
+    -- 車主重新分享（改綁 dave）之後：舊畫面（alice）的編輯擋下、權限不變；帶現任領袖的編輯照常改到權限
+    local reshared = reshare(MVM.ACTIONS.CARGO) and r.factionOwnerUser == "dave" and r.factionState == "GRANTED"
+    local oldScreen = editFaction("alice", CD).reason == "STALE_TARGET" and r.factionOwnerUser == "dave" and not O.canUse(Cp, car, "DRIVE")
+    local curScreen = editFaction("dave", CD).ok and O.canUse(Cp, car, "DRIVE")
     fac.owner = "alice"; fac.members = { "carol" }
-    check(same and stale and newLeader and blocked and cmd(A, "setFactionShare", { expectedOid = r.oid, expectedEpoch = r.epoch,
-        enabled = true, actionBits = MVM.ACTIONS.CARGO }).ok and r.factionState == "GRANTED" and O.canUse(Cp, car, "CARGO"),
-        "編輯陣營權限：領袖沒換照常；換了回 STALE_TARGET、不改綁新領袖並暫停；車主重新分享才恢復")
+    check(same and stale and newLeader and blocked and reshared and oldScreen and curScreen and reshare(MVM.ACTIONS.CARGO)
+        and r.factionState == "GRANTED" and r.factionOwnerUser == "alice" and O.canUse(Cp, car, "CARGO") and not O.canUse(Cp, car, "DRIVE"),
+        "編輯陣營權限：領袖沒換照常；換了回 STALE_TARGET、不改綁新領袖並暫停；車主重新分享才恢復，之後舊畫面的編輯擋下、帶現任領袖的照常")
 end
 -- owner 離開陣營 → 拒；回來 → 恢復（§12.1-19）
 local wolves2 = newFaction("Other", "zed", { "alice" })
@@ -6521,6 +6529,15 @@ do
     local acks = {}
     f.send = function(_, _, _, ok) acks[#acks + 1] = ok end
     f.fieldError, f.say = function() end, function() end
+    -- 列上的「編輯」：陣營列記下分享綁的領袖；編輯失效（換了領袖）轉新增時勾選清空，同一次按壓或再試一次都送不出去
+    car.factionState = nil
+    f:layoutShareTargets(car)
+    f:onShareEdit(f.factionRow.edit)
+    local editLeader = f.share.mode == "edit" and f.share.target == "faction" and f.share.leader == "nora" and f.bits == 3
+    f:shareTargetGone()
+    f:onShareSubmit()
+    check(editLeader and f.share.mode == "new" and f.share.leader == nil and f.bits == 0 and #acks == 0,
+        "陣營列的編輯記下領袖；編輯失效轉新增時權限勾選清空，按送出不會變成不帶領袖的重新分享")
     f:resetDraft()
     typed, f.bits = "carl", MVM.ACTIONS.PASSENGER
     f:onShareSubmit()

@@ -205,6 +205,14 @@ function FW:onShareEdit(button)
     self:layoutDetail()
 end
 
+-- 編輯的對象已不在（F.shareSync 回 "new"，例：陣營換了領袖、成員被移除）：轉新增並清空權限勾選。
+-- 不清的話同一次按壓或「再試一次」會把舊對象的權限當新增送出（陣營會改綁新領袖，要車主另外確認）
+function FW:shareTargetGone()
+    local s = self.share
+    s.mode, s.leader = "new", nil
+    self:setChecks(0)
+end
+
 function FW:onShareCancel()
     if not self.share then return end
     self:resetDraft()

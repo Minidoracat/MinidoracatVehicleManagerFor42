@@ -1201,7 +1201,7 @@ function FleetWindow:layoutDetail()
         self.share, self.dirty = nil, true
         MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_Closed"), false)
     elseif sync == "new" then
-        self.share.mode, self.share.leader = "new", nil
+        self:shareTargetGone()
         MVM.notify(getSpecificPlayer(0), getText("IGUI_MVM_Share_TargetGone", self.share.who), false)
     end
     local mode = MVM.guardModeFor(b)
