@@ -351,8 +351,8 @@ function FW:onBatchMode(checked)
     self.dirty = true
 end
 
--- 重新整理：殼的分頁切換重抓管理總表（選取與捲動歸零，子頁、篩選與批次選取保留）
-function FW:onAdminRefresh() self:onTab("ADMIN") end
+-- 重新整理：只重抓管理總表，選取、捲動、子頁、篩選與批次選取都保留
+function FW:onAdminRefresh() self:refreshAdmin() end
 
 -- 管理員：傳送到這台車的位置（已載入的車是開管理頁當下的位置，其餘是最後出現或 MVCK 匯入時的位置）；
 -- 原版管理員傳送指令，權限由伺服器判定，沒有權限時按鈕停用（鍵盤、手把仍可能觸發，這裡再擋一次）

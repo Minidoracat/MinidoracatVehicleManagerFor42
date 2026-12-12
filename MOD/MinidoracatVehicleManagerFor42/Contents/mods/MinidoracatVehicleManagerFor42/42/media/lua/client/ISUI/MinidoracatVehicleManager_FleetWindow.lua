@@ -734,8 +734,9 @@ function FleetWindow:build()
     self.tabs:setItemVisible("ADMIN", false)
     body:addChild(self.tabs)
     local searchW = math.min(260, math.floor(W * 0.3))
+    self.searchHint, self.logSearchHint = getText("IGUI_MVM_Search"), getText("IGUI_MVM_Log_Search")
     self.search = UI.TextField.new({ x = W - PAD - searchW, y = PAD, width = searchW, height = self.ch, theme = theme,
-        placeholder = getText("IGUI_MVM_Search"), onChange = function(_, t) self.query = t or ""; self.dirty = true end })
+        placeholder = self.searchHint, onChange = function(_, t) self.query = t or ""; self.dirty = true end })
     body:addChild(self.search)
     -- 名額（付費名額視窗）：搜尋框左邊；Economy 不在場時視窗內說明原因
     self.btnSlots = UI.Button.new({ x = 0, y = PAD, height = self.ch, title = getText("IGUI_MVM_Btn_Slots"), icon = "coins",
@@ -997,6 +998,7 @@ function FleetWindow:placeColumns()
     local nav = self.tab == "ADMIN" and self.adminPage == "SETTINGS"
     self.list:setVisible(not nav)
     self.search:setVisible(not nav)
+    self.search.placeholder = self.tab == "LOG" and self.logSearchHint or self.searchHint -- 框架見到不同就重算截字
     local top, bottom = self.listTop, self.listTop + self.listH
     local listY = top
     if self.tab == "ADMIN" then
@@ -1405,7 +1407,7 @@ function FleetWindow:onTab(id)
     self.selectedOid, self.current, self.share = nil, nil, nil
     self.pane:setYScroll(0)
     self.dirty = true
-    if id == "ADMIN" then C.request(getSpecificPlayer(0), "adminList", {}) end
+    if id == "ADMIN" then self:refreshAdmin() end
     if id == "LOG" then
         local b = self:bucket()
         self.logReadAt = b and b.noticeRead or 0
@@ -1499,8 +1501,12 @@ end
 -- 管理操作後重抓總表：同一連線依序處理，快照一定反映這次變更
 function FleetWindow:adminSend(command, args, okText)
     self:send(command, args, okText)
-    C.request(getSpecificPlayer(0), "adminList", {})
+    self:refreshAdmin()
 end
+
+-- 重抓管理總表（查詢，伺服器不回 ACK、殼不設等待狀態，協定不符時 C.request 自己跳通知）；選取、捲動、子頁、篩選都不動，
+-- 回覆到了照常 rebuild（keepIndex 留住選取）
+function FleetWindow:refreshAdmin() C.request(getSpecificPlayer(0), "adminList", {}, nil) end
 
 -- 車主的停車保全開關：送出後以 ACK 與重送的快照為準（layoutCar 依列的 guard 重設勾選；名額滿等失敗時跳回）
 function FleetWindow:onGuard(checked)
