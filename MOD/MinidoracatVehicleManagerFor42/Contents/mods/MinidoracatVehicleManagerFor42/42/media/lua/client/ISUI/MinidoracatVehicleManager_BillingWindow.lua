@@ -6,8 +6,9 @@
 -- 規則：畫面只顯示 server 回來的狀態（不樂觀更新）；付款逾時＝結果未知，不自動重送、不換新報價，
 -- 只提供「查詢購買結果」（唯讀讀同一筆 order）；自動續租預設關、開啟前先在確認頁同意該張租約的條款。
 -- 伺服器整合狀態（fleetSnapshot 名額數字的 economy）不是 READY 時只顯示原因、不呼叫 Economy（SP 也是）。
--- 一個商品一個視窗實例（綁定名額 ECON_PRODUCT、停車保全名額 GUARD_PRODUCT）：名額數字、標題與商品專屬文字
--- 依 BU.TEXTS，Economy 呼叫一律帶視窗的商品；兩個視窗各自保有報價、付款鎖與確認頁。
+-- 一個視窗（外殼 W.shell）加分頁列，每個商品一個分頁（pane＝W 實例：綁定名額 ECON_PRODUCT、停車保全名額
+-- GUARD_PRODUCT）：名額數字、分頁標籤與商品專屬文字依 BU.TEXTS，Economy 呼叫一律帶 pane 的商品；
+-- 兩個 pane 各自保有報價、付款鎖與確認頁，切分頁不動它們。
 require "MinidoracatVehicleManager_API"
 require "MinidoracatVehicleManager_Client"
 
@@ -33,15 +34,15 @@ function BU.api()
     return nil
 end
 
--- 各商品：名額數字在車隊快照 bucket 的哪個欄位、視窗標題、大字標題、付款後台數、讀不到權益時的說明、
--- 付費設定入口（也是設定視窗標題）、視窗位置記錄名
+-- 各商品：名額數字在車隊快照 bucket 的哪個欄位、分頁標籤、大字標題、付款後台數、讀不到權益時的說明、
+-- 付費設定入口（也是設定視窗標題）
 BU.TEXTS = {
     [MVM.ECON_PRODUCT] = { counts = "quota", title = "IGUI_MVM_SlotsTitle", headline = "IGUI_MVM_Slots_Headline",
         after = "IGUI_MVM_Slots_SheetAfter", unavailable = "IGUI_MVM_Slots_Unavailable",
-        admin = "IGUI_MVM_Btn_PaidSettings", layout = "MinidoracatVehicleManagerSlots" },
+        admin = "IGUI_MVM_Btn_PaidSettings" },
     [MVM.GUARD_PRODUCT] = { counts = "guard", title = "IGUI_MVM_GuardSlotsTitle", headline = "IGUI_MVM_Slots_GuardHeadline",
         after = "IGUI_MVM_Slots_GuardSheetAfter", unavailable = "IGUI_MVM_Slots_GuardUnavailable",
-        admin = "IGUI_MVM_Btn_PaidGuardSettings", layout = "MinidoracatVehicleManagerGuardSlots" },
+        admin = "IGUI_MVM_Btn_PaidGuardSettings" },
 }
 
 local BLOCKERS = { OFF = "IGUI_MVM_Slots_SP", ABSENT = "IGUI_MVM_Slots_Absent", UNSUPPORTED = "IGUI_MVM_Slots_Unsupported",
@@ -497,30 +498,42 @@ function W:checkbox(label, onChange)
     return box
 end
 
-function W.new(product)
-    local self = setmetatable({ product = product, lines = {}, placed = {}, fills = {}, controls = {}, rows = {}, focusList = {},
-        focusPool = {}, dirty = true, scroll = 0, contentH = 0, innerW = 0 }, W)
-    local texts = BU.TEXTS[product]
+local PRODUCTS = { MVM.ECON_PRODUCT, MVM.GUARD_PRODUCT }
+
+-- 外殼：視窗＋分頁列；pane 的 body 從分頁列下方起算。鍵盤／手把目標＝分頁列＋作用中 pane 的控制項
+-- （buildFocus 把分頁列排第一）；LB／RB 切分頁；Esc 交給作用中 pane
+function W.newShell()
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     local w = math.min(520, sw - 40)
     -- autoY：視窗還在我們放的位置（玩家沒拖、沒讀回上次的位置）時，每次重排依新高度垂直置中
-    self.autoY = math.floor((sh - 200) / 2)
-    self.win = UI.Window.new({ x = math.floor((sw - w) / 2), y = self.autoY, width = w, height = 200,
-        title = getText(texts.title), icon = "coins", theme = theme })
+    local shell = { autoY = math.floor((sh - 200) / 2) }
+    shell.win = UI.Window.new({ x = math.floor((sw - w) / 2), y = shell.autoY, width = w, height = 200,
+        title = getText("IGUI_MVM_Slots_WindowTitle"), icon = "coins", theme = theme })
+    local items = {}
+    for i, p in ipairs(PRODUCTS) do items[i] = { id = p, label = getText(BU.TEXTS[p].title) } end
+    local top = shell.win:contentTop()
+    shell.tabs = UI.Tabs.new({ x = PAD, y = top + GAP, items = items, selected = MVM.ECON_PRODUCT, theme = theme,
+        onSelect = function(_, id) W.activate(id) end })
+    shell.win:addChild(shell.tabs)
+    shell.bodyY = top + GAP + shell.tabs.height
+    shell.tabFocus = { kind = "button", control = shell.tabs }
+    shell.win.keyboardTargets = function() return shell.active.focusList end
+    shell.win.onEscape = function() return shell.active:escape() end
+    shell.win.onFocusShoulder = function(_, delta) return shell.tabs:selectRelative(delta) end
+    return shell
+end
+
+function W.new(product, shell)
+    local self = setmetatable({ product = product, shell = shell, win = shell.win, lines = {}, placed = {}, fills = {},
+        controls = {}, rows = {}, focusList = {}, focusPool = {}, dirty = true, scroll = 0, contentH = 0, innerW = 0 }, W)
+    local texts = BU.TEXTS[product]
     -- 鍵盤／手把目標＝排版記下的控制項，含捲出可視範圍而暫時隱藏的；描述帶 scrollOwner，
     -- Focus 落點前請 body 捲過去（Body:scrollTo），所以看不到的控制項滑鼠點不到、鍵盤仍走得到
-    self.win.keyboardTargets = function() return self.focusList end
-    -- Esc／手把 B：在確認頁回總覽；在總覽交回框架（手把 B 關窗）
-    self.win.onEscape = function()
-        if self.sheet == nil then return false end
-        self:closeSheet()
-        return true
-    end
-    local top = self.win:contentTop()
-    local body = Body:new(0, top, w, 100)
+    local body = Body:new(0, shell.bodyY, self.win.width, 100)
     body.background = false
     body.slots = self
     body:initialise()
+    body:setVisible(false)
     self.win:addChild(body)
     self.body = body
     self.ch = fontH(FS) + 10
@@ -541,6 +554,13 @@ function W.new(product)
     self.less._focusGroup, self.more._focusGroup = "qty", "qty"
     self.btnCancel._focusGroup, self.btnPay._focusGroup = "acts", "acts"
     return self
+end
+
+-- Esc／手把 B：在確認頁回總覽；在總覽交回框架（手把 B 關窗）
+function W:escape()
+    if self.sheet == nil then return false end
+    self:closeSheet()
+    return true
 end
 
 function W:adopt(c)
@@ -693,7 +713,8 @@ end
 -- control＝組內第一個可用的控制項，給 Focus 的 scrollOwner 捲動用；描述 table 重用（Focus 每幀讀）
 function W:buildFocus()
     local list, pool, placed = self.focusList, self.focusPool, self.placed
-    local n, i = 0, 1
+    local n, i = 1, 1
+    list[1] = self.shell.tabFocus
     while i <= #placed do
         local group = placed[i]._focusGroup
         n = n + 1
@@ -721,6 +742,10 @@ end
 -- 資料換了（Economy 快取的權益、車隊快照的名額、管理員清單）才重排；剩餘時間每分鐘重算一次
 function W:tick()
     local b, q = counts(self)
+    -- 防破壞分頁只在停車保全走付費名額時出現；藏起來時正開著就切回綁定名額
+    local guard = MVM.guardModeFor(b) == MVM.GUARD.SLOTS
+    self.shell.tabs:setItemVisible(MVM.GUARD_PRODUCT, guard)
+    if not guard and self.product == MVM.GUARD_PRODUCT then return W.activate(MVM.ECON_PRODUCT) end
     local E = BU.api()
     local env = E and self.live and E.getState(SRC, self.product) or nil
     if self.dirty or env ~= self.env or q ~= self.quota or (b and b.admin) ~= self.admin
@@ -763,15 +788,16 @@ function W:layout()
         self:layoutOverview(E, env, q, blocker)
     end
 
-    local top = self.win:contentTop()
+    -- 只有作用中的 pane 會排版（另一個 pane 的 body 隱藏、不 tick），視窗高度跟著它
+    local top, shell = self.shell.bodyY, self.shell
     local sh = getCore():getScreenHeight()
     self.contentH = self.y + PAD
     local h = math.min(self.contentH, sh - top - 20)
     self.body:setHeight(h)
     self.win:setHeight(top + h)
-    if self.win:getY() == self.autoY then
-        self.autoY = math.floor((sh - top - h) / 2)
-        self.win:setY(self.autoY)
+    if self.win:getY() == shell.autoY then
+        shell.autoY = math.floor((sh - top - h) / 2)
+        self.win:setY(shell.autoY)
     end
     self:buildFocus()
     self:setScroll(self.scroll)
@@ -787,12 +813,17 @@ function W:status()
     end
 end
 
--- 總覽：可綁定台數（大字）、分項、買斷／租用、我的租約、錢包、頁尾按鈕
+-- 總覽：（付款結果未知時）查詢購買結果置頂、可綁定台數（大字）、分項、錢包、買斷／租用、我的租約、頁尾按鈕
 function W:layoutOverview(E, env, q, blocker)
+    if self.live and self.order ~= nil then
+        self.btnCheck:setEnabled(self.busy == nil)
+        self:placeRow({ self.btnCheck })
+    end
     if q then
         self:addText(getText(BU.TEXTS[self.product].headline, q.total or 0, q.used or 0), "text", FL)
         self:addText(getText("IGUI_MVM_Slots_Breakdown", q.base or 0, q.permanent or 0, q.rental or 0), "textMuted")
     end
+    if not blocker and env.ok ~= false then self:wallet(E, tbl(env.plan), env) end
     self.y = self.y + GAP
     if blocker then
         local loading = blocker == "IGUI_MVM_Loading" or blocker == "IGUI_MVM_Slots_LoadingPrices"
@@ -808,12 +839,7 @@ function W:layoutOverview(E, env, q, blocker)
     end
     self.y = self.y + GAP
     self:status()
-    local tail = {}
-    if self.live and self.order ~= nil then
-        self.btnCheck:setEnabled(self.busy == nil)
-        tail[#tail + 1] = self.btnCheck
-    end
-    tail[#tail + 1] = self.btnRefresh
+    local tail = { self.btnRefresh }
     if self.admin ~= nil then tail[#tail + 1] = self.btnAdmin end
     self:placeRow(tail)
 end
@@ -859,8 +885,10 @@ function W:layoutOffer(E, env)
         local now = getTimestampMs()
         for i, r in ipairs(rentals) do self:layoutCard(i, r, env, E, now, canBuy) end
     end
+end
 
-    -- 錢包：方案用到的幣別各一筆
+-- 錢包：方案用到的幣別各一筆
+function W:wallet(E, plan, env)
     local parts, ids = {}, { plan.rentalCurrency }
     if plan.permanentEnabled and plan.permanentCurrency ~= plan.rentalCurrency then
         table.insert(ids, 1, plan.permanentCurrency)
@@ -868,13 +896,11 @@ function W:layoutOffer(E, env)
     for _, id in ipairs(ids) do
         parts[#parts + 1] = getText("IGUI_MVM_Slots_Wallet", BU.currencyName(E, id), BU.balance(env, id))
     end
-    if #parts > 0 then
-        self.y = self.y + GAP
-        self:addText(table.concat(parts, getText("IGUI_MVM_Sep"), 1, #parts), "textMuted")
-    end
+    if #parts > 0 then self:addText(table.concat(parts, getText("IGUI_MVM_Sep"), 1, #parts), "textMuted") end
 end
 
--- 一張租約卡片：「N 個名額 · 剩 X」＋續租＋自動續租一列；要玩家同意新條款時多一行（金色＋同意鈕）
+-- 一張租約卡片：「N 個名額 · 剩 X」（寬限中金色）＋續租＋自動續租一列、每期金額一行；
+-- 要玩家同意新條款時多一行（金色＋同意鈕）
 function W:layoutCard(i, r, env, E, now, canBuy)
     local plan, ent = tbl(env.plan), tbl(env.entitlement)
     local qn = r.quantity or 0
@@ -886,7 +912,7 @@ function W:layoutCard(i, r, env, E, now, canBuy)
     else
         local grace = BU.leftText(r.graceUntil, now)
         text = grace and getText("IGUI_MVM_Slots_CardGrace", qn, grace) or getText("IGUI_MVM_Slots_CardExpired", qn)
-        if grace == nil then token = "textMuted" end
+        token = grace and "accent" or "textMuted"
     end
     local row = self:rentalRow(i)
     row.renew.internal, row.auto.internal, row.agree.internal = r.id, r.id, r.id
@@ -902,6 +928,8 @@ function W:layoutCard(i, r, env, E, now, canBuy)
     end
     local x0, right = PAD + CARD_PAD, PAD + self.innerW - CARD_PAD
     self:sideRow(text, token, ctrls, x0, right)
+    self:addText(getText("IGUI_MVM_Slots_CardEach", plan.rentalDays or 0,
+        BU.money(E, (plan.rentalPrice or 0) * qn, plan.rentalCurrency)), "textMuted", FS, x0, right - x0)
     if BU.needsConsent(plan, r) then
         row.agree:setEnabled(self.live and self.busy == nil)
         self:sideRow(BU.termsText(E, plan, r.autoTerms, qn), "accent", { row.agree }, x0, right)
@@ -1243,21 +1271,39 @@ function W:onAdmin()
     end
 end
 
--- product 省略＝綁定名額。每個商品各一個視窗，開另一個商品不動這個視窗的報價、付款鎖與確認頁；
--- instance＝最後開的視窗
+-- 切到某商品的分頁：只換顯示的 pane（新的那個下一幀重排），不動任何 pane 的報價、付款鎖、確認頁與訊息。
+-- instance＝作用中的 pane
+function W.activate(product)
+    local shell, w = W.shell, W.instances[product]
+    local old = shell.active
+    if old ~= w then
+        if old then
+            stopDrag(old.body)
+            old.body:setVisible(false)
+        end
+        w.body:setVisible(true)
+        shell.active, w.dirty = w, true
+    end
+    shell.tabs:setSelected(product, true)
+    W.instance = w
+end
+
+-- product 省略＝綁定名額。第一次開建外殼與兩個 pane；再開「同一個」作用中的 pane 才回總覽並重新載入，
+-- 開另一個商品只切分頁
 function W.open(product)
     product = product or MVM.ECON_PRODUCT
-    local w = W.instances[product]
-    if w == nil then
-        w = W.new(product)
-        w.win:addToUIManager()
-        ISLayoutManager.RegisterWindow(BU.TEXTS[product].layout, w.win, w.win)
-        W.instances[product] = w
+    local shell = W.shell
+    if shell == nil then
+        shell = W.newShell()
+        W.shell = shell
+        for _, p in ipairs(PRODUCTS) do W.instances[p] = W.new(p, shell) end
+        shell.win:addToUIManager()
+        ISLayoutManager.RegisterWindow(LAYOUT, shell.win, shell.win)
     end
-    W.instance = w
-    stopDrag(w.body)
-    w.win:setVisible(true)
-    w.win:bringToTop()
-    w.requested, w.dirty, w.sheet = false, true, nil
+    local w = W.instances[product]
+    if shell.active == w then w.requested, w.dirty, w.sheet = false, true, nil end
+    W.activate(product)
+    shell.win:setVisible(true)
+    shell.win:bringToTop()
     return w
 end

@@ -3617,6 +3617,39 @@ end
 MVM.PaidSlotsWindow = savedPaid
 MinidoracatUI.v1.API_REVISION = 7
 local w = setmetatable({ live = true, env = { ok = true, entitlement = {}, plan = {} } }, MVM.BillingWindow)
+do -- 名額合窗：開另一個商品只切分頁，原 pane 的確認頁、付款鎖、處理中與訊息留著；再開同一個作用中的 pane 才回總覽
+    local BW = MVM.BillingWindow
+    local function pane(product)
+        return setmetatable({ product = product, body = { setVisible = function(b, v) b.shown = v end } }, BW)
+    end
+    local econ, guard = pane(MVM.ECON_PRODUCT), pane(MVM.GUARD_PRODUCT)
+    econ.body.shown = true
+    local selected, hidden
+    local shell = { active = econ, win = { setVisible = function() end, bringToTop = function() end },
+        tabs = { setSelected = function(_, id) selected = id end,
+            setItemVisible = function(_, id, v) if id == MVM.GUARD_PRODUCT then hidden = not v end end } }
+    econ.shell, guard.shell = shell, shell
+    local saved = { BW.shell, BW.instances, BW.instance, BW.new, MVM.guardModeFor }
+    BW.shell, BW.instances = shell, { [MVM.ECON_PRODUCT] = econ, [MVM.GUARD_PRODUCT] = guard }
+    local built = 0
+    BW.new = function() built = built + 1 end
+    econ.sheet, econ.order, econ.busy, econ.message = { kind = "rental" }, { quoteId = "q" }, "quote", "m"
+    local got = BW.open(MVM.GUARD_PRODUCT)
+    local kept = econ.sheet ~= nil and econ.order ~= nil and econ.busy == "quote" and econ.message == "m"
+    local switched = got == guard and BW.instance == guard and shell.active == guard and selected == MVM.GUARD_PRODUCT
+        and guard.body.shown == true and econ.body.shown == false
+    guard.sheet = { kind = "renew" }
+    BW.open(MVM.GUARD_PRODUCT)
+    local reopened = guard.sheet == nil and guard.requested == false
+    guard.sheet = { kind = "renew" }
+    -- 停車保全不走付費名額：防破壞分頁藏起來，正開著就切回綁定名額（確認頁照樣留著）
+    MVM.guardModeFor = function() return MVM.GUARD.OFF end
+    guard:tick()
+    local back = hidden and shell.active == econ and BW.instance == econ and guard.sheet ~= nil and econ.sheet ~= nil
+    BW.shell, BW.instances, BW.instance, BW.new, MVM.guardModeFor = saved[1], saved[2], saved[3], saved[4], saved[5]
+    check(built == 0 and kept and switched and reopened and back,
+        "名額合窗：開另一個商品只切分頁、不動原 pane 的確認頁與付款鎖；再開同一個才回總覽；防破壞分頁隱藏時切回綁定名額")
+end
 do -- 租用確認頁在窄視窗（長語言、大字級）不超出內容寬：開關標籤只放短句，每期金額另起一行換行
     local savedTM = getTextManager
     getTextManager = function()
