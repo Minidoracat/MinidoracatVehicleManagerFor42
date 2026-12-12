@@ -208,6 +208,7 @@
     "IGUI_MVM_Slots_SheetAuto": "Bu %1 slotluk kiralama her %2 günde bir, dönem başına %3 %4 karşılığında otomatik uzatılsın.",
     "IGUI_MVM_Slots_SheetAutoNote": "Kira, para birimi veya süre değişirse sen tekrar kabul edene kadar duraklatılır. İstediğin zaman kapatabilirsin.",
     "IGUI_MVM_Slots_PriceChanged": "Plan az önce değişti ve hiçbir ödeme yapılmadı. Yeni tutarı ve koşulları kontrol et, sonra öde.",
+    "IGUI_MVM_Slots_PlanUpdated": "Plan az önce değişti. Bu sayfa artık yeni tutarı ve koşulları gösteriyor. Devam etmeden önce kontrol et.",
     "IGUI_MVM_Btn_PayN": "%1 Öde",
     "IGUI_MVM_Btn_Agree": "Kabul Et",
     "IGUI_MVM_Slots_PaidDone": "Ödeme tamamlandı.",

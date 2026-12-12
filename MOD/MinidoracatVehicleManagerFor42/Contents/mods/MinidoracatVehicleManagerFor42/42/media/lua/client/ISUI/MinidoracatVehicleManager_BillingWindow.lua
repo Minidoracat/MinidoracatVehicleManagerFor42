@@ -918,8 +918,8 @@ local SHEET_TITLES = { permanent = "IGUI_MVM_Btn_BuySlots", rental = "IGUI_MVM_B
 
 function W:layoutSheet(E, env, q)
     local s, plan, ent = self.sheet, tbl(env.plan), tbl(env.entitlement)
-    -- 確認頁開著時方案變了（變更通知先到）：畫面已換成新條件，提示玩家看過再付
-    if s.terms ~= plan.revision then s.notice, s.terms = true, plan.revision end
+    -- 確認頁開著時方案變了（變更通知先到）：畫面已換成新條件，提示玩家看過再繼續。報價不符的「沒有付款」提示優先
+    if s.terms ~= plan.revision then s.notice, s.terms = s.notice or "plan", plan.revision end
     self:addText(getText(SHEET_TITLES[s.kind]), "text", FM)
     self.y = self.y + GAP
     if s.kind == "permanent" or s.kind == "rental" then
@@ -964,7 +964,9 @@ function W:layoutSheet(E, env, q)
         self:addText(getText("IGUI_MVM_Slots_SheetAutoEach", amount, name), "textMuted")
         self:span({ self.sheetAuto })
     end
-    if s.notice then self:addText(getText("IGUI_MVM_Slots_PriceChanged"), "accent") end
+    if s.notice then
+        self:addText(getText(s.notice == "plan" and "IGUI_MVM_Slots_PlanUpdated" or "IGUI_MVM_Slots_PriceChanged"), "accent")
+    end
     self.y = self.y + GAP
     self:status()
     if s.kind == "auto" then

@@ -208,6 +208,7 @@
     "IGUI_MVM_Slots_SheetAuto": "这张租约（%1 个名额）每 %2 天自动续租一次，每期 %3 %4。",
     "IGUI_MVM_Slots_SheetAutoNote": "租金、币种或天数变更时会先暂停，等你重新同意；可以随时关闭。",
     "IGUI_MVM_Slots_PriceChanged": "方案刚变更，这次没有付款。请确认新的金额与条件后再付款。",
+    "IGUI_MVM_Slots_PlanUpdated": "方案刚变更，这页已换成新的金额与条件，请确认后再继续。",
     "IGUI_MVM_Btn_PayN": "付款 %1",
     "IGUI_MVM_Btn_Agree": "同意",
     "IGUI_MVM_Slots_PaidDone": "付款完成。",

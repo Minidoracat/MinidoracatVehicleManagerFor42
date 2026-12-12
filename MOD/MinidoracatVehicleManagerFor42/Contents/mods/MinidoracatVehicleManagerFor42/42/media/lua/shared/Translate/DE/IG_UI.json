@@ -208,6 +208,7 @@
     "IGUI_MVM_Slots_SheetAuto": "Diesen Mietvertrag über %1 Slots automatisch alle %2 Tage für %3 %4 pro Zeitraum verlängern.",
     "IGUI_MVM_Slots_SheetAutoNote": "Ändern sich Miete, Währung oder Dauer, pausiert sie, bis du erneut zustimmst. Du kannst sie jederzeit ausschalten.",
     "IGUI_MVM_Slots_PriceChanged": "Das Angebot hat sich gerade geändert und es wurde nichts bezahlt. Prüfe den neuen Betrag und die Bedingungen und bezahle dann.",
+    "IGUI_MVM_Slots_PlanUpdated": "Das Angebot hat sich gerade geändert. Diese Seite zeigt jetzt den neuen Betrag und die neuen Bedingungen. Prüfe sie, bevor du fortfährst.",
     "IGUI_MVM_Btn_PayN": "%1 bezahlen",
     "IGUI_MVM_Btn_Agree": "Annehmen",
     "IGUI_MVM_Slots_PaidDone": "Bezahlung abgeschlossen.",

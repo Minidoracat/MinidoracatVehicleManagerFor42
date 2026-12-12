@@ -208,6 +208,7 @@
     "IGUI_MVM_Slots_SheetAuto": "Automatycznie przedłużaj ten wynajem (sloty: %1) co %2 dni za %3 %4 za okres.",
     "IGUI_MVM_Slots_SheetAutoNote": "Jeśli zmieni się czynsz, waluta lub długość okresu, autoprzedłużanie wstrzyma się, dopóki ponownie nie zaakceptujesz. Możesz je wyłączyć w każdej chwili.",
     "IGUI_MVM_Slots_PriceChanged": "Oferta właśnie się zmieniła i nic nie zostało pobrane. Sprawdź nową kwotę i warunki, a potem zapłać.",
+    "IGUI_MVM_Slots_PlanUpdated": "Oferta właśnie się zmieniła. Ta strona pokazuje już nową kwotę i nowe warunki. Sprawdź je, zanim przejdziesz dalej.",
     "IGUI_MVM_Btn_PayN": "Zapłać %1",
     "IGUI_MVM_Btn_Agree": "Akceptuj",
     "IGUI_MVM_Slots_PaidDone": "Płatność zakończona.",

@@ -3517,8 +3517,9 @@ do -- 租用確認頁在窄視窗（長語言、大字級）不超出內容寬�
     local sw = setmetatable({ live = true, lines = {}, placed = {}, y = 12, innerW = 260,
         env = { ok = true, plan = PLAN, entitlement = { rentalCommitted = 3, rentals = {} },
             balances = { survivor = { available = 99999 } } },
-        sheet = { kind = "rental", qty = 1, auto = true, terms = PLAN.revision },
         less = fake(20), more = fake(20), sheetAuto = box, btnPay = fake(60), btnCancel = fake(60) }, MVM.BillingWindow)
+    sw:onRent()
+    sw.sheet.auto = true
     sw:layoutSheet(ENT, sw.env, { total = 5 })
     local right, over = 12 + 260, {}
     for _, l in ipairs(sw.lines) do
@@ -3533,11 +3534,13 @@ do -- 租用確認頁在窄視窗（長語言、大字級）不超出內容寬�
     newer.revision, newer.rentalDays = PLAN.revision + 1, 14
     sw.env.plan, sw.lines, sw.placed, sw.y = newer, {}, {}, 12
     sw:layoutSheet(ENT, sw.env, { total = 5 })
+    local told = false
+    for _, l in ipairs(sw.lines) do told = told or l.text == "IGUI_MVM_Slots_PlanUpdated" end
     getTextManager = savedTM
     check(#over == 0 and box.label == "IGUI_MVM_Slots_SheetAutoBox",
         "租用確認頁：每行文字與控制項都在內容寬內；到期自動續租開關只放短句，每期金額另起一行")
-    check(quiet and sw.sheet.notice == true and sw.sheet.terms == newer.revision,
-        "確認頁開著時方案變了（同價改天數的變更通知先到）：畫面換成新條件並提示，不會不聲不響照新條件付款")
+    check(quiet and told and sw.sheet.notice == "plan" and sw.sheet.terms == newer.revision,
+        "確認頁：正常開頁不提示；開著時方案變了（同價改天數的變更通知先到）就換成新條件並提示方案已變更（不說「沒有付款」）")
 end
 local purchaseReply, orderReply, requestedOrder, lastQuote
 local purchaseCount, quoteCount = 0, 0

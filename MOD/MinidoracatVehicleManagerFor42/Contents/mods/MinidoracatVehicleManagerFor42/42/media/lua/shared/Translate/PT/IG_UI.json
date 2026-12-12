@@ -208,6 +208,7 @@
     "IGUI_MVM_Slots_SheetAuto": "Renovar este aluguel de %1 vagas automaticamente a cada %2 dias por %3 %4 por período.",
     "IGUI_MVM_Slots_SheetAutoNote": "Se o aluguel, a moeda ou a duração mudar, ela pausa até você aceitar de novo. Você pode desligá-la a qualquer momento.",
     "IGUI_MVM_Slots_PriceChanged": "O plano acabou de mudar e nada foi pago. Confira o novo valor e as condições e depois pague.",
+    "IGUI_MVM_Slots_PlanUpdated": "O plano acabou de mudar. Esta página já mostra o novo valor e as novas condições. Confira antes de continuar.",
     "IGUI_MVM_Btn_PayN": "Pagar %1",
     "IGUI_MVM_Btn_Agree": "Aceitar",
     "IGUI_MVM_Slots_PaidDone": "Pagamento concluído.",
