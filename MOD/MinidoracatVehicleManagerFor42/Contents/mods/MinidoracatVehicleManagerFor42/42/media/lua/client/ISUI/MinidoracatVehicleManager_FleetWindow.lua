@@ -1696,8 +1696,10 @@ function Look.open(fleet, row)
     local y = L.top + 60 + PAD
     L.headings[1] = { text = getText("IGUI_MVM_Section_Icon"), y = y }
     y = y + fh + 4
+    -- 內容右緣＝捲動區內容寬（捲軸槽當右邊距，不再另留 PAD）
+    local cw = body.width
     local cell = 44
-    local perRow = math.floor((W - PAD * 2 + GAP) / (cell + GAP))
+    local perRow = math.floor((cw - PAD + GAP) / (cell + GAP))
     for i, key in ipairs(MVM.Appearance.ICONS) do
         local col, line = (i - 1) % perRow, math.floor((i - 1) / perRow)
         local b = IconCell:new(PAD + col * (cell + GAP), y + line * (cell + GAP), cell, cell)
@@ -1712,14 +1714,14 @@ function Look.open(fleet, row)
     L.headings[2] = { text = getText("IGUI_MVM_Section_Size"), y = y }
     y = y + fh + 4
     local AP = MVM.Appearance
-    L.sizeSlider = UI.Slider.new({ x = PAD, y = y, width = W - PAD * 2, min = AP.SIZE_MIN, max = AP.SIZE_MAX, step = AP.SIZE_STEP,
+    L.sizeSlider = UI.Slider.new({ x = PAD, y = y, width = cw - PAD, min = AP.SIZE_MIN, max = AP.SIZE_MAX, step = AP.SIZE_STEP,
         value = L.size, theme = theme, target = L, onChange = function(t, v) t.size = v end,
         format = function(v) return math.floor(v + 0.5) .. "%" end })
     body:addChild(L.sizeSlider)
     y = y + L.sizeSlider:getHeight() + GAP
     L.headings[3] = { text = getText("IGUI_MVM_Section_Color"), y = y }
     y = y + fh + 4
-    local picker = UI.ColorPicker.new({ x = PAD, y = y, width = W - PAD * 2, color = L.color, theme = theme, target = L,
+    local picker = UI.ColorPicker.new({ x = PAD, y = y, width = cw - PAD, color = L.color, theme = theme, target = L,
         onChange = function(t, c) t.color = c end })
     body:addChild(picker)
     L.picker = picker
