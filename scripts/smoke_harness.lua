@@ -4991,6 +4991,7 @@ ISRebuildEngine, EHRRepairHeater = { isValid = function() return true end }, { i
 ELRRepairLightbar, ELRTurnOffLightbar = { isValid = function() return true end }, { isValid = function() return true end }
 handlers.OnGameStart = handlers.OnGameStart or {}
 local nStart = #handlers.OnGameStart
+ISVehicleMenu.showRadialMenu = function() end -- 第二次載入 ClientGuards，從原版圓盤重新包
 assert(loadfile(MEDIA .. "/client/MinidoracatVehicleManager_ClientGuards.lua"))()
 -- MSW 的類別在本 MOD 之後才載入：進遊戲時補包
 MSW_ISLoadVehicle = { isValid = function() return true end }
@@ -5154,12 +5155,15 @@ do -- 右鍵「虛擬鑰匙解鎖」只列這位玩家解得開的門：後車�
     function tv:isKeysInIgnition() return false end
     tv.parts.DoorFrontLeft.door.locked, tv.parts.EngineDoor.door.locked, tv.parts.TrunkDoor.door.locked = false, true, true
     local hook = MVM.clientMenuHooks[#MVM.clientMenuHooks]
+    local function unlockOption(v)
+        local got
+        hook(me, { addOption = function(_, _, _, _, door) got = door end }, v, MVM.clientProjection(0, v))
+        return got
+    end
     local function offered(bits, seq)
         MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt3", seq = seq, removes = {},
             upserts = { { oid = "kTrunk", role = "MEMBER", state = "ACTIVE", myBits = bits } } })
-        local got = nil
-        hook(me, { addOption = function(_, _, _, _, door) got = door end }, tv, MVM.clientProjection(0, tv))
-        return got
+        return unlockOption(tv)
     end
     local onlyLid = offered(MVM.ACTIONS.REPAIR + MVM.ACTIONS.SALVAGE, 2)
     check(offered(MVM.ACTIONS.PASSENGER + MVM.ACTIONS.DRIVE, 3) == nil and offered(MVM.ACTIONS.CARGO, 4) == tv.parts.TrunkDoor and onlyLid == nil,
@@ -5167,6 +5171,29 @@ do -- 右鍵「虛擬鑰匙解鎖」只列這位玩家解得開的門：後車�
     tv.parts.DoorFrontLeft.door.locked = true
     check(offered(MVM.ACTIONS.CARGO, 5) == tv.parts.TrunkDoor and offered(MVM.ACTIONS.PASSENGER, 6) == tv.parts.DoorFrontLeft,
         "虛擬鑰匙解鎖選項：駕駛座門也鎖著時，只有載貨跳過它列後車廂；有搭乘就列駕駛座門")
+
+    function myCar:isKeysInIgnition() return self.ignition end
+    myCar.ignition = true
+    check(unlockOption(myCar) == myCar.parts.DoorFrontLeft, "車主在車外：鑰匙留在點火孔，仍能選虛擬鑰匙解鎖")
+    me.hasKey = true
+    check(unlockOption(myCar) == nil, "車主隨身帶著鑰匙：不重複列虛擬鑰匙解鎖")
+    me.hasKey = false
+
+    local savedRadial, starts = getPlayerRadialMenu, 0
+    local radial = { isReallyVisible = function() return true end, addSlice = function(_, label)
+        if label == getText("ContextMenu_MVM_StartVirtualKey") then starts = starts + 1 end
+    end }
+    function getPlayerRadialMenu() return radial end
+    function myCar:isEngineStarted() return false end
+    function myCar:isHotwired() return false end
+    me.vehicle, myCar.seats[0] = myCar, me
+    ISVehicleMenu.showRadialMenu(me)
+    check(starts == 0, "車內點火孔已有鑰匙：不重複列虛擬鑰匙發動")
+    myCar.ignition = false
+    ISVehicleMenu.showRadialMenu(me)
+    check(starts == 1, "駕駛沒帶鑰匙且點火孔為空：列一次虛擬鑰匙發動")
+    myCar:exit(me)
+    getPlayerRadialMenu = savedRadial
 end
 -- 打到車回報（hitReport）：揮擊當下記下範圍內、自己不能拆零件的綁定車，下一個 tick 零件耐久下降才送；同一台車 2 秒一次
 function me:isLocalPlayer() return true end
