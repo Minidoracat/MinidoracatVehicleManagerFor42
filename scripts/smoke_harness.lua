@@ -116,7 +116,8 @@ function GOS.check(f)
 end
 function GOS.mode(v)
     GOS.lie = {}
-    getModStorage = v == "4223" and function() end or nil
+    -- compat-4222: 穩定後刪舊版全域檔案 API 模式，保留雙根讀取。
+    getModStorage = v == "4223" and function() return GOS.store end or nil
     checkSaveFileExists = GOS.check
 end
 GOS.mode("4222")
@@ -140,15 +141,49 @@ function getFileWriter(path, _, append)
     local buf = append and files[path] or {}
     files[path] = buf
     return { write = function(_, s) buf[#buf + 1] = s end, close = function() end } end
-function getFileReader(path)
-    local buf = files[path]
+function GOS.reader(buf)
     if buf == nil then return nil end
-    local lines = {}
-    for line in table.concat(buf):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
-    local i = 0
-    return { readLine = function() i = i + 1; return lines[i] end, close = function() end }
+    local text, pos = table.concat(buf), 1
+    return {
+        readLine = function()
+            if pos > #text then return nil end
+            local stop = text:find("\n", pos, true) or #text + 1
+            local line = text:sub(pos, stop - 1)
+            pos = stop + 1
+            return line
+        end,
+        skip = function(_, n) local k = math.min(n, #text - pos + 1); pos = pos + k; return k end,
+        read = function() local c = text:byte(pos); pos = pos + 1; return c or -1 end,
+        close = function() end }
 end
-function cacheFileExists(path) return files[path] ~= nil end -- 與 getFileReader 同一個 Lua 目錄根
+function getFileReader(path) return GOS.reader(files[path]) end
+function cacheFileExists(path) return files[path] ~= nil end
+-- 兩根分離：讀新優先、只寫新，開啟覆寫立即截斷，不會幫 append 搬資料。
+GOS.store = { disk = {} }
+function GOS.store:reader(path)
+    if self.locked == path then return nil end
+    local r = GOS.reader(self.disk[path] or files[path])
+    if r and self.interrupt == path then
+        local nextLine, seen = r.readLine, false
+        r.readLine = function() if seen then return end; seen = true; return nextLine() end
+    end
+    return r
+end
+function GOS.store:exists(path)
+    if self.unknown == path then return nil end
+    return self.disk[path] ~= nil or files[path] ~= nil
+end
+function GOS.store:writer(path, append)
+    if self.fail == path then return nil end
+    local buf = append and self.disk[path] or {}
+    self.disk[path] = buf
+    return { write = function(_, s)
+        local cut = self.cut == path or (self.sealCut == path and append)
+        buf[#buf + 1] = cut and s:sub(1, self.bytes) or s
+    end,
+        close = function() end }
+end
+function GOS.store:appender(path) return self:writer(path, true) end
 
 SandboxVars = { MinidoracatVehicleManager = { ClaimsPerPlayer = 3, MaxMembersPerVehicle = 6,
     ClaimDistance = 2.5, AllowFactionShare = true, InactivityReleaseDays = 0,
@@ -3106,6 +3141,228 @@ check(P.X.utc(0) == "1970-01-01 00:00:00 UTC" and P.X.utc(1790439302927) == "202
 end)(); -- 分號：下一個情境也是 IIFE，避免被解析成連續呼叫
 
 (function() -- 主 chunk 區域變數已滿 200：本情境用自己的函式作用域
+out("情境 P6b：跨根首寫、中斷、兩次冷啟動、匯出重送")
+local X, D, AP, N = MVM.Export, GOS.store, MVM.Appearance, MVM.Notices
+GOS.mode("4223")
+boot()
+local owner = player("filetest", 1, 1)
+local a = claim(owner, vehicle(1, 101, 5001, "Base.CarNormal", 1, 1)).oid
+local b = claim(owner, vehicle(2, 102, 5002, "Base.CarNormal", 1, 1)).oid
+local save, meta, header = GOS.snapshot(), deepcopy(gmd), "ledger\t" .. O.state().ledgerId .. "\n"
+local path, export = X.folder() .. "positions.txt", X.folder() .. "vehicles.json"
+local old = header .. a .. "\t37\t2\t0\t" .. MVM.Migration.intStr(nowMs + 10)
+local function cold()
+    nowMs = nowMs + 11000
+    boot(deepcopy(save), true); gmd = deepcopy(meta)
+    X.world, X.journalApplied, X.exportedRevision = nil, false, nil
+end
+local function readNew(k) return D.disk[k] and table.concat(D.disk[k]) end
+local function note(x)
+    local r = rec(b)
+    r.lastKnownX, r.lastKnownY, r.lastKnownZ, r.lastKnownAtMs = x, 3, 0, nowMs
+    O.bump(r); X.notePosition(r)
+end
+local function reopen(x)
+    for i = 1, 2 do
+        cold(); X.tick()
+        local content = readNew(path) or ""
+        check(content:sub(1, #header) == header and rec(a).lastKnownX == 37 and rec(b).lastKnownX == x
+            and select(2, content:gsub("\n", "")) == 3, "雙車位置與唯一表頭：第 " .. i .. " 次重開，B=" .. x)
+    end
+end
+do
+    local row = b .. "\t46\t3\t0\t" .. MVM.Migration.intStr(nowMs + 11)
+    local partial = old .. "\n" .. row:sub(1, 4)
+    files[path] = { partial }
+    files[path .. ".pending.txt"] = { "append\t" .. #old .. "\n" .. row .. "\n!complete\n" }
+    reopen(46)
+    check(table.concat(files[path]) == partial, "跨版接續舊根的半筆追加，不在新根留下無表頭殘段")
+    D.disk, D.sealCut, D.bytes = {}, path .. ".pending.txt", 0
+    cold(); X.tick()
+    check(not X.journalApplied and readNew(path) == old .. "\n" .. row .. "\n",
+        "跨根封存寫到零位元組，已核對的主檔仍完整")
+    D.sealCut = nil
+    cold(); note(48)
+    check(not X.journalApplied and readNew(path .. ".pending.txt") == "" and table.concat(files[path]) == partial,
+        "新根空副本無法與損毀區分，停寫且不刪改兩根")
+    for _, crossRoot in ipairs({ true, false }) do
+        D.disk = {}
+        if not crossRoot then
+            D.disk[path] = { partial }
+            D.disk[path .. ".pending.txt"], files[path .. ".pending.txt"] = files[path .. ".pending.txt"], nil
+        end
+        D.cut, D.bytes = path .. ".restore.txt", 5
+        cold(); X.tick()
+        check(not X.journalApplied and (readNew(path) or table.concat(files[path])) == partial,
+            "追加復原備份短寫，主檔與追加候選保持可恢復")
+        D.cut = path
+        cold(); X.tick()
+        check(not X.journalApplied and #readNew(path) == 5, "復原主檔再度中斷")
+        D.cut = nil
+        reopen(46)
+    end
+end
+for _, first in ipairs({ "note", "tick" }) do
+    D.disk, files[path] = {}, { old }
+    cold()
+    if first == "tick" then X.tick() end
+    note(48)
+    check(rec(a).lastKnownX == 37 and (readNew(path) or ""):find(b .. "\t48", 1, true)
+        and table.concat(files[path]) == old, first .. " 先到：首筆之前已回放另一台車、舊根不動")
+    reopen(48)
+    note(50)
+    D.cut, D.bytes = path, 5
+    note(52)
+    D.cut = nil
+    reopen(52)
+end
+files[path] = { header .. a .. "\t99\t9\t0\t" .. MVM.Migration.intStr(nowMs + 100) }
+reopen(52)
+for _, bytes in ipairs({ 0, #header, #((readNew(path) or ""):match("^[^\n]+\n[^\n]+\n") or "") }) do
+    cold()
+    D.cut, D.bytes = path, bytes
+    note(63)
+    D.cut = nil
+    reopen(63)
+end
+for _, append in ipairs({ false, true }) do
+    cold()
+    if append then note(64) end
+    D.cut, D.bytes = path, -2
+    note(65)
+    D.cut = nil
+    check(readNew(path):sub(-1) ~= "\n", "故障注入：檔尾缺 LF")
+    note(66)
+    reopen(66)
+end
+D.locked = path
+cold(); X.tick()
+O.setState(rec(a), "RELEASED", "TEST")
+D.locked = nil; nowMs = nowMs + 11000; X.tick()
+reopen(66)
+note(67)
+O.setState(rec(a), "RELEASED", "TEST")
+for i = 1, 258 do nowMs = nowMs + 1; note(i) end
+reopen(258)
+D.cut, D.bytes = path .. ".pending.txt", 6
+cold(); X.tick()
+check(not X.journalApplied, "寫候選途中失敗不碰主檔")
+D.cut = nil
+reopen(258)
+note(259)
+reopen(259)
+D.disk[path .. ".pending.txt"] = { "unknown" }
+cold(); X.tick()
+check(not X.journalApplied, "無法辨識的副本不可當成未提交")
+D.disk[path .. ".pending.txt"] = nil
+for _, bad in ipairs({ "", "ledger\tother\n", header .. a .. "\t..\t2\t0\t123\n", "no header\n" }) do
+    D.disk[path] = { bad }
+    cold(); X.tick(); note(70)
+    check(readNew(path) == bad and not X.journalApplied and rec(a).lastKnownX ~= 99, "壞檔、零長或異帳本不覆寫、不復活舊本")
+end
+files[path], D.disk = { old }, {}
+for _, k in ipairs({ "locked", "interrupt", "unknown" }) do
+    D[k] = path
+    if k == "unknown" then D.locked = path end
+    cold(); note(72); X.tick()
+    check(not readNew(path) and not X.journalApplied, k .. " 不是缺檔，不能寫新根")
+    D[k], D.locked = nil, nil
+end
+D.fail = path .. ".pending.txt"
+cold(); note(74)
+check(not readNew(path), "副本未落盤不動主檔")
+D.fail, D.cut, D.bytes = nil, export, 8
+nowMs = nowMs + 11000; X.tick()
+check(not X.exportedRevision and #(readNew(export) or "") == 8, "匯出半份不記成功")
+D.cut = nil
+nowMs = nowMs + 11000; X.tick()
+check(readNew(export) == X.json(X.document()) .. "\n", "相同 revision 補送完整清單")
+reopen(74)
+local ap = "MinidoracatVehicleManager/appearance.txt"
+files[ap] = { "old\t255\t0\t0\tcarVan" }
+AP._resetForTests(); AP.setMiniLabels(false); AP.set("new", AP.OWN, "carTruck", 200)
+for i = 1, 2 do
+    AP._resetForTests()
+    check(not AP.showMiniLabels() and select(2, AP.get({oid="old"})) == "carVan"
+        and select(2, AP.get({oid="new"})) == "carTruck", "舊格式偏好、新圖示與標籤重開 " .. i)
+end
+AP.reset("old"); AP.reset("new"); AP._resetForTests()
+check(not select(3, AP.get({oid="old"})), "清空最後一筆不復活舊根")
+local notify, warning = MVM.notify, nil
+MVM.notify = function(_, text) warning = text end
+for _, bad in ipairs({ "", "@miniLabels\t0\nbad", "@future\t1\nold\t255\t0\t0\tcarVan" }) do
+    D.disk[ap], warning = { bad }, nil; AP._resetForTests(); AP.setMiniLabels(true)
+    check(readNew(ap) == bad and warning == "IGUI_MVM_Failed", "外觀讀不全要提示且不得洗掉舊資料")
+end
+MVM.notify = notify
+D.disk[ap] = nil; D.locked = ap; AP._resetForTests(); AP.reset("old")
+check(not readNew(ap), "外觀開檔失敗不建檔")
+D.locked = nil; nowMs = nowMs + 11000
+check(select(2, AP.get({oid="old"})) == "carVan", "外觀首次讀不到，解除鎖定後重新載入")
+D.fail, D.locked = ap .. ".pending.txt", ap
+AP.reset("old")
+check(select(3, AP.get({oid="old"})), "外觀寫入與回讀都失敗仍保留最後已知的自訂外觀")
+D.fail, D.locked = nil, nil
+local who, key = "oldowner", "IGUI_MVM_Attack_Guarded"
+local np = N.path(who)
+files[np] = { "read\t1\t8\n7\t" .. MVM.Migration.intStr(nowMs) .. "\t" .. key .. "\tcar\tuser\t\t\t1\t0\t1\t\t\n" }
+N.add(who, {key=key, oid="car", who="user"}, false)
+D.fail = N.path("filetest") .. ".pending.txt"
+local failed = cmd(player("filetest", 1, 1), "noticesRead", { upToMs = nowMs })
+check(not failed.ok and failed.reason == "NOTICES_UNAVAILABLE", "通知存不下來時不誤報成伺服器啟動中")
+D.fail = np .. ".pending.txt"
+N.add(who, {key=key, oid="other"}, false)
+check(not N.markRead(who, nowMs) and select(2, N.list(who)) == 1, "已讀存檔故障不假成功")
+D.fail = nil; nowMs = nowMs + 11000; fire("OnTickEvenPaused")
+local watermark = nowMs
+D.cut, D.bytes = np, 5
+check(N.markRead(who, watermark) and select(2, N.list(who)) == watermark, "完整已讀候選落盤後，主檔短寫也不倒退")
+D.cut = nil
+for i = 1, 2 do
+    N.cache[who] = nil
+    local list, at = N.list(who)
+    check(#list == 2 and list[1].c == 2 and list[2].id == 8 and at == watermark, "通知重送、合併與水位保留 " .. i)
+end
+for bytes = 0, 1 do
+    nowMs = nowMs + 20
+    D.sealCut, D.bytes = np .. ".pending.txt", bytes
+    check(N.markRead(who, nowMs), "已讀候選完整，收尾只寫 " .. bytes .. " 位元組")
+    D.sealCut, N.cache[who] = nil, nil
+    local list, at = N.list(who)
+    check(#list == 2 and at == nowMs, "標記中斷後冷開仍能取回已確認水位")
+end
+N.cache[who], D.locked = nil, np
+rec(a).customName = "黃車"
+local at = nowMs
+N.add(who, {key=key, oid=a, who="absent"}, false)
+rec(a).customName = "changed"
+D.locked = nil; nowMs = nowMs + 11000; fire("OnTickEvenPaused")
+N.cache[who] = nil
+local restored = N.list(who)
+check(#restored == 3 and restored[3].id == 9 and restored[3].name == "黃車" and restored[3].t == at,
+    "首讀暫時失敗：復原後才配 id，保留離線事件時間與當時車名")
+local raw = readNew(np):sub(1, -2)
+MVM.Files.stage(np, raw, nil)
+D.disk[np] = { raw:sub(1, raw:find("黃", 1, true) - 1) .. utf8.char(0xfffd) }
+N.cache[who] = nil
+check(N.list(who)[3].name == "黃車" and readNew(np) == raw .. "\n", "Java 讀到半個 UTF-8 字元時從完整候選復原")
+rec(a).customName = "車" .. utf8.char(65533) .. "%EF"
+N.add(who, {key=key, oid=a, who="literal"}, false)
+N.cache[who] = nil
+check(N.list(who)[4].name == rec(a).customName, "字面替代字元與百分比跳脫都能讀回")
+D.disk[np] = { (readNew(np):gsub("literal", "old" .. utf8.char(65533))) }
+N.cache[who] = nil
+check(N.list(who)[4].who == "old" .. utf8.char(65533), "舊格式允許帳號其中一字是字面替代字元")
+for _, bad in ipairs({ "", "read\t0\t2\n1\tbroken", "bad header\n" }) do
+    N.cache[who], D.disk[np] = nil, { bad }
+    check(not N.add(who, {key=key}, false) and readNew(np) == bad, "通知無法確認歷史時不重配 id")
+end
+files[ap], files[np], files[path], D.disk = nil, nil, nil, {}
+AP._resetForTests()
+GOS.mode("4222")
+end)();
+
+(function()
 out("情境 P7：週期工作只替需要的人解身分、匯出沿用排序（行為與逐人解身分、整份重排相同）")
 local TK, X = MVM.Tracking, MVM.Export
 boot()
@@ -4162,6 +4419,7 @@ check(F.plan.rentalPrice == 300 and F.plan.rentalEnabled == true and F.opts.orig
     and F.opts.reason == 'spring "sale" A' .. utf8.char(0x590F) and C.status.state == "ok" and C.status.source == "file"
     and C.status.revision == 1,
     "改檔：5 秒輪詢讀到 → setPlan(origin=file、actor=file、reason=檔內 reason，含跳脫字元與 Python 預設的非 ASCII \\u 跳脫）")
+-- compat-4222: 穩定後刪舊版路徑斷言，保留雙產品私有根驗收。
 check(F.source.file == "Zomboid/Lua/" .. CFG and F.source.problem == nil and not F.sourceRejected, "setPlanSource：設定檔路徑、沒有錯誤")
 local function isProblem(p, key, field, ref)
     return type(p) == "table" and p.key == key and p.field == field and p.ref == ref
@@ -4305,6 +4563,7 @@ check(cmd(PL, "adminPaidSlots", { op = "GET" }).reason == "NOT_ADMIN", "非管�
 local g = cmd(AD, "adminPaidSlots", { op = "GET" })
 local nk = 0
 for _ in pairs(g.plan) do nk = nk + 1 end
+-- compat-4222: 穩定後刪 GET 的 Lua 根條件，保留方案與 revision。
 check(g.ok and g.economy == "READY" and nk == 12 and g.plan.rentalPrice == 280 and g.revision == F.rev and #g.currencies == 2
     and g.file == "Zomboid/Lua/" .. CFG and g.status.state == "ok" and g.lastChange.origin == "file" and g.lastChange.actor == "file",
     "GET：12 欄方案、revision、幣別、設定檔路徑、狀態、最後修改")
@@ -4416,11 +4675,15 @@ getFileWriter = function(path, ...)
 end
 local fe = cmd(AD, "adminPaidSlots", { op = "SET", values = vals({ permanentEnabled = true, permanentPrice = 900 }),
     expectedRevision = F.rev, reason = "cheaper" })
-getFileWriter = realW
 poll()
 check(fe.ok and fe.fileError == "write_failed" and F.plan.permanentPrice == 900 and C.status.state == "error"
     and C.status.error == "write_failed" and text(STATUS):find('"error": "write_failed"', 1, true),
     "寫回失敗：方案已生效、回 fileError、狀態檔顯示，舊檔不會在下次輪詢蓋回")
+getFileWriter = realW
+local applied = F.calls
+poll()
+check(F.calls == applied and C.status.state == "ok" and PS.parse(text(CFG)).permanentPrice == 900,
+    "寫回恢復：補檔但不重送 setPlan")
 
 -- 舊版 Economy（沒有 setPlan）：UNSUPPORTED，開機寫一次 economy_unavailable，不建也不讀設定檔
 CAPS.setPlan = nil
@@ -8030,15 +8293,21 @@ MinidoracatEconomy = { CURRENCIES = { survivor = {} }, v1 = { API_MAJOR = 1, API
             end,
             getPlan = function(product)
                 if PLANS[product] == nil then return { ok = false, error = "unknown_product" } end
+                if H.fail == "get" then error("getPlan") end
                 local p = copy(PLANS[product])
-                p.revision = REV[product]
+                p.revision, p.provisional = REV[product], H.provisional
                 return { ok = true, plan = p }
             end,
             setPlan = function(product, values, opts)
                 if PLANS[product] == nil then return { ok = false, error = "unknown_product" } end
                 CALLS[product] = CALLS[product] + 1
+                if H.fail == "exception" then error("setPlan") end
+                if H.fail == "invalid_response" then return nil end
+                local same = true
+                for k, v in pairs(values) do if v ~= PLANS[product][k] then same = false end end
+                if same and not H.provisional then return { ok = true, updated = false, revision = REV[product], changed = {} } end
                 if opts.expectedRevision ~= nil and opts.expectedRevision ~= REV[product] then return { ok = false, error = "stale_revision" } end
-                PLANS[product], REV[product] = copy(values), REV[product] + 1
+                PLANS[product], REV[product], H.provisional = copy(values), REV[product] + 1, nil
                 return { ok = true, updated = true, revision = REV[product], changed = { "rentalEnabled" } }
             end,
             setPlanSource = function() return { ok = true } end }
@@ -8115,6 +8384,7 @@ check(text(CF) and text(GF) and PS.of[GP].status.source == "created" and PS.of[M
     "兩個產品各建一份設定檔與狀態")
 local AD, PL = player("g6adm", 1, 1, { admin = true }), player("g6pl", 1, 1)
 local gg, gc = cmd(AD, "adminPaidSlots", { op = "GET", product = GP }), cmd(AD, "adminPaidSlots", { op = "GET" })
+-- compat-4222: 穩定後刪此舊版路徑斷言，保留新版。
 check(gg.ok and gg.product == GP and gg.file == "Zomboid/Lua/" .. GF and gg.plan.rentalEnabled == false and gc.product == MVM.ECON_PRODUCT
     and gc.file == "Zomboid/Lua/" .. CF, "GET：product 省略＝綁定名額；guard_slot 回自己的檔案")
 check(cmd(PL, "adminPaidSlots", { op = "GET", product = GP }).reason == "NOT_ADMIN", "非管理員：NOT_ADMIN")
@@ -8136,6 +8406,126 @@ nowMs = nowMs + PS.POLL_MS
 fire("OnTickEvenPaused")
 check(CALLS[GP] == g0 + 1 and PLANS[GP].rentalPrice == 300 and PLANS[MVM.ECON_PRODUCT].rentalPrice == 250 and PS.of[GP].status.source == "file",
     "外部改 guard-slots.json：輪詢送保全產品的 setPlan")
+GOS.mode("4223")
+local D, CP = GOS.store, MVM.ECON_PRODUCT
+local root = "Zomboid/mod_storage/minidoracatvehiclemanagerfor42/"
+local delivered, attempts = {}, 0
+E.src.setPlanSource = function(product, source)
+    if #source.file > 160 then return {ok=false} end
+    if product == GP then attempts = attempts + 1; if attempts == 1 then return { ok = false } end end
+    delivered[product] = source.file
+    return {ok=true}
+end
+local before = text(GF)
+D.disk[GF] = { (before:gsub('"price": 300', '"price": 375')) }
+D.cut, D.bytes = X.folder() .. "paid-slots.status.json", 3
+PS.start(); PS.poll(CP); PS.poll(GP)
+local c1, g1 = CALLS[CP], CALLS[GP]
+check(PLANS[GP].rentalPrice == 375 and PLANS[CP].rentalPrice == 250 and text(GF) == before and not delivered[GP],
+    "新版：同名用新根、另一產品仍讀舊根")
+local status = D.cut; D.cut = nil
+PS.poll(CP); PS.poll(GP)
+check(CALLS[CP] == c1 and CALLS[GP] == g1 and delivered[CP] == root .. CF and delivered[GP] == root .. GF
+    and table.concat(D.disk[status]):find('"state": "ok"', 1, true), "狀態與來源各自補送，不再套價")
+for _, product in ipairs(MVM.PRODUCTS) do
+    local path = PS.path(product)
+    local get = PS.admin("adm", { op="GET", product=product })
+    local ask = { op="SET", product=product, expectedRevision=get.revision, reason="file test", values=copy(get.plan) }
+    ask.values.rentalPrice = 460
+    D.locked = path
+    check(get.file == root .. path and not PS.admin("adm", ask).ok and REV[product] == get.revision, "路徑正確，讀取受阻不得 SET")
+    D.locked, D.fail = nil, path
+    local first = PS.admin("adm", ask)
+    check(first.ok and first.fileError == "write_failed" and REV[product] == get.revision + 1,
+        "解鎖後同內容不升版，管理員可套用；主檔開啟失敗留下已核准的候選")
+    D.fail, D.locked = nil, path
+    local sent = CALLS[product]
+    PS.poll(product)
+    D.locked = path .. ".pending.txt"
+    PS.start(); PS.poll(product)
+    check(CALLS[product] == sent and PLANS[product].rentalPrice == 460 and PS.of[product].status.state == "error",
+        "寫回失敗後主檔受阻、重開又讀不到候選，不能套回舊價")
+    D.locked = nil
+    PS.poll(product)
+    check(PLANS[product].rentalPrice == 460 and table.concat(D.disk[path]):find("460", 1, true)
+        and PS.admin("adm", ask).revision == first.revision, "重啟後只補寫新根，同價重送不升版")
+    ask.expectedRevision = REV[product]
+    D.locked = path
+    PS.poll(product)
+    local external = copy(ask.values)
+    external.rentalPrice = 465
+    D.disk[path] = { PS.encode(external) .. "\n" }
+    D.locked = nil
+    check(PS.admin("adm", ask).reason == "STALE_REVISION" and PLANS[product].rentalPrice == 465,
+        "鎖定期間改價，恢復可讀先處理外部修改並拒絕舊版本")
+    D.disk[path] = { PS.encode(ask.values) .. "\n" }
+    for _, why in ipairs({ "exception", "invalid_response" }) do
+        H.fail = why
+        PS.poll(product)
+        check(PS.of[product].status.error == why and PLANS[product].rentalPrice == 465, "方案呼叫失敗不可保留成功狀態：" .. why)
+    end
+    H.fail = nil
+    PS.poll(product)
+    check(PS.of[product].status.state == "ok" and PLANS[product].rentalPrice == 460, "恢復後補送未確認的檔案方案")
+    for i = 1, 2 do PS.start(); PS.poll(product); check(PLANS[product].rentalPrice == 460, "兩次重開不復活舊價") end
+    ask.expectedRevision, ask.values.rentalPrice = REV[product], 470
+    D.fail = path .. ".pending.txt"
+    check(not PS.admin("adm", ask).ok and PLANS[product].rentalPrice == 460, "候選寫不進去不能先改價")
+    D.fail, D.cut, D.bytes = nil, path, 7
+    check(PS.admin("adm", ask).fileError == "write_failed" and PLANS[product].rentalPrice == 470, "核准後寫回截斷")
+    local calls = CALLS[product]
+    D.cut = nil
+    PS.start(); PS.poll(product)
+    check(CALLS[product] == calls and PS.parse(table.concat(D.disk[path])).rentalPrice == 470, "中斷重開：只補回已核准的方案")
+    local saved = table.concat(D.disk[path])
+    ask.values.rentalPrice = 480
+    MVM.Files.stage(path, PS.encode(ask.values), saved:sub(1, -2))
+    PS.start(); PS.poll(product)
+    check(PLANS[product].rentalPrice == 470 and table.concat(D.disk[path]) == saved and CALLS[product] == calls
+        and PS.of[product].status.state == "error", "未核准的候選不能當已套用，分歧停寫")
+    D.disk[path .. ".pending.txt"] = nil
+    D.disk[path] = { "" }; PS.poll(product)
+    check(PS.of[product].status.error == "invalid_json" and PLANS[product].rentalPrice == 470, "零長新檔不退回舊價")
+end
+do
+    local path = PS.path(CP)
+    D.disk[path], files[path], H.fail = nil, nil, "get"
+    PS.poll(CP)
+    check(PS.of[CP].status.error == "exception" and not D.disk[path], "缺檔取得現價失敗不沿用成功狀態")
+    H.fail = nil
+    for _, cut in ipairs({ false, true }) do
+        local rev = REV[CP]
+        D.disk[path], H.provisional, D.cut, D.bytes = nil, true, cut and path or nil, 5
+        check(not PS.poll(CP) and D.disk[path] and not PS.of[CP].lastText, "初建暫定方案要先讀回，不能直接核准修改")
+        D.cut = nil
+        PS.start()
+        check(PS.poll(CP) and not H.provisional and PS.of[CP].status.source == "file" and REV[CP] == rev + 1,
+            "暫定方案正常或短寫復原都走 setPlan：" .. tostring(cut))
+    end
+    local reason = "test" .. utf8.char(65533)
+    local text = PS.encode(PLANS[CP], reason)
+    check(not text:find(utf8.char(65533), 1, true) and select(2, PS.parse(text)) == reason, "改價原因的字面替代字元可往返")
+    H.provisional = true
+    MVM.Files.stage(path, text, MVM.Files.read(path))
+    PS.start()
+    check(not PS.poll(CP) and H.provisional and PS.of[CP].status.state == "error", "管理員候選與暫定同值，不得自動認作核准")
+    H.provisional, D.disk[path .. ".pending.txt"] = nil, nil
+end
+do
+    local publish, rejected = E.src.setPlanSource, 0
+    E.src.setPlanSource = function() rejected = rejected + 1; return {ok=false, error="invalid_args", field="file"} end
+    PS.start(); PS.poll(CP); PS.poll(CP)
+    check(rejected == 1, "來源欄位遭明確拒絕，不重送不變的錯誤內容")
+    E.src.setPlanSource = publish
+end
+local serverName = getServerName
+getServerName = function() return string.rep("x", 70) end
+PS.start(); PS.poll(CP); PS.poll(GP)
+check(delivered[CP] == PS.path(CP) and delivered[GP] == PS.path(GP) and PS.displayPath(CP) == root .. PS.path(CP),
+    "長服名不超出 Economy 來源欄，設定視窗仍顯示完整路徑")
+getServerName = serverName
+D.disk = {}
+GOS.mode("4222")
 MinidoracatEconomy = nil
 E.init()
 SB.ParkedGuard = MVM.GUARD.ALL

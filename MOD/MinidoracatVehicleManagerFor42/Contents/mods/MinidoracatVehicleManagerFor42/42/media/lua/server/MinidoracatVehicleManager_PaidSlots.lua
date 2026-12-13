@@ -1,13 +1,13 @@
--- 付費名額方案（Economy 選用整合）。方案歸 VM：每個產品一份設定檔，唯一來源是伺服器 Lua 目錄的
+-- 付費名額方案（Economy 選用整合）。每個產品一份設定檔，來源是伺服器的 MOD 資料目錄
 -- MinidoracatVehicleManager/<伺服器名>/ 下的 paid-slots.json（綁定名額）與 guard-slots.json（停車保全名額），
 -- Economy 只存目前生效的一份（setPlan）。兩份檔各自輪詢、各自記處理狀態與狀態檔（PS.of[產品]）。
 -- 1. Economy READY 後每 POLL_MS 讀一次；文字跟上次處理過的相同就跳過，不同就解析 → setPlan(origin=file) → 狀態檔 → setPlanSource。
---    not_ready 不記為已處理（下輪再試）；其他錯誤記為已處理（同一份壞內容不每 5 秒重報）。
+--    未就緒、呼叫中斷或回應無效會重試；同一份有格式錯誤的內容不每 5 秒重報。
 --    設定檔沒有人可以確認，照存；這次暫停／恢復了幾張自動續租寫進 log 與狀態檔（Economy previewPlan 契約第 5 點）。
 -- 2. 檔案不存在：用 Economy 目前生效的方案寫一份（新伺服器＝E.DEFAULTS，兩種販售都關閉）。
 --    存在但讀不到：狀態 unreadable，方案不動、不覆寫。
 -- 3. 管理員在遊戲內套用（adminPaidSlots SET，product 省略＝綁定名額）前先處理一次該產品的檔案（外部剛改的內容不被蓋掉），
---    成功後寫回這份檔，寫入的文字記為已處理；寫不進去時回 fileError，方案已在 Economy 生效，但重啟後會用檔案的舊值。
+--    先保存候選，再交 Economy 驗證。成功才寫回設定檔；中斷後只補寫與生效方案完全相符的候選，不套回舊價。
 --    設定視窗送出前先 PREVIEW 試算會暫停幾張自動續租（Economy 有 previewPlan 時）；確認框一律要填原因，大於 0 時先寫張數、確認鈕改紅色。
 -- 4. <檔名>.status.json：每次處理後整份覆寫；外部程式或 AI 改檔後讀它就知道結果。
 -- Economy 不在或不支援：開機寫一次 economy_unavailable，不建也不讀設定檔。數值範圍由 Economy 驗證，這裡只驗 JSON 形狀與型別。
@@ -16,7 +16,7 @@ require "MinidoracatVehicleManager_Economy"
 require "MinidoracatVehicleManager_Export"
 
 local MVM = MinidoracatVehicleManager
-local O, E, X = MVM.Own, MVM.Econ, MVM.Export
+local O, E, X, F = MVM.Own, MVM.Econ, MVM.Export, MVM.Files
 -- 每個產品的設定檔名（不含 .json）與輪詢狀態：lastText＝上次處理過的文字、status＝最後一次狀態
 local PS = { lastPollMs = 0, of = {
     [MVM.ECON_PRODUCT] = { name = "paid-slots" },
@@ -170,43 +170,12 @@ function PS.encode(values, reason)
     local doc = { __order = { "buy", "rent", "reason" }, buy = { __order = ORDER.buy }, rent = { __order = ORDER.rent },
         reason = reason }
     for _, f in ipairs(FIELDS) do doc[f[1]][f[2]] = values[f[3]] end
-    return X.json(doc)
+    return (X.json(doc):gsub(F.REPLACEMENT, "\\ufffd"))
 end
 
 -- ----------------------------------------------------------------- files ---
 function PS.path(product) return X.folder() .. PS.of[product or MVM.ECON_PRODUCT].name .. ".json" end
-function PS.displayPath(product) return "Zomboid/Lua/" .. PS.path(product) end
-
--- readLine 去掉行尾（含 \r）：比對用的文字一律以 \n 接回、不含最後換行。
--- 回 text，或 nil 與 "missing"／"unreadable"：getFileReader 把開檔的 IOException 吞掉回 nil（LuaManager.java:5923-5934），
--- 要用同一個 Lua 目錄根的 cacheFileExists（:5568-5576）分辨，讀不到的檔不能當成不存在而覆寫
-local function readText(path)
-    local ok, r = pcall(getFileReader, path, false)
-    if not ok or r == nil then
-        local checked, exists = pcall(cacheFileExists, path)
-        if checked and not exists then return nil, "missing" end
-        return nil, "unreadable"
-    end
-    local lines = {}
-    while true do
-        local line = r:readLine()
-        if line == nil then break end
-        lines[#lines + 1] = line
-    end
-    r:close()
-    return table.concat(lines, "\n")
-end
-
--- getFileWriter 底下的 PrintWriter 吞 I/O 錯誤：close 後讀回比對才算寫成功
-local function writeText(path, text)
-    local ok = pcall(function()
-        local w = getFileWriter(path, true, false)
-        if w == nil then error("no writer") end
-        w:write(text .. "\n")
-        w:close()
-    end)
-    return ok and readText(path) == text
-end
+function PS.displayPath(product) return F.display(PS.path(product)) end
 
 local STATUS_ORDER = { "state", "source", "revision", "pausedConsents", "pausedAccounts", "resumedConsents", "error", "field",
     "at", "economy" }
@@ -227,24 +196,39 @@ function PS.problem(code, field)
         field = plan and ("IGUI_MVM_Paid_Name_" .. plan) or nil, ref = field and field:sub(1, 64) or nil }
 end
 
--- 寫該產品的狀態檔並告訴 Economy 設定檔有沒有錯（唯讀總覽顯示）
+local function call(name, ...)
+    local ok, res = pcall(E.src[name], ...)
+    if not ok or type(res) ~= "table" then return { ok = false, error = ok and "invalid_response" or "exception" } end
+    return res
+end
+
+-- 只補送失敗的輸出，不再套用方案、不重算續租張數或變更時間。
+local function flush(product, p)
+    if p.pendingStatus and F.write(X.folder() .. p.name .. ".status.json", p.pendingStatus) then p.pendingStatus = nil end
+    if p.pendingSource and E.src then
+        local res = call("setPlanSource", product, p.pendingSource)
+        if res.error == "invalid_args" then MVM.log(p.name .. " source rejected: " .. tostring(res.field)) end
+        if res.ok == true or res.error == "invalid_args" then p.pendingSource = nil end
+    end
+end
+
 local function report(product, st)
     local p = PS.of[product]
     st.at, st.economy = X.utc(getTimestampMs()), E.status
     p.status = st
     local doc = { __order = STATUS_ORDER }
     for _, k in ipairs(STATUS_ORDER) do doc[k] = st[k] == nil and NULL or st[k] end
-    local file = p.name .. ".status.json"
-    if not writeText(X.folder() .. file, X.json(doc)) then MVM.log(file .. " write failed") end
+    p.pendingStatus = X.json(doc)
     if E.src then
-        pcall(E.src.setPlanSource, product, { file = PS.displayPath(product), problem = PS.problem(st.error, st.field) })
+        -- Economy 的來源欄位上限 160；管理視窗仍顯示完整寫入位置。
+        local file = PS.displayPath(product)
+        if #file > 160 then file = PS.path(product) end
+        if #file > 160 then file = p.name .. ".json" end
+        p.pendingSource = { file = file, problem = PS.problem(st.error, st.field) }
     end
-end
-
-local function call(name, ...)
-    local ok, res = pcall(E.src[name], ...)
-    if not ok or type(res) ~= "table" then return { ok = false, error = ok and "invalid_response" or "exception" } end
-    return res
+    flush(product, p)
+    if p.pendingStatus then MVM.log(p.name .. ".status.json write failed; will retry") end
+    if p.pendingSource then MVM.log(p.name .. " source report failed; will retry") end
 end
 
 local function planOf(p)
@@ -264,32 +248,66 @@ end
 function PS.create(product)
     local p = PS.of[product]
     local res = call("getPlan", product)
-    if res.ok ~= true or type(res.plan) ~= "table" then return end
+    if res.ok ~= true or type(res.plan) ~= "table" then
+        local why = res.error or "invalid_response"
+        if why ~= "not_ready" and (not p.status or p.status.error ~= why) then
+            report(product, { state = "error", source = "created", error = why })
+        end
+        return
+    end
     local text = PS.encode(res.plan)
-    if not writeText(PS.path(product), text) then
+    if not F.save(PS.path(product), text, nil) then
         if p.status == nil or p.status.error ~= "write_failed" then
             report(product, { state = "error", source = "created", error = "write_failed" })
         end
         return
     end
-    if not res.plan.provisional then p.lastText = text end
+    if res.plan.provisional then return end
+    p.lastText = text
     report(product, { state = "ok", source = "created", revision = res.plan.revision })
+    return true
 end
 
 function PS.poll(product)
-    if E.status ~= "READY" or E.src == nil then return end
     local p = PS.of[product]
-    local text, why = readText(PS.path(product))
-    if why == "missing" then return PS.create(product) end
+    flush(product, p)
+    if E.status ~= "READY" or E.src == nil then return end
+    local revision, created, provisional
+    local text, why = F.resume(PS.path(product), function(target, initial)
+        -- 中途退出也可能發生在 setPlan 之前；候選本身不是核准的證據。
+        local current = call("getPlan", product)
+        local values = PS.parse(target)
+        if not values or current.ok ~= true or type(current.plan) ~= "table" then return false end
+        for _, f in ipairs(FIELDS) do
+            if values[f[3]] ~= current.plan[f[3]] then return false end
+        end
+        revision, created, provisional = current.plan.revision, initial, current.plan.provisional
+        return initial or not provisional
+    end)
+    if why == "missing" then
+        p.lastText = nil
+        return PS.create(product)
+    end
+    if why == "recovered" and provisional then p.lastText = nil end
+    if why == "recovered" and not provisional then
+        p.lastText = text
+        local st = p.status
+        local recovered = { state = "ok", source = created and "created" or "admin", revision = revision }
+        if not created and st and st.revision == revision then withCounts(st, recovered); recovered.source = st.source end
+        report(product, recovered)
+        return true
+    end
     if text == nil then
+        if p.status and p.status.error == "write_failed" then return end
         -- 存在但讀不到：方案不動、不覆寫；恢復可讀時重新處理（同一份內容也要清掉錯誤）
         p.lastText = nil
         if p.status == nil or p.status.error ~= "unreadable" then
+            MVM.log(p.name .. ".json not loaded: " .. tostring(why))
             report(product, { state = "error", source = "file", error = "unreadable" })
         end
         return
     end
-    if text == p.lastText then return end
+    if text == p.lastText then return true end
     local values, reason, field = PS.parse(text)
     local st
     if values == nil then
@@ -297,6 +315,13 @@ function PS.poll(product)
     else
         local res = call("setPlan", product, values, { actor = "file", origin = "file", reason = reason })
         if res.error == "not_ready" then return end
+        if res.error == "exception" or res.error == "invalid_response" then
+            p.lastText = nil
+            if not p.status or p.status.error ~= res.error then
+                report(product, { state = "error", source = "file", error = res.error })
+            end
+            return
+        end
         if res.ok == true then
             st = withCounts(res, { state = "ok", source = "file", revision = res.revision })
             if res.updated == true then
@@ -310,10 +335,11 @@ function PS.poll(product)
     end
     p.lastText = text
     report(product, st)
+    return true
 end
 
 function PS.tick()
-    if E.status ~= "READY" then return end
+    if E.status == "OFF" then return end
     local t = getTimestampMs()
     if MVM.recent(t, PS.lastPollMs, PS.POLL_MS) then return end
     PS.lastPollMs = t
@@ -325,7 +351,7 @@ function PS.start()
     PS.lastPollMs = 0
     for _, product in ipairs(MVM.PRODUCTS) do
         local p = PS.of[product]
-        p.lastText, p.status = nil, nil
+        p.lastText, p.status, p.pendingStatus, p.pendingSource = nil, nil, nil, nil
         if E.status ~= "READY" and E.status ~= "OFF" then report(product, { state = "economy_unavailable", source = "file" }) end
     end
 end
@@ -362,7 +388,7 @@ function PS.admin(who, a)
         if not ready then return fail("ECONOMY_UNAVAILABLE") end
         -- 舊 Economy 沒有試算：回 preview=false，視窗照舊直接確認（契約第 1 點）
         if type(E.src.previewPlan) ~= "function" then return { ok = true, preview = false } end
-        PS.poll(product) -- 外部剛改的檔先生效，回的 revision 才是最新的
+        if not PS.poll(product) then return fail("ECONOMY_UNAVAILABLE", nil) end
         local res = call("previewPlan", product, planOf(a.values))
         if res.ok ~= true then return planFail(res) end
         local out = withCounts(res, { ok = true, preview = true, revision = res.revision })
@@ -375,15 +401,25 @@ function PS.admin(who, a)
     if #reason < 1 or #reason > 256 then return fail("NEED_REASON") end
     if not ready then return fail("ECONOMY_UNAVAILABLE") end
     -- 先處理還沒輪詢到的外部修改：合法就讓 revision 前進（管理員的舊版本變成 STALE_REVISION），不合法照常記錯
-    PS.poll(product)
-    local values = planOf(a.values)
+    if not PS.poll(product) then return fail("ECONOMY_UNAVAILABLE", nil) end
+    local values, path = planOf(a.values), PS.path(product)
+    local text = PS.encode(values, reason)
+    if not F.stage(path, text, p.lastText) then
+        p.lastText = nil
+        report(product, { state = "error", source = "admin", error = "write_failed" })
+        return fail("ECONOMY_UNAVAILABLE", nil)
+    end
     local res = call("setPlan", product, values,
         { actor = who, origin = "admin", reason = reason, expectedRevision = a.expectedRevision })
-    if res.ok ~= true then return planFail(res) end
+    if res.ok ~= true then
+        if res.error == "exception" or res.error == "invalid_response" or not F.write(path .. ".pending.txt", "done") then
+            report(product, { state = "error", source = "admin", error = "write_failed" })
+        end
+        return planFail(res)
+    end
     local changed = type(res.changed) == "table" and res.changed or {}
-    local text = PS.encode(values, reason)
     local fileError
-    if writeText(PS.path(product), text) then p.lastText = text else fileError = "write_failed" end
+    if F.read(path) == p.lastText and F.finish(path, text) then p.lastText = text else fileError = "write_failed" end
     local out = withCounts(res, { ok = true, revision = res.revision, changed = changed, fileError = fileError })
     report(product, withCounts(res, { state = fileError and "error" or "ok", source = "admin", revision = res.revision,
         error = fileError }))

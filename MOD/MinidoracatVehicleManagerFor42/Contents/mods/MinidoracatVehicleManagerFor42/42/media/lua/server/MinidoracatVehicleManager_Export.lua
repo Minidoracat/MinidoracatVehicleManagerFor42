@@ -1,18 +1,17 @@
--- 伺服器 Lua 目錄下的兩個檔（Zomboid/Lua/MinidoracatVehicleManager/<伺服器名>/）：
+-- 每個世界各一份匯出與位置日誌（目錄見 Files.display）：
 -- 1. vehicles.json：給人看的綁定清單。帳本版本號有變才重寫、最多每 10 秒一次；單向輸出，改它不會回寫帳本。
 -- 2. positions.txt：車輛位置日誌。帳本只在世界存檔時落盤，但引擎在上下車、車上斷線、區塊卸載時就把車的座標
 --    commit 進 vehicles.db（BaseVehicle.java:2496-2498,2555-2557、VehiclesDB2.java:864-880）。這裡在同樣的時機
 --    追加一行，伺服器崩潰重啟時讀一次、把比帳本新的座標補回帳本，讓地圖與車隊清單指向車真正會出現的位置。
---    平常只寫不讀；啟動時壓縮成每台車一行。
--- ponytail: 管理員手動還原舊備份時，日誌裡的座標會比還原後的 vehicles.db 新：車被載入時會自動校正；
---    要立即一致就在還原時一併刪掉 positions.txt（README 有寫）。
+--    啟動時壓縮成每台車一行；還原須與世界及兩個資料根一起還原。
 if isClient() then return end
+require "MinidoracatVehicleManager_Files"
 require "MinidoracatVehicleManager_OwnershipSystem"
 require "MinidoracatVehicleManager_Migration"
 
 local MVM = MinidoracatVehicleManager
-local O = MVM.Own
-local X = { exportedRevision = nil, lastExportMs = 0, journalApplied = false }
+local O, F = MVM.Own, MVM.Files
+local X = { lastExportMs = 0 }
 MVM.Export = X
 
 local EXPORT_MS = 10000
@@ -226,11 +225,13 @@ function X.document()
 end
 
 function X.writeExport()
-    local w = getFileWriter(X.folder() .. "vehicles.json", true, false)
-    if w == nil then return false end
-    w:write(X.json(X.document()) .. "\n")
-    w:close()
-    return true
+    local path = X.folder() .. "vehicles.json"
+    local ok = F.write(path, X.json(X.document()))
+    if (not ok and not X.exportFailed) or (ok and (X.exportedRevision == nil or X.exportFailed)) then
+        MVM.log((ok and "Export: " or "Export failed; will retry: ") .. F.display(path))
+    end
+    X.exportFailed = not ok
+    return ok
 end
 
 -- ------------------------------------------------------------ positions ---
@@ -238,41 +239,46 @@ local function journalPath() return X.folder() .. "positions.txt" end
 
 local function num(n) return tostring(math.floor(n * 100 + 0.5) / 100) end
 
--- observeVehicle 寫入新的最後位置時呼叫（O.onPositionSaved）
-function X.notePosition(rec)
-    if rec.lastKnownX == nil then return end
-    local path = journalPath()
-    local probe = getFileReader(path, false)
-    local fresh = probe == nil
-    if probe then probe:close() end
-    local w = getFileWriter(path, true, true)
-    if w == nil then return end
-    if fresh then w:write("ledger\t" .. tostring(O.state().ledgerId) .. "\n") end
-    w:write(rec.oid .. "\t" .. num(rec.lastKnownX) .. "\t" .. num(rec.lastKnownY) .. "\t" .. num(rec.lastKnownZ or 0) .. "\t"
-        .. MVM.Migration.intStr(rec.lastKnownAtMs or now()) .. "\n")
-    w:close()
+local function positionLine(oid, rec)
+    return oid .. "\t" .. num(rec.lastKnownX) .. "\t" .. num(rec.lastKnownY) .. "\t" .. num(rec.lastKnownZ or 0) .. "\t"
+        .. MVM.Migration.intStr(rec.lastKnownAtMs or 0)
 end
 
--- 啟動後帳本 READY 時做一次：日誌裡比帳本新的座標補回，之後把日誌壓成每台車一行
-function X.applyJournal()
-    local st = O.state()
+local function parseJournal(text, header)
     local latest = {}
-    local r = getFileReader(journalPath(), false)
-    if r ~= nil then
-        local header = r:readLine()
-        if header == "ledger\t" .. tostring(st.ledgerId) then
-            while true do
-                local line = r:readLine()
-                if line == nil then break end
-                local oid, x, y, z, t = line:match("^([%w%-]+)\t([%d%.%-]+)\t([%d%.%-]+)\t([%d%.%-]+)\t(%d+)$")
-                t = tonumber(t)
-                if oid and t and (latest[oid] == nil or t >= latest[oid].t) then
-                    latest[oid] = { x = tonumber(x), y = tonumber(y), z = tonumber(z), t = t }
-                end
-            end
-        end
-        r:close()
+    if not text then return latest end
+    local lines = F.lines(text)
+    local first = lines()
+    if first ~= header then
+        if first:match("^ledger\t[%w%-]+$") then return nil, "ledger mismatch" end
+        return nil
     end
+    for line in lines do
+        local oid, x, y, z, t = line:match("^([%w%-]+)\t([%d%.%-]+)\t([%d%.%-]+)\t([%d%.%-]+)\t(%d+)$")
+        if not oid then return nil end
+        x, y, z, t = tonumber(x), tonumber(y), tonumber(z), tonumber(t)
+        if not x or not y or not z or (x + y + z) * 0 ~= 0 or not MVM.isInt(t) then return nil end
+        if not latest[oid] or t >= latest[oid].t then latest[oid] = { x = x, y = y, z = z, t = t, line = line } end
+    end
+    return latest
+end
+
+local function journalFailed(reason)
+    X.journalApplied, X.retryMs = false, now()
+    if X.journalError ~= reason then
+        X.journalError = reason
+        MVM.log("Position journal stopped (" .. tostring(reason) .. "); check " .. F.display(journalPath()))
+    end
+    return 0
+end
+
+-- 第一筆位置事件可能早於第一個 tick。回放與首寫只走這一條路，不先建檔。
+function X.applyJournal()
+    if not O.ready() or (X.retryMs and MVM.recent(now(), X.retryMs, EXPORT_MS)) then return 0 end
+    local st, path = O.state(), journalPath()
+    local header = "ledger\t" .. st.ledgerId
+    local latest, text = F.load(path, function(raw) return parseJournal(raw, header) end)
+    if not latest then return journalFailed(text) end
     local applied = 0
     for oid, p in pairs(latest) do
         local rec = st.recordsByOid[oid]
@@ -282,37 +288,63 @@ function X.applyJournal()
             applied = applied + 1
         end
     end
-    local w = getFileWriter(journalPath(), true, false)
-    if w ~= nil then
-        w:write("ledger\t" .. tostring(st.ledgerId) .. "\n")
-        for oid, rec in pairs(st.recordsByOid) do
-            if rec.lastKnownX and O.AUTHORIZABLE[rec.recordState] then
-                w:write(oid .. "\t" .. num(rec.lastKnownX) .. "\t" .. num(rec.lastKnownY) .. "\t" .. num(rec.lastKnownZ or 0) .. "\t"
-                    .. MVM.Migration.intStr(rec.lastKnownAtMs or 0) .. "\n")
-            end
-        end
-        w:close()
-    end
     if applied > 0 then
         MVM.log("restored " .. applied .. " newer vehicle positions from positions.txt (server did not save before stopping)")
         O.audit("WARN", "POSITIONS_RESTORED", { count = applied })
     end
+    local rows = { header }
+    for oid, rec in pairs(st.recordsByOid) do
+        if rec.lastKnownX and O.AUTHORIZABLE[rec.recordState] then rows[#rows + 1] = positionLine(oid, rec) end
+    end
+    -- 首讀受阻時車也能解除。只在冷開第一輪淘汰帳本已不含的車，不靠首次成功的時間猜。
+    for oid, p in pairs(latest) do
+        local rec = st.recordsByOid[oid]
+        if (rec and (not rec.lastKnownX or not O.AUTHORIZABLE[rec.recordState]))
+            or (not rec and (X.compacted or X.retryMs)) then rows[#rows + 1] = p.line end
+    end
+    local snapshot = table.concat(rows, "\n", 1, #rows)
+    X.compacted = true
+    if not F.save(path, snapshot, text) then return journalFailed("write failed") end
+    -- 讀回和原文完全相同時，不能據此推斷新根已有檔；下筆變更還是整份切換。
+    X.canAppend, X.journalLength = snapshot ~= text, #snapshot
+    X.journalApplied, X.retryMs, X.journalLines, X.journalError = true, nil, 0, nil
     return applied
+end
+
+local function ready()
+    if not O.ready() then return false end
+    local key = O.state().ledgerId
+    if key ~= X.world then
+        X.world, X.journalApplied, X.retryMs, X.compacted, X.journalError = key, false, nil, false, nil
+        X.exportedRevision, X.lastExportMs = nil, 0
+    end
+    return true
+end
+
+function X.notePosition(rec)
+    if not rec.lastKnownX or not ready() then return end
+    -- observeVehicle 已更新 rec，壓縮時已包含本筆。不無限延長需要讀回的日誌。
+    if not X.journalApplied or not X.canAppend or X.journalLines >= 256 then
+        X.applyJournal()
+        return
+    end
+    local line = positionLine(rec.oid, rec)
+    local appended = F.append(journalPath(), line, X.journalLength)
+    if appended == nil then X.applyJournal(); return end
+    if not appended then return journalFailed("append failed") end
+    X.journalLines, X.journalLength = X.journalLines + 1, X.journalLength + #line + 1
 end
 
 O.onPositionSaved = X.notePosition
 
 function X.tick()
+    if not ready() then return end
     local st = O.state()
-    if st == nil or not O.ready() then return end -- 載入判定在開服事件就做了（O.onStart）；RECOVERY_REQUIRED 時不改帳本也不匯出
-    if not X.journalApplied then
-        X.journalApplied = true
-        X.applyJournal()
-    end
+    if not X.journalApplied then X.applyJournal() end
     local t = now()
     if MVM.recent(t, X.lastExportMs, EXPORT_MS) or X.exportedRevision == st.ledgerRevision then return end
     X.lastExportMs = t
     if X.writeExport() then X.exportedRevision = st.ledgerRevision end
 end
 
-Events.OnTick.Add(X.tick)
+Events.OnTickEvenPaused.Add(X.tick)

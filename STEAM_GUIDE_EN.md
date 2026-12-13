@@ -210,7 +210,7 @@ In MiniMap's Map Display Settings (the minimap's gear), the Vehicle Manager cate
 [/list]
 [h3]Server owner settings[/h3]
 [list]
-[*] [b]Two ways[/b]: edit the settings files on the server, or admins open "Paid claim slot settings" or "Paid guard slot settings" from the Admin tab or the slots window.
+[*] [b]Two ways[/b]: admins can open "Paid claim slot settings" or "Paid guard slot settings" from the Admin tab or the slots window. Server owners can also edit the file at the write location shown in each window. Before upgrading from 42.22.2 to 42.23, stop the server, back up your data, compare both copies and move both settings files. Reading an old file does not move it. Resolve conflicts first; do not delete newer files or edit both locations.
 [*] [b]What you can change[/b]: prices, currencies, limits, periods and grace hours.
 [*] [b]Logged[/b]: each change needs a reason and is logged.
 [*] [b]See the impact first[/b]: when you change the rent, currency or period in game, or stop rentals or auto-renew, pressing Apply first shows in the same window how many rentals will have auto-renew paused and how many players that affects (a lower rental limit isn't counted there); then apply or go back to edit.

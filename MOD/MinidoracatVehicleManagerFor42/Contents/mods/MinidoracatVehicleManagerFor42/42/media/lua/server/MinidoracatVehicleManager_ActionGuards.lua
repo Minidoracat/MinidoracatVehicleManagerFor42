@@ -21,7 +21,12 @@ for _, path in ipairs({ "ISInstallVehiclePart", "ISUninstallVehiclePart", "ISRep
     "ISLockVehicleDoor", "ISUnlockVehicleDoor", "ISOpenVehicleDoor", "ISCloseVehicleDoor", "ISOpenCloseVehicleWindow", "ISSmashVehicleWindow" }) do
     require("Vehicles/TimedActions/" .. path)
 end
-require "TimedActions/ISFixVehiclePartAction"
+if getModStorage ~= nil then
+    require "Vehicles/TimedActions/ISFixVehiclePartAction"
+-- compat-4222: 穩定後刪舊 TimedActions 路徑，保留 Vehicles 下的維修動作。
+else
+    require "TimedActions/ISFixVehiclePartAction"
+end
 require "TimedActions/ISSmashWindow"
 require "TimedActions/Animals/ISAddAnimalInTrailer"
 require "TimedActions/Animals/ISRemoveAnimalFromTrailer"
