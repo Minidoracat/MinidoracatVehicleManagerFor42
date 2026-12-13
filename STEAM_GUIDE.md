@@ -15,7 +15,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [*] 想在地圖上看車：再加 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3763913359]Minidoracat MiniMap[/url]
 [*] 要讓玩家用遊戲幣買名額：再加 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3801482125]Minidoracat Economy[/url]
 [/list]
-[*] [b]綁定[/b]：在車旁右鍵「車輛管理 → 綁定車輛」，確認保護範圍後完成綁定。
+[*] [b]綁定[/b]：下車走到能直接碰到車身的一側，右鍵選「車輛管理 → 綁定車輛」，確認保護範圍後完成綁定。不能隔著牆、圍欄、關著的門、窗框或安全屋禁入區綁車。
 [*] [b]管理[/b]：點家族工具列裡的方向盤圖示開啟車隊視窗，查看、改名或分享你的車。
 [/olist]
 {{img:01-claim-menu-zh.jpg}}

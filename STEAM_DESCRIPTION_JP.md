@@ -17,7 +17,7 @@
 
 [h2]🚀 はじめかた[/h2]
 [olist]
-[*] 車のそばで右クリックし、車両管理メニューから登録します
+[*] 車体に直接手が届く側まで歩き、車両を右クリックして「車両管理」→「車両を登録」を選びます
 [*] ファミリーツールバーのハンドルアイコンで車両一覧ウィンドウを開きます
 [*] 車両一覧ウィンドウから友人や派閥と共有し、許可する操作を個別に選びます
 [/olist]
@@ -38,6 +38,7 @@
 
 [h2]🔗 Minidoracat の MOD 一覧[/h2]
 すべての MOD を[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809297109]Minidoracat 全シリーズ コレクション[/url]にまとめています。必要なものを選んでサブスクライブしてください。
+作者のサーバー：[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3855020552]Minidoracat B42 PVE サーバー MOD コレクション[/url]（台湾ホスト・PVE 専用）。
 
 [h2]💬 報告と交流[/h2]
 [list]

@@ -15,7 +15,7 @@ Vehicle Manager lets you claim a car to your account so other players can no lon
 [*] To see your cars on the map: add [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3763913359]Minidoracat MiniMap[/url]
 [*] To let players buy claim slots: add [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3801482125]Minidoracat Economy[/url]
 [/list]
-[*] [b]Claim[/b]: right-click next to a car, choose "Vehicle Manager → Claim vehicle", and confirm what the protection covers.
+[*] [b]Claim[/b]: walk up to a side of the vehicle you can reach directly. Right-click, choose "Vehicle Manager → Claim vehicle", and confirm what the protection covers. You can't claim through a wall, fence, closed door, window frame or restricted safehouse area.
 [*] [b]Manage[/b]: open the fleet window with the steering wheel icon in the family toolbar to view, rename or share your cars.
 [/olist]
 {{img:01-claim-menu-en.jpg}}

@@ -17,7 +17,7 @@
 
 [h2]🚀 快速上手[/h2]
 [olist]
-[*] 在车旁右键打开车辆管理菜单，绑定这辆车
+[*] 下车走到能直接碰到车身的一侧，右键选择「车辆管理」→「绑定车辆」
 [*] 点击家族工具栏里的方向盘图标，打开车队窗口
 [*] 在车队窗口把车分享给朋友或阵营，逐项勾选允许的动作
 [/olist]
@@ -39,6 +39,7 @@
 
 [h2]🔗 Minidoracat 全系列[/h2]
 其他作品都在[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809297109]Minidoracat 全系列收藏[/url]，按需自选订阅。
+作者的服务器：[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3855020552]Minidoracat B42 PVE 服务器 MOD 合集[/url]（台湾主机、纯 PVE）。
 
 [h2]💬 反馈与交流[/h2]
 [list]

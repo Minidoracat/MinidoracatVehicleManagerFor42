@@ -326,6 +326,7 @@ local function vehicle(id, sqlId, keyId, script, x, y, partIds)
     function v:getSqlId() return self.sqlId end
     function v:getKeyId() return self.keyId end
     function v:getScriptName() return self.script end
+    function v:getScript() if not self.noScript then return self.script end end
     function v:getX() return self.x end
     function v:getY() return self.y end
     function v:getZ() return self.z end
@@ -352,15 +353,20 @@ local function vehicle(id, sqlId, keyId, script, x, y, partIds)
     function v:transmitModData() count("body") end
     -- 引擎 getClosestPointOnExtents：點到車身矩形四條邊的最近距離平方（BaseVehicle.java:5005-5031，點在車身內也是到最近的邊）。
     -- 假車不轉向：車身 x＝世界 x、車身 z＝世界 y（都相對車的位置）
-    function v:getClosestPointOnExtents(wx, wy)
+    function v:getClosestPointOnExtents(wx, wy, out)
+        if not self:getScript() then out.wx, out.wy = wx, wy; return 0 end
         local lx, lz = wx - self.x, wy - self.y
         local x0, x1 = self.com.x - self.ext.x / 2, self.com.x + self.ext.x / 2
         local z0, z1 = self.com.z - self.ext.z / 2, self.com.z + self.ext.z / 2
+        local cx, cz = math.max(x0, math.min(lx, x1)), math.max(z0, math.min(lz, z1))
         if lx >= x0 and lx <= x1 and lz >= z0 and lz <= z1 then
             local d = math.min(lx - x0, x1 - lx, lz - z0, z1 - lz)
-            return d * d
+            if d == lz - z0 then cz = z0
+            elseif d == x1 - lx then cx = x1
+            elseif d == z1 - lz then cz = z1
+            else cx = x0 end
         end
-        local cx, cz = math.max(x0, math.min(lx, x1)), math.max(z0, math.min(lz, z1))
+        out.wx, out.wy = self.x + cx, self.y + cz
         return (lx - cx) ^ 2 + (lz - cz) ^ 2
     end
     -- 經 Java 方法表呼叫（伺服器包 permanentlyRemove 的方法表，見 VEHICLE_METHODS）
@@ -370,8 +376,23 @@ local function vehicle(id, sqlId, keyId, script, x, y, partIds)
     return v
 end
 function getVehicleById(id) return world[id] end
-function getCell() return { getVehicles = function() return javaList(vehicleList) end } end
-Vector2f = { new = function() return { x = 0, y = 0 } end } -- getClosestPointOnExtents 的輸出參數（org.joml.Vector2f 有 expose）
+Vector2f = { new = function() return { x = function(t) return t.wx end, y = function(t) return t.wy end } end }
+do
+    local cell = {}
+    function cell:getVehicles() return javaList(vehicleList) end
+    function cell:getGridSquare(x, y, z)
+        if self.missing and self.missing(x, y, z) then return nil end
+        return { x = x, y = y, z = z,
+            isBlockedTo = function(a, b) return self.blocked and self.blocked(a, b) end,
+            isHoppableTo = function(a, b) return self.hop and self.hop(a, b) end,
+            isWindowTo = function(a, b) return self.window and self.window(a, b) end }
+    end
+    function getCell() return cell end
+    SafeHouse = {
+        isSafehouseAllowTrepass = function(sq, p) return not cell.forbidden or not cell.forbidden(sq, p) end,
+        isSafehouseAllowInteract = function(sq, p) return not cell.noInteract or not cell.noInteract(sq, p) end,
+    }
+end
 
 -- 原版 timed action 與 UI（server 包 ISRemoveBurntVehicle，client 包選單）
 -- BaseVehicle 的 Java 方法表（__classmetatables[BaseVehicle.class].__index）：OwnershipSystem 載入時包 permanentlyRemove
@@ -597,6 +618,77 @@ check(cmd(A, "prepareClaim", { vehicleId = 5 }).reason == "QUOTA_EXCEEDED", "超
 check(records() == 1 and witness(c2) == nil, "超 quota 0 mutation")
 SB.ClaimsPerPlayer = 3
 check(claim(player("bob", 1, 1), c1).reason == "ALREADY_CLAIMED", "已綁定 → ALREADY_CLAIMED（不透露 owner）")
+
+;(function()
+out("情境 3b：新綁定兩段都要能直接接觸車身")
+boot()
+local p, v, cell = player("walker", 0.75, 0.5), vehicle(1, 101, 5001, "Base.CarNormal", 3.75, 0.5), getCell()
+v.ext = { x = 1, z = 2 }
+local function prepare() return cmd(p, "prepareClaim", { vehicleId = v.id }) end
+local function interrupted(change, reason, label)
+    local attempt = prepare()
+    change()
+    local ack = cmd(p, "claim", { claimAttemptId = attempt.claimAttemptId })
+    check(attempt.ok and not ack.ok and ack.reason == reason and records() == 0 and not witness(v), label)
+    check(prepare().reason == reason, label .. "：準備階段也拒絕")
+end
+local function edge(a, b) return a.x == 1 and b.x == 2 end
+interrupted(function() cell.blocked = edge end, "CLAIM_BLOCKED", "動作中關門")
+cell.blocked = nil
+interrupted(function() cell.forbidden = function(s, who) return who == p and s.x == 1 end end, "CLAIM_BLOCKED", "途中一格禁入，接觸格不在屋內")
+cell.forbidden = nil
+interrupted(function() cell.missing = function(x) return x == 2 end end, "CLAIM_LOADING", "中途格未載入")
+cell.missing = nil
+interrupted(function() v.noScript = true end, "CLAIM_LOADING", "車輛腳本未載入時不能把玩家位置當車身")
+v.noScript = nil
+interrupted(function() p.vehicle = v end, "CLAIM_BLOCKED", "中途上車")
+p.vehicle = nil
+interrupted(function() v.floor = 1 end, "TOO_FAR", "車移到另一層")
+v.floor = nil
+interrupted(function() p.x = 0.74 end, "TOO_FAR", "走出綁定距離")
+p.x = 0.75
+cell.hop = edge
+check(prepare().reason == "CLAIM_BLOCKED", "能翻越的圍欄")
+cell.hop, cell.window = nil, edge
+check(prepare().reason == "CLAIM_BLOCKED", "窗框仍阻隔")
+cell.window = nil
+cell.noInteract = function(s, who) return who == p and s.x == 3 end
+check(prepare().reason == "CLAIM_BLOCKED", "可通行但不可互動的車身接觸格")
+cell.noInteract = nil
+cell.forbidden = function(s) return s.x == 0 end
+check(prepare().reason == "CLAIM_BLOCKED", "起點也不能是禁入格")
+cell.forbidden = nil
+v.x, v.y, p.x = 1.5, 0.5, 2.4
+cell.blocked = function(a, b) return a.x == 2 and b.x == 1 end
+check(prepare().reason == "CLAIM_BLOCKED", "由東往西要查貼格線的圍欄")
+p.x = 0.6
+cell.blocked = function(a, b) return a.x == 0 and b.x == 1 end
+check(prepare().reason == "CLAIM_BLOCKED", "由西往東也要查貼格線的圍欄")
+cell.blocked = nil
+check(prepare().ok, "貼格線但沒有阻隔仍可綁定")
+p.x, p.y = 1.5, 1.9
+v.y = 0
+cell.noInteract = function(s) return s.y == 0 end
+check(prepare().reason == "CLAIM_BLOCKED", "由南往北貼格線的接觸格取車身側")
+p.y, v.y = 0.6, 2
+cell.noInteract = function(s) return s.y == 1 end
+check(prepare().reason == "CLAIM_BLOCKED", "由北往南貼格線的接觸格也取車身側")
+cell.noInteract = nil
+p.x, p.y, v.x, v.y = 1.5, 1.5, 0.25, 0.25
+v.ext = { x = 0.5, z = 0.5 }
+cell.blocked = function(a, b) return a.x == 1 and a.y == 0 and b.x == 0 and b.y == 0 end
+check(prepare().reason == "CLAIM_BLOCKED", "穿過格角，第二側進入接觸格的邊有牆")
+cell.blocked = nil
+cell.forbidden = function(s) return s.x == 0 and s.y == 1 end
+check(prepare().reason == "CLAIM_BLOCKED", "正穿格角的另一側禁入")
+p.x = 1.75
+local bound = claim(p, v)
+check(bound.ok, "斜線沒碰到旁邊的禁入格，可以從門口綁定")
+cell.forbidden, cell.blocked = nil, function() return true end
+check(cmd(p, "unclaim", { vehicleId = v.id, expectedOid = bound.oid, expectedEpoch = rec(bound.oid).epoch }).ok,
+    "解除綁定保留原距離規則")
+cell.blocked = nil
+end)()
 
 out("情境 4／5：requestId 與冪等")
 boot()
@@ -8972,10 +9064,10 @@ Trucksmith.FarMove.resolve = function(p, a)
 end
 -- 安全屋：sq.house 是屋主，屋主以外的人不給搬（同 SafehouseAllowLoot=false 的 isSafehouseAllowLoot）
 local allowCalls = 0
-SafeHouse = { isSafehouseAllowLoot = function(sq, p)
+function SafeHouse.isSafehouseAllowLoot(sq, p)
     allowCalls = allowCalls + 1
     return sq == nil or sq.house == nil or sq.house == p:getUsername()
-end }
+end
 G.install("FM")
 local OW, CG, PS, ST = player("fmown", 1, 1), player("fmcargo", 1, 1), player("fmpass", 1, 1), player("fmstr", 1, 1)
 local function fmCar(id)
@@ -9076,7 +9168,7 @@ Trucksmith.FarMove.resolve = function(p, a) return { v = cars[a.vid], part = car
 G.install("recheck")
 got = Trucksmith.FarMove.resolve(ST, { vid = car.id, part = "TruckBed" })
 check(got == nil and GH.logged(l0, "ADAPTER_REWRAPPED", "Trucksmith.FarMove.resolve"), "被換掉：重包並稽核，陌生人照樣被擋")
-Trucksmith, SafeHouse = nil, nil
+Trucksmith, SafeHouse.isSafehouseAllowLoot = nil, nil
 end)();
 (function()
 out("情境 RV：Project RV Interior 的掛鉤（多人伺服器只掛 postEnter、單人只掛一個 preEnter、沒有 CARGO 就取消）")

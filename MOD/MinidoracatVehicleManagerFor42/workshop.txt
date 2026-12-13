@@ -20,7 +20,7 @@ description=[/list]
 description=
 description=[h2]🚀 Quick start[/h2]
 description=[olist]
-description=[*] Right-click next to a car, open the Vehicle Manager menu and claim it
+description=[*] Walk to an unobstructed side of the vehicle, right-click it and choose Vehicle Manager → Claim vehicle
 description=[*] Open the fleet window with the steering wheel icon in the family toolbar
 description=[*] Share the car with friends or your faction from the fleet window, picking each allowed action
 description=[/olist]
@@ -41,6 +41,7 @@ description=📖 [b]What is protected, sharing permissions, admin tools and FAQ:
 description=
 description=[h2]🔗 More Minidoracat mods[/h2]
 description=All my mods are in the [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809297109]Minidoracat Mods for B42 collection[/url] — pick what you need.
+description=Author's server: [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3855020552]Minidoracat B42 PVE Server mod collection[/url] (hosted in Taiwan, pure PVE).
 description=
 description=[h2]💬 Feedback & community[/h2]
 description=[list]
