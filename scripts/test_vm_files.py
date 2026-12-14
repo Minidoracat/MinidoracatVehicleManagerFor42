@@ -242,6 +242,15 @@ class Continued(unittest.TestCase):
                 out = self.out()
                 vm.inspect(self.cache, 'srv', out, continued=True)
                 self.assertEqual((out / 'paid-slots.json').read_bytes(), plan(125))
+        # 只有舊根有方案：新根還沒狀態檔照常搬；新根記著寫回失敗就停（Economy 用的是磁碟上沒有的方案）
+        (self.new / 'paid-slots.json').unlink()
+        status.unlink()
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, continued=True)
+        self.assertEqual((out / 'paid-slots.json').read_bytes(), plan(125))
+        status.write_bytes(b'{"state": "error", "error": "write_failed", "source": "admin"}')
+        with self.assertRaisesRegex(ValueError, 'cannot confirm'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
 
     def test_leftovers_listed_not_blocking(self):
         (self.old / 'notices').mkdir()

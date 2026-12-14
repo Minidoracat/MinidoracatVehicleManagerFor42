@@ -148,7 +148,7 @@ python scripts/vm_files.py /backup/client --client --out /review/appearance
 **舊版 MOD 已在 42.23 跑過**（遊戲先升 42.23、MOD 還是 42.22.2 版）：舊版在 42.23 只寫新根；讀取時新根有同名檔就讀新根，沒有才讀舊根。所以第一次存檔後兩根常會同名不同。本版的讀法相同，不會自動比對或合併兩根：舊根若有較新的位置、新根的檔寫到一半，換版也不會補回；舊根留著的話，日後新根的方案檔被刪時還會重新套到舊價格。換版前請照下列步驟核對：
 
 1. 正常停服並確認行程已結束、停掉外部寫入；另存世界、兩個資料根中該服的資料夾與 Economy 資料，以下只對副本操作。
-2. `python scripts/vm_files.py /backup/server --world servertest --continued --out /review/servertest`。`--continued` 只在新根確實接續舊根時採用新根：兩份位置檔同帳本、兩根都有的車舊根沒有比較新，而且要採用的位置檔和新根 `vehicles.json` 同帳本；通知表頭不倒退、舊列都原樣留在新根（最後一則可被併入），只剩表頭時已讀時間要比舊根新；採用新根的方案，同名 `.status.json` 要是 `ok`。其他情況照樣停下。舊根比較新的車會列出來，確認同一世界後加 `--merge-positions` 重跑，只換回這幾台的位置。舊根只有、新根已沒有的車（例如已釋出）只列數量，不帶過去。
+2. `python scripts/vm_files.py /backup/server --world servertest --continued --out /review/servertest`。`--continued` 只在新根確實接續舊根時採用新根：兩份位置檔同帳本、兩根都有的車舊根沒有比較新，而且要採用的位置檔和新根 `vehicles.json` 同帳本；通知表頭不倒退、舊列都原樣留在新根（最後一則可被併入），只剩表頭時已讀時間要比舊根新；採用新根的方案，新根同名 `.status.json` 要是 `ok`；採用舊根的方案時，新根若已有狀態檔也要是 `ok`。其他情況照樣停下。舊根比較新的車會列出來，確認同一世界後加 `--merge-positions` 重跑，只換回這幾台的位置。舊根只有、新根已沒有的車（例如已釋出）只列數量，不帶過去。
 3. 把 `--out` 的內容複製進正式新根，**之後**才把正式舊根該服資料夾整個移到快取目錄外；順序反了，沒在 42.23 上線過的車主通知會消失。工具列出的其他舊根檔（例如 `recovery.*`、`*.restore.txt`）隨資料夾一起移出。
 4. 換本版開服、先擋玩家：log 沒有 `Position journal stopped`、`Cannot load notice history`，有 `Export: Zomboid/mod_storage/…`。有裝 Economy 的服，兩份方案 `.status.json` 為 `ok` 且 Economy 方案版本沒變；沒裝 Economy 的服狀態是 Economy 不可用，屬正常。正常停服再開一次複檢後才開放。
 

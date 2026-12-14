@@ -90,11 +90,12 @@ def notices_continue(old, new):
     return True
 
 
-def plan_applied(root, name):
-    """新根方案檔有沒有被套用過：同名 .status.json 讀得到且 state 是 ok（寫回失敗時方案檔可能不等於生效方案）。"""
+def plan_applied(root, name, need_status):
+    """新根同名 .status.json 讀得到且 state 是 ok（寫回失敗時方案檔可能不等於生效方案）。
+    採用舊根方案時新根可以還沒有狀態檔，但有就要是 ok：寫回失敗的狀態代表 Economy 已用了磁碟上沒有的方案。"""
     status = root / (name.removesuffix('.json') + '.status.json')
     if not present(status):
-        return False
+        return not need_status
     try:
         doc = json.loads(status.read_bytes().decode('utf-8').removeprefix('\ufeff'))
     except (ValueError, OSError):
@@ -250,8 +251,9 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
                 ledger = exported_ledger(roots[1])
                 header = re.split(rb'\r\n?|\n', candidates[name], maxsplit=1)[0].decode()
                 require(ledger is None or header == 'ledger\t' + ledger, 'positions.txt ledger differs from vehicles.json')
-            if continued and name.endswith('.json') and new is not None and candidates.get(name) is new:
-                require(plan_applied(roots[1], name), 'cannot confirm the applied plan (status missing or not ok)')
+            if continued and name.endswith('.json') and name in candidates:
+                require(plan_applied(roots[1], name, candidates[name] is new),
+                        'cannot confirm the applied plan (status missing or not ok)')
         except (ValueError, OSError) as exc:
             errors.append(f'{name}: {exc}')
     require(not errors, '\n'.join(errors))
