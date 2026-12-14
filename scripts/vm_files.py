@@ -20,7 +20,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def positions(lines, seen):
+def positions(lines, seen, header=None):
+    # 舊版在 42.23 找到舊根的檔就不寫表頭、直接追加到新根：接續模式借舊根表頭讀這些列
+    if header and not lines[0].startswith('ledger\t'):
+        lines = [header, *lines]
     require(re.fullmatch(r'ledger\t[A-Za-z0-9-]+', lines[0]), 'invalid ledger header')
     rows = {}
     for line in lines[1:]:
@@ -109,7 +112,7 @@ def unique(pairs):
     return obj
 
 
-def validate(name, raw, seen_positions):
+def validate(name, raw, seen_positions, header=None):
     text = raw.decode('utf-8')
     require(not text.rstrip('\r\n').endswith('\ufffd'), 'incomplete text')
     lines = re.split(r'\r\n?|\n', text)
@@ -117,7 +120,9 @@ def validate(name, raw, seen_positions):
         lines.pop()
     require(lines, 'empty file')
     if name == 'positions.txt':
-        return positions(lines, seen_positions)
+        # 兩版每列都以換行結尾：沒結尾的是寫到一半（時間戳可能被截），不能當完整列
+        require(text.endswith('\n'), 'unfinished write')
+        return positions(lines, seen_positions, header)
     if name.endswith('.json'):
         cfg = json.loads(text.removeprefix('\ufeff'), object_pairs_hook=unique)
         require(type(cfg) is dict and set(cfg) <= {'buy', 'rent', 'reason'} and
@@ -222,7 +227,11 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
             old, new = data
             print(name, *(f'{len(b)}:{hashlib.sha256(b).hexdigest()}' if b is not None else '-' for b in data))
             seen_positions = {}
-            parsed = [validate(path.name, raw, seen_positions) if raw is not None else None for raw in data]
+            parsed = []
+            for raw in data:
+                header = parsed[0][0] if continued and name == 'positions.txt' and parsed and parsed[0] else None
+                parsed.append(validate(path.name, raw, seen_positions, header) if raw is not None else None)
+            headless = bool(continued and name == 'positions.txt' and old and new and not new.startswith(b'ledger\t'))
             if old and new and old != new:
                 require(continued or (merge_positions and name == 'positions.txt'), 'conflict; keep both copies')
                 candidates[name] = new
@@ -233,9 +242,13 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
                     newer = newer_old(*parsed)
                     require(not newer or merge_positions,
                             'old root is newer for ' + ', '.join(newer) + '; rerun with --merge-positions')
-                    if newer:
+                    if headless:
+                        # 新根沒被舊版回放壓縮過：舊根才有的車不代表已釋出，照留
+                        candidates[name] = merge(*parsed)
+                        print('  new root has no header; rebuilt as old root + new rows')
+                    elif newer:
                         candidates[name] = continue_positions(*parsed)
-                    only = len(parsed[0][1].keys() - parsed[1][1].keys())
+                    only = not headless and len(parsed[0][1].keys() - parsed[1][1].keys())
                     if only:
                         print(f'  {only} vehicle(s) only in the old root (released or pruned); not carried over')
                 elif name.startswith('notices/'):

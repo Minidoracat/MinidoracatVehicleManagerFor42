@@ -178,13 +178,64 @@ class Continued(unittest.TestCase):
             vm.inspect(self.cache, 'srv', self.out(), continued=True)
 
     def test_broken_new_root_always_stops(self):
-        for bad in (b'', b'a\t4\t4\t0\t30\n', b'ledger\tL\na\t4\t4'):
+        for bad in (b'', b'\n', b'ledger\tL\na\t4\t4', b'a\t4\t4', b'a\t4\t4\t0\t30\nledger\tL\n', b'ledger\t\na\t4\t4\t0\t30\n',
+                    b'\xef\xbb\xbfa\t4\t4\t0\t30\n', b'\xef\xbb\xbfledger\tL\na\t4\t4\t0\t30\n', b'ledger\tL\na\t4\t4\t0\t3'):
             (self.new / 'positions.txt').write_bytes(bad)
             for merge in (False, True):
                 out = self.out()
                 with self.assertRaises(ValueError):
                     vm.inspect(self.cache, 'srv', out, merge, continued=True)
                 self.assertFalse(out.exists())
+
+    def test_headerless_new_root_rebuilt_from_old_header(self):
+        # 舊版在 42.23 探到舊根有檔就不寫表頭，直接把列追加到新根（9950 cross-b 實測）
+        pos = self.new / 'positions.txt'
+        pos.write_bytes(b'a\t4\t4\t0\t30\n')
+        before = self.snapshot()
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, continued=True)
+        # 舊根才有的 c 照留：新根沒被回放壓縮過，不代表已釋出
+        self.assertEqual((out / 'positions.txt').read_bytes(), b'ledger\tL\na\t4\t4\t0\t30\nb\t2\t3\t0\t20\nc\t9\t9\t0\t15\n')
+        self.assertEqual(self.snapshot(), before)
+        for merge in (False, True):
+            with self.assertRaisesRegex(ValueError, 'invalid ledger header'):
+                vm.inspect(self.cache, 'srv', self.out(), merge)
+        pos.write_bytes(b'a\t9\t9\t0\t10\n')
+        with self.assertRaisesRegex(ValueError, 'same time'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        pos.write_bytes(b'b\t7\t7\t0\t18\nd\t1\t1\t0\t31\n')
+        with self.assertRaisesRegex(ValueError, 'newer for b'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, True, continued=True)
+        self.assertEqual((out / 'positions.txt').read_bytes(),
+                         b'ledger\tL\na\t1\t2\t0\t10\nb\t2\t3\t0\t20\nc\t9\t9\t0\t15\nd\t1\t1\t0\t31\n')
+        # 最後一列寫到一半（40 只寫了 4）：舊根沒有比較新也要停下，--merge-positions 不能略過
+        for cut in (b'a\t4\t4\t0\t30\na\t8\t8\t0\t4', b'e\t8\t8\t0\t4'):
+            pos.write_bytes(cut)
+            for merge in (False, True):
+                out = self.out()
+                with self.assertRaisesRegex(ValueError, 'unfinished write'):
+                    vm.inspect(self.cache, 'srv', out, merge, continued=True)
+                self.assertFalse(out.exists())
+        (self.old / 'positions.txt').write_bytes(b'ledger\tL\r\na\t1\t2\t0\t10\r\n')
+        pos.write_bytes(b'a\t4\t4\t0\t30\r\nd\t1\t1\t0\t31\r\n')
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, continued=True)
+        self.assertEqual((out / 'positions.txt').read_bytes(), b'ledger\tL\na\t4\t4\t0\t30\nd\t1\t1\t0\t31\n')
+        pos.write_bytes(b'a\t4\t4\t0\t30\n')
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "M", "vehicles": []}')
+        with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "L", "vehicles": []}')
+        (self.old / 'vehicles.json').write_bytes(b'{"ledg')  # 舊根匯出殘缺不擋：不拿它當證據
+        vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        (self.old / 'positions.txt').write_bytes(b'a\t1\t2\t0\t10\n')
+        with self.assertRaisesRegex(ValueError, 'invalid ledger header'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        (self.old / 'positions.txt').unlink()
+        with self.assertRaisesRegex(ValueError, 'invalid ledger header'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
 
     def test_notice_variants(self):
         (self.old / 'notices').mkdir()
