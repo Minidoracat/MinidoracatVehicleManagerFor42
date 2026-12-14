@@ -33,7 +33,7 @@ end })
 
 -- 檔案系統：files[path]＝原始內容；unreadable＝在但開不了；failWrite＝PrintWriter 吞錯（寫了等於沒寫）
 local files, unreadable, failWrite, reads, writes = {}, {}, {}, {}, {}
-function getFileReader(path, create)
+local function fileReader(path)
     reads[path] = (reads[path] or 0) + 1
     if unreadable[path] or files[path] == nil then return nil end
     local text, lines, pos = files[path], {}, 1
@@ -46,8 +46,7 @@ function getFileReader(path, create)
     local i = 0
     return { readLine = function() i = i + 1; return lines[i] end, close = function() end }
 end
-function cacheFileExists(path) return files[path] ~= nil or unreadable[path] == true end
-function getFileWriter(path, create, append)
+local function fileWriter(path, append)
     local buf = {}
     return { write = function(_, s) buf[#buf + 1] = s end,
         close = function()
@@ -56,6 +55,12 @@ function getFileWriter(path, create, append)
             files[path] = (append and files[path] or "") .. table.concat(buf)
         end }
 end
+-- 42.23 私有根：只提供 getModStorage，舊的全域檔案 API 不存在，誤用就會報錯
+local store = { reader = function(_, path) return fileReader(path) end,
+    exists = function(_, path) return files[path] ~= nil or unreadable[path] == true end,
+    writer = function(_, path) return fileWriter(path, false) end,
+    appender = function(_, path) return fileWriter(path, true) end }
+function getModStorage() return store end
 
 -- ===== 載入：Recovery 在 Export 之前（OwnershipSystem 檔頭 require 它），載入時不能 require 其他模組或讀 MVM.Own =====
 local allowed = { MinidoracatVehicleManager_API = true }
@@ -87,6 +92,7 @@ function O.state() return O.R.st end
 MVM.Own = O
 MVM.Migration = { intStr = function(n) return string.format("%d", n) end }
 function require() end -- Export 的 require 交給上面的假物件
+assert(loadfile(MEDIA .. "/shared/MinidoracatVehicleManager_Files.lua"))() -- shared 先於 server 載入，證據檔經它存
 assert(loadfile(MEDIA .. "/server/MinidoracatVehicleManager_Export.lua"))()
 
 local DIR = "MinidoracatVehicleManager/recovery-test/"

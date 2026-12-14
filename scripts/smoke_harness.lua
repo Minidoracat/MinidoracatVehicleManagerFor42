@@ -3596,6 +3596,51 @@ GOS.mode("4222")
 end)();
 
 (function()
+out("情境 P6c：舊版 MOD 已在 42.23 寫過新根（交錯），換本版接手")
+local X, D = MVM.Export, GOS.store
+GOS.mode("split")
+D.disk = {}
+boot()
+local owner = player("crossver", 1, 1)
+local a = claim(owner, vehicle(1, 111, 5101, "Base.CarNormal", 1, 1)).oid
+local b = claim(owner, vehicle(2, 112, 5102, "Base.CarNormal", 1, 1)).oid
+local save, meta, header = GOS.snapshot(), deepcopy(gmd), "ledger\t" .. O.state().ledgerId
+local path = X.folder() .. "positions.txt"
+local function at(d) return MVM.Migration.intStr(nowMs + d) end
+local function line(oid, x, d) return oid .. "\t" .. x .. "\t3\t0\t" .. at(d) .. "\n" end
+local function cold()
+    nowMs = nowMs + 11000
+    boot(deepcopy(save), true); gmd = deepcopy(meta)
+    X.world, X.journalApplied, X.exportedRevision = nil, false, nil
+end
+local function readNew() return D.disk[path] and table.concat(D.disk[path]) end
+-- 舊根：42.22 最後一場（gone 之後被釋出，帳本已沒有）；新根：舊 MOD 在 42.23 回放、壓縮後再追加
+local oldRoot = header .. "\n" .. line(a, 37, 10) .. line(b, 46, 20) .. line("gone", 9, 15)
+local newRoot = header .. "\n" .. line(a, 37, 10) .. line(b, 46, 20) .. line(b, 50, 30)
+files[path], D.disk[path] = { oldRoot }, { newRoot }
+cold(); X.tick()
+local first = readNew()
+check(X.journalApplied and rec(a).lastKnownX == 37 and rec(b).lastKnownX == 50 and table.concat(files[path]) == oldRoot
+    and X.journalError == nil and first:sub(1, #header + 1) == header .. "\n" and not first:find("gone", 1, true),
+    "新根接續舊根：本版直接接手，舊根不動、帳本已沒有的車不帶進新根")
+cold(); X.tick()
+check(X.journalApplied and readNew() == first and rec(b).lastKnownX == 50 and table.concat(files[path]) == oldRoot,
+    "第二次冷開：位置與新根內容不變")
+-- 42.22 最後一場沒存檔、舊 MOD 首 tick 跳過舊根回放：舊根的 a 比新根新。停服工具合併後部署、舊根移出
+D.disk[path], files[path] = { header .. "\n" .. line(a, 41, 40) .. line(b, 50, 30) }, nil
+cold()
+check(X.applyJournal() == 2 and rec(a).lastKnownX == 41 and rec(b).lastKnownX == 50, "部署合併後的位置檔：補回舊根較新的座標")
+-- 時序 B：新根只有舊 MOD 追加的無表頭列
+local headless = line(b, 50, 30)
+D.disk[path], files[path] = { headless }, { oldRoot }
+cold(); X.tick()
+check(not X.journalApplied and X.journalError ~= nil and readNew() == headless and table.concat(files[path]) == oldRoot,
+    "新根沒有表頭：停寫、兩根都不改")
+files[path], D.disk = nil, {}
+GOS.mode("flat")
+end)();
+
+(function()
 out("情境 P7：週期工作只替需要的人解身分、匯出沿用排序（行為與逐人解身分、整份重排相同）")
 local TK, X = MVM.Tracking, MVM.Export
 boot()

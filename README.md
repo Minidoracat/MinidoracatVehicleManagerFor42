@@ -113,7 +113,7 @@ Steam 伺服器上，本 MOD 會確認「帳號名稱」和「登入的 Steam �
 以該角色的快取目錄為準（預設 `Zomboid`，有 `-cachedir` 時以指定位置取代）。**世界目錄**：
 
 - 42.22.2：`Zomboid/Lua/MinidoracatVehicleManager/<伺服器名>/`
-- 42.23 RC4：`Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/<伺服器名>/`
+- 42.23：`Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/<伺服器名>/`
 
 單人用 `sp_<存檔名>` 取代伺服器名；遊戲保留有大小寫的字母、數字、底線與連字號，其他字元換成底線。請核對實際資料夾，避免撞名。42.23 不接受 `CON`、`AUX`、`LPT1` 等保留名稱，請在升版前處理。服名過長時 Economy 總覽只顯示相對路徑或檔名，請以名額設定視窗的完整路徑為準。
 
@@ -145,6 +145,15 @@ python scripts/vm_files.py /backup/client --client --out /review/appearance
 - 若 `*.pending.txt` 為空或無法辨識，保留整份備份，別刪副本強行開服。另建隔離目錄，從最近一次已確認的同批備份恢復主檔和副本；核對兩個根與後續變動，再用工具檢查。沒有可靠備份時請先保留現況，勿用預設值覆蓋。
 - 核准後把核對過的候選檔放到新版對應目錄，把舊本和旁邊的復原檔一起移出遊戲的舊資料根，離線保留。否則可能讀到其他批次的復原檔。只切一次寫入位置。開服驗兩份方案、各自的狀態時間、版本與實際生效值；狀態檔或總覽通報暫時失敗會補送（來源欄位被明確拒絕則查伺服器紀錄），不要因此重新套價。設定檔寫失敗則在重啟前先修正並比對。外部工具只讀本版輸出，不拿舊清單補缺；核對本次開服的匯出紀錄、`server`、`ledgerId`、`ledgerRevision`、`generatedAt` 及 `count` 與 `vehicles` 筆數，未寫完下一輪重讀。帳本沒變不會定時刷新。
 
+**舊版 MOD 已在 42.23 跑過**（遊戲先升 42.23、MOD 還是 42.22.2 版）：舊版只讀舊根、寫新根，兩根常會同名不同。本版直接接手不會壞資料，但舊根留著的話，日後新根的方案檔被刪時會重新套到舊價格。建議步驟：
+
+1. 正常停服並確認行程已結束、停掉外部寫入；另存世界、兩個資料根中該服的資料夾與 Economy 資料，以下只對副本操作。
+2. `python scripts/vm_files.py /backup/server --world servertest --continued --out /review/servertest`。`--continued` 只在新根確實接續舊根時採用新根：位置同帳本（新根有 `vehicles.json` 時也要同帳本）、兩根都有的車舊根沒有比較新；通知表頭不倒退、舊列都原樣留在新根（最後一則可被併入）；方案的同名 `.status.json` 是 `ok`。其他情況照樣停下。舊根比較新的車會列出來，確認同一世界後加 `--merge-positions` 重跑。舊根只有、帳本已沒有的車（例如已釋出）只列數量，不帶過去。
+3. 把 `--out` 的內容複製進正式新根，**之後**才把正式舊根該服資料夾整個移到快取目錄外；順序反了，沒在 42.23 上線過的車主通知會消失。工具列出的其他舊根檔（例如 `recovery.*`、`*.restore.txt`）隨資料夾一起移出。
+4. 換本版開服、先擋玩家：log 沒有 `Position journal stopped`、`Cannot load notice history`，有 `Export: Zomboid/mod_storage/…`，兩份方案 `.status.json` 為 `ok` 且 Economy 方案版本沒變；正常停服再開一次複檢後才開放。
+
+舊版畫面顯示的方案路徑是 `Zomboid/Lua/…`：若照它改了舊根、新根已有同名檔，那些修改從未生效，請在新根重新設定。停服期間不要自己把檔案放進新根，工具無法分辨。客戶端外觀不用跑工具，本版直接讀新根；外觀不對時把舊根的 `appearance.txt` 與新根比對。
+
 **清世界但沿用服名**：停服後把兩個根中該服的整個資料夾連同舊世界移到備份區，不能只清新根。先用乾淨目錄開新世界，另行確認要沿用的名額方案；不要把舊通知帶給新世界的同名玩家。異帳本、零長或損毀的位置檔會停止記錄，不會自動當成清世界。看到 `Position journal stopped` 時先停服，保留原件及 `.pending.txt`；在隔離副本用同一帳本的完整備份復原，核對表頭及各車最新座標再重開。不要把異帳本改表頭硬合併。
 
 **還原或降版時**：停寫並保存現況，換回同一備份的完整世界（含 `vehicles.db`、全部帳本分片和 `global_mod_data.bin`）、兩個資料根及外部狀態，配對原遊戲、MOD 和外部工具版本。整套換回，不要疊檔留下較新的分片、位置或復原副本，也不要只刪 `positions.txt`。隔離重開兩次核對後再開放。
@@ -153,7 +162,7 @@ python scripts/vm_files.py /backup/client --client --out /review/appearance
 
 **看到 `RECOVERY REQUIRED` 先擋玩家進場，保全現有檔案。** 讀回的車籍仍執行權限，沒讀回的車可能沒有保護。這是所有權唯讀，不是整個世界停止存檔。讀失敗的分片不再交給引擎存回；主檔在 MOD 初始化前就已由引擎註冊，沒有這層保護。重要資料請定期在停服後做完整備份。
 
-- 平時不輪詢復原申請。鎖定時在 `vehicles.json` 同目錄產生 `recovery.status.json` 和 `recovery.request.json`。42.23 RC4 的私有資料根為 `mod_storage/minidoracatvehiclemanagerfor42/`。保留案件編號，填入處理方式 `action` 和原因 `reason`，線上 `confirm` 留白。空服也只在鎖定期間每 5 秒檢查一次，受理**不會**解鎖、關服或改動車籍。
+- 平時不輪詢復原申請。鎖定時在 `vehicles.json` 同目錄產生 `recovery.status.json` 和 `recovery.request.json`。42.23 的私有資料根為 `mod_storage/minidoracatvehiclemanagerfor42/`。保留案件編號，填入處理方式 `action` 和原因 `reason`，線上 `confirm` 留白。空服也只在鎖定期間每 5 秒檢查一次，受理**不會**解鎖、關服或改動車籍。
 - `LEDGER_GOS_LIMIT`（全服達 127 個系統）或 `LEDGER_CHECK_UNAVAILABLE`（無法查檔）本身不留下永久警示。先降低系統數或排除查檔問題，再重開。其他事故可能在主檔與哨兵各留下警示；任一仍在，單靠重開或找回原片不會解鎖。
 - 停服並停止外部寫入後，保留 `server-console.txt`（含本次版本與 MOD 載入清單）。準備同版遊戲、原來的 MOD、設定和放置多份副本的空間。工具啟動的是隔離專服，不用開遊戲客戶端。若還有 UI 框架與 VehicleManager 以外的 MOD，須在沒有對外網路、沒有連到原服外部整合的隔離環境執行。缺檔、目錄連結或無法驗證時先排除問題，不要拿其他世界的檔案補。
 - 服主先用獨立主機帳號初始化。將 `<cachedir>/vm-recovery/<伺服器名>/` 限制為僅維護人員可讀寫，這裡包含完整備份、帳號資料與稽核。另授權或撤銷維護人員用 `grant` 或 `revoke` 加主機帳號；這不會修改作業系統權限。工具在 repo 根目錄和 `scripts/`，不在 Workshop 的 MOD 資料夾中。
@@ -178,7 +187,7 @@ python scripts/vm_recovery.py --cache /srv/Zomboid --server servertest check
 | `accept_loss` 接受損失 | 保留可驗讀的現況，可能永久失去車籍、分享、名額或其他資料。只有報告確認已損毀的整片才可另填 `shards` 指定片號，例如 `[2]`。暫時讀不到、缺主檔或哨兵、帳本 ID 或版次衝突不能這樣處理。Steam 服未核實的相關名稱須重新確認身分。 |
 | `orphan_release` 逐車釋出 | 接受損失後遇到只有車上見證、沒有車籍的車，先隔離。每台另案確認，待下次辨識到同一台車才可重新認領；未載入的車仍未知。不能指定新車主。 |
 
-**還原備份時**：另行授權、停服複核後，在空目錄整套換入，包含世界、`vehicles.db`、所有帳本分片、哨兵、同代位置日誌及外部資料；RC4 同時保留新舊兩個資料根。不可疊檔或混用不同代備份。保留事故原套和主機稽核；首次開服確認正常才開放，異常就整套回退。
+**還原備份時**：另行授權、停服複核後，在空目錄整套換入，包含世界、`vehicles.db`、所有帳本分片、哨兵、同代位置日誌及外部資料；42.23 同時保留新舊兩個資料根。不可疊檔或混用不同代備份。保留事故原套和主機稽核；首次開服確認正常才開放，異常就整套回退。
 
 ## 安裝
 

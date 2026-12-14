@@ -43,6 +43,55 @@ def merge(old, new):
     return ('\n'.join([header, *(row for _, row in rows.values())]) + '\n').encode()
 
 
+def newer_old(old, new):
+    """舊根比新根新的 oid（兩根都有的車）；舊根獨有的車是新根壓縮時淘汰的（例：已釋出），不算。"""
+    return sorted(oid for oid, (t, _) in old[1].items() if oid in new[1] and t > new[1][oid][0])
+
+
+def notice_rows(raw):
+    lines = re.split(r'\r\n?|\n', raw.decode('utf-8'))
+    if not lines[-1]:
+        lines.pop()
+    return [int(x) for x in lines[0].split('\t')[1:]], [line.split('\t') for line in lines[1:]]
+
+
+def notices_continue(old, new):
+    """新根是舊 MOD 在 42.23 讀舊根後接著寫的：表頭不倒退；新根最早一則以後的舊列都原樣在新根。
+    只有舊根最後一列可被併入（t、c 只增，live 可變）。淘汰只砍前段、兩版都不重編 id。"""
+    (old_read, old_next), old_rows = notice_rows(old)
+    (new_read, new_next), new_rows = notice_rows(new)
+    if new_read < old_read or new_next < old_next:
+        return False
+    if not new_rows:
+        return True
+    first = int(new_rows[0][0])
+    by_id = {row[0]: row for row in new_rows}
+    for i, row in enumerate(old_rows):
+        if int(row[0]) < first:
+            continue
+        got = by_id.get(row[0])
+        if got == row:
+            continue
+        if got is None or i != len(old_rows) - 1 or len(got) != len(row):
+            return False
+        same = all(got[k] == row[k] for k in range(len(row)) if k not in (1, 8, 9))
+        if not (same and int(got[1]) >= int(row[1]) and int(got[9]) >= int(row[9])):
+            return False
+    return True
+
+
+def plan_applied(root, name):
+    """新根方案檔有沒有被套用過：同名 .status.json 讀得到且 state 是 ok（寫回失敗時方案檔可能不等於生效方案）。"""
+    status = root / (name.removesuffix('.json') + '.status.json')
+    if not present(status):
+        return False
+    try:
+        doc = json.loads(status.read_bytes().decode('utf-8').removeprefix('\ufeff'))
+    except (ValueError, OSError):
+        return False
+    return type(doc) is dict and doc.get('state') == 'ok'
+
+
 def unique(pairs):
     obj = dict(pairs)
     require(len(obj) == len(pairs), 'duplicate JSON key')
@@ -93,6 +142,16 @@ def validate(name, raw, seen_positions):
             prev = int(row[0])
 
 
+def exported_ledger(root):
+    """新根 vehicles.json 記的帳本 id（沒有這個檔就不比）。"""
+    path = root / 'vehicles.json'
+    if not present(path):
+        return None
+    doc = json.loads(path.read_bytes().decode('utf-8').removeprefix('\ufeff'))
+    require(type(doc) is dict and isinstance(doc.get('ledgerId'), str), 'vehicles.json has no ledgerId')
+    return doc['ledgerId']
+
+
 def present(path):
     # exists() 可能把權限錯誤當成缺檔。備份內的 junction 也不能當成本角色資料。
     try:
@@ -104,7 +163,7 @@ def present(path):
     return True
 
 
-def inspect(cache, world, output=None, merge_positions=False):
+def inspect(cache, world, output=None, merge_positions=False, continued=False):
     require(present(cache) and cache.is_dir(), 'missing cachedir')
     roots = [cache / base / MOD for base in ('Lua', PRIVATE)]
     if world:
@@ -152,15 +211,43 @@ def inspect(cache, world, output=None, merge_positions=False):
             print(name, *(f'{len(b)}:{hashlib.sha256(b).hexdigest()}' if b is not None else '-' for b in data))
             seen_positions = {}
             parsed = [validate(path.name, raw, seen_positions) if raw is not None else None for raw in data]
+            if new and name == 'positions.txt' and continued:
+                ledger = exported_ledger(roots[1])
+                require(ledger is None or parsed[1][0] == 'ledger\t' + ledger, 'positions.txt ledger differs from vehicles.json')
             if old and new and old != new:
-                require(merge_positions and name == 'positions.txt', 'conflict; keep both copies')
-                candidates[name] = merge(*parsed)
+                if merge_positions and name == 'positions.txt':
+                    candidates[name] = merge(*parsed)
+                    continue
+                require(continued, 'conflict; keep both copies')
+                candidates[name] = new
+                if name == 'positions.txt':
+                    require(parsed[0][0] == parsed[1][0], 'different ledgers')
+                    newer = newer_old(*parsed)
+                    require(not newer, 'old root is newer for ' + ', '.join(newer) + '; rerun with --merge-positions')
+                    only = len(parsed[0][1].keys() - parsed[1][1].keys())
+                    if only:
+                        print(f'  {only} vehicle(s) only in the old root (released or pruned); not carried over')
+                elif name.startswith('notices/'):
+                    require(notices_continue(old, new), 'new notices do not continue the old ones')
+                elif name.endswith('.json'):
+                    require(plan_applied(roots[1], name), 'new plan was never applied (status missing or not ok)')
+                else:
+                    only = len({l.split('\t')[0] for l in re.split(r'\r\n?|\n', old.decode()) if l}
+                               - {l.split('\t')[0] for l in re.split(r'\r\n?|\n', new.decode()) if l})
+                    if only:
+                        print(f'  {only} appearance row(s) only in the old root; not carried over')
             elif old or new:
                 candidates[name] = new or old
         except (ValueError, OSError) as exc:
             errors.append(f'{name}: {exc}')
     require(not errors, '\n'.join(errors))
     require(candidates, 'no source files for this role/world')
+    if continued and world and present(roots[0]):
+        handled = {n for name in candidates for n in (name, name + '.pending.txt')}
+        rest = sorted(str(p.relative_to(roots[0])).replace('\\', '/') for p in roots[0].rglob('*')
+                      if p.is_file() and str(p.relative_to(roots[0])).replace('\\', '/') not in handled)
+        if rest:
+            print('Old root files the tool does not carry over (move them out with the whole folder):', *rest, sep='\n  ')
     if output:
         output.mkdir()
         for name, raw in candidates.items():
@@ -180,10 +267,12 @@ if __name__ == '__main__':
     role.add_argument('--client', action='store_true', help='客戶端外觀')
     parser.add_argument('--out', type=Path, help='另存到 cachedir 外不存在的目錄')
     parser.add_argument('--merge-positions', action='store_true', help='已確認同一世界：合併同帳本位置到候選目錄')
+    parser.add_argument('--continued', action='store_true',
+                        help='舊版 MOD 已在 42.23 跑過：同名不同時，新根確實接續舊根才採用新根')
     args = parser.parse_args()
     if args.merge_positions and not (args.out and args.world):
         parser.error('--merge-positions requires --out and --world')
     try:
-        inspect(args.cachedir, args.world, args.out, args.merge_positions)
+        inspect(args.cachedir, args.world, args.out, args.merge_positions, args.continued)
     except (OSError, ValueError) as error:
         sys.exit(f'STOP: {error}')

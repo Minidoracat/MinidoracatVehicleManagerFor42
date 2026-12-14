@@ -242,6 +242,13 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [*] [b]紅框[/b]：開啟期間工具列的方向盤圖示會加上紅框。
 [*] [b]自動關閉[/b]：重新登入或伺服器重啟後。
 [/list]
+[h3]升到 42.23（服主）[/h3]
+本版需要 PZ 42.23.0。MOD 的伺服器資料從 Zomboid/Lua/MinidoracatVehicleManager/ 改存到 Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/；本版先讀新位置，沒有才讀舊位置，只寫新位置。
+[olist]
+[*] [b]先停服備份[/b]：正常停服，另存世界存檔與兩個位置中該服的資料夾（有裝 Economy 也一起）。
+[*] [b]核對兩個位置[/b]：在主機下載下面「車籍復原」連結的工具，照 README「資料存在哪裡」用 scripts/vm_files.py 核對備份。從 42.22.2 直接升：同名不同就停下，先比對。[b]已用舊版 MOD 在 42.23 開過服[/b]：加 --continued，工具只在新位置確實接著舊位置寫的時候採用新位置，其他情況照樣停下。
+[*] [b]換檔與開服[/b]：先把工具產生的檔案放進新位置，再把舊位置該服資料夾整個移到別處保存（順序不能反）。開服先擋玩家，確認 log 沒有 Position journal stopped，名額方案的狀態是 ok，重開一次再開放。
+[/olist]
 [h3]車籍復原（專用伺服器，不用登入遊戲）[/h3]
 [b]看到 RECOVERY REQUIRED，先暫停讓玩家進場。[/b]伺服器會暫停所有權變更，存檔時略過讀不到的車籍分片，但世界仍會存檔，沒讀回的車可能沒有保護。
 [olist]

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -101,6 +102,128 @@ class Migration(unittest.TestCase):
         (self.new.parent / old.name).write_bytes(b'@miniLabels\t1\n')
         with self.assertRaises(ValueError):
             vm.inspect(self.cache, None)
+
+
+def notice(header, *rows):
+    return ('\n'.join([header, *rows]) + '\n').encode()
+
+
+def row(i, t, oid, live='1', c='1'):
+    return '\t'.join([str(i), str(t), 'IGUI_MVM_Test', oid, 'who', '', '', '0', live, c, '', ''])
+
+
+def plan(price):
+    group = dict(enabled=True, price=price, currency='Base_Money', limit=2)
+    return json.dumps(dict(buy=group, rent=dict(group, days=7, graceHours=72, reminderHours=48, autoRenew=True))).encode()
+
+
+class Continued(unittest.TestCase):
+    """舊版 MOD 已在 42.23 跑過：新根是舊 MOD 接著寫的（fixture 照 b92ecec 的寫法手寫，不在測試裡跑 git）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.cache = self.tmp / 'cache'
+        self.old, self.new = [self.cache / base / vm.MOD / 'srv' for base in ('Lua', vm.PRIVATE)]
+        for d in (self.old, self.new):
+            d.mkdir(parents=True)
+        # 舊根：42.22 最後一場（c 之後被釋出，只留在舊根）；新根：舊 MOD 在 42.23 回放、壓縮後再追加
+        self.old_pos = b'ledger\tL\na\t1\t2\t0\t10\nb\t2\t3\t0\t20\nc\t9\t9\t0\t15\n'
+        (self.old / 'positions.txt').write_bytes(self.old_pos)
+        self.new_pos = b'ledger\tL\na\t1\t2\t0\t10\nb\t2\t3\t0\t20\na\t4\t4\t0\t30\n'
+        (self.new / 'positions.txt').write_bytes(self.new_pos)
+        self.n = 0
+
+    def out(self):
+        self.n += 1
+        return self.tmp / f'out{self.n}'
+
+    def snapshot(self):
+        return {p: p.read_bytes() for p in self.cache.rglob('*') if p.is_file()}
+
+    def test_new_root_continues_old_one(self):
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            vm.inspect(self.cache, 'srv', self.out())
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, continued=True)
+        self.assertEqual((out / 'positions.txt').read_bytes(), self.new_pos)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_old_root_newer_needs_explicit_merge(self):
+        (self.new / 'positions.txt').write_bytes(b'ledger\tL\na\t1\t2\t0\t10\nb\t2\t3\t0\t18\n')
+        with self.assertRaisesRegex(ValueError, r'newer for b;.*--merge-positions'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, True, continued=True)
+        self.assertIn(b'b\t2\t3\t0\t20\n', (out / 'positions.txt').read_bytes())
+
+    def test_ledger_must_match_header_and_export(self):
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "L", "vehicles": []}')
+        vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "M", "vehicles": []}')
+        with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        (self.new / 'vehicles.json').unlink()
+        (self.new / 'positions.txt').write_bytes(b'ledger\tM\na\t4\t4\t0\t30\n')
+        with self.assertRaisesRegex(ValueError, 'different ledgers'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+
+    def test_broken_new_root_always_stops(self):
+        for bad in (b'', b'a\t4\t4\t0\t30\n', b'ledger\tL\na\t4\t4'):
+            (self.new / 'positions.txt').write_bytes(bad)
+            for merge in (False, True):
+                out = self.out()
+                with self.assertRaises(ValueError):
+                    vm.inspect(self.cache, 'srv', out, merge, continued=True)
+                self.assertFalse(out.exists())
+
+    def test_notice_variants(self):
+        (self.old / 'notices').mkdir()
+        (self.new / 'notices').mkdir()
+        old = notice('read\t10\t3', row(1, 10, 'o1'), row(2, 20, 'o2'))
+        (self.old / 'notices/0061.txt').write_bytes(old)
+        variants = {
+            'appended': (notice('read\t10\t4', row(1, 10, 'o1'), row(2, 20, 'o2'), row(3, 30, 'o3')), True),
+            'merged into last': (notice('read\t10\t3', row(1, 10, 'o1'), row(2, 25, 'o2', live='0', c='2')), True),
+            'reset after read failure': (notice('read\t0\t2', row(1, 30, 'o3')), False),
+            'reset then four more': (notice('read\t10\t5', row(1, 30, 'o3'), row(2, 31, 'o3'), row(3, 32, 'o3'), row(4, 33, 'o3')),
+                                     False),
+            'old rows pruned': (notice('read\t10\t4', row(3, 30, 'o3')), True),
+            'merged row changed key fields': (notice('read\t10\t3', row(1, 10, 'o1'), row(2, 25, 'o9', c='2')), False),
+        }
+        for name, (new, ok) in variants.items():
+            with self.subTest(name):
+                (self.new / 'notices/0061.txt').write_bytes(new)
+                out = self.out()
+                if ok:
+                    vm.inspect(self.cache, 'srv', out, continued=True)
+                    self.assertEqual((out / 'notices/0061.txt').read_bytes(), new)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'notices'):
+                        vm.inspect(self.cache, 'srv', out, True, continued=True)
+                    self.assertFalse(out.exists())
+        self.assertEqual((self.old / 'notices/0061.txt').read_bytes(), old)
+
+    def test_plan_needs_applied_status(self):
+        (self.old / 'paid-slots.json').write_bytes(plan(100))
+        (self.new / 'paid-slots.json').write_bytes(plan(125))
+        status = self.new / 'paid-slots.status.json'
+        for text in (None, b'{', b'{"state": "error", "error": "write_failed"}'):
+            if text is not None:
+                status.write_bytes(text)
+            with self.assertRaisesRegex(ValueError, 'never applied'):
+                vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        status.write_bytes(b'{"state": "ok", "revision": 3}')
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, continued=True)
+        self.assertEqual((out / 'paid-slots.json').read_bytes(), plan(125))
+
+    def test_leftovers_listed_not_blocking(self):
+        for name in ('recovery.evidence.txt', 'positions.txt.restore.txt', 'vehicles.json'):
+            (self.old / name).write_bytes(b'x\n')
+        vm.inspect(self.cache, 'srv', self.out(), continued=True)
 
 
 if __name__ == '__main__':

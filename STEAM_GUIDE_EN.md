@@ -242,6 +242,13 @@ Edited right on the Admin tab's "Server settings" page; these are the same setti
 [*] [b]Red frame[/b]: the steering wheel icon in the family toolbar gets a red frame while it's on.
 [*] [b]Turns off automatically[/b]: when you log in again or the server restarts.
 [/list]
+[h3]Upgrading to 42.23 (server owners)[/h3]
+This version needs PZ 42.23.0. The mod's server data moves from Zomboid/Lua/MinidoracatVehicleManager/ to Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/. It reads the new location first, falls back to the old one, and only writes the new one.
+[olist]
+[*] [b]Stop and back up first[/b]: stop the server normally and back up the world and this server's folder in both locations (and Economy's data if installed).
+[*] [b]Compare both locations[/b]: get the tools linked in the recovery section below and follow "Where data is stored" in the README to check the backup with scripts/vm_files.py. Upgrading straight from 42.22.2: any file that differs stops the check; compare them first. [b]Already ran the old mod version on 42.23[/b]: add --continued. The tool then takes the new copy only when it really continues the old one, and still stops otherwise.
+[*] [b]Swap files and start[/b]: copy the tool's output into the new location first, then move this server's old folder somewhere else (in that order). Keep players out on the first start, check the log has no Position journal stopped and both slot plans show ok, then restart once more before opening.
+[/olist]
 [h3]Recovering vehicle claims without logging in (dedicated servers)[/h3]
 [b]If you see RECOVERY REQUIRED, keep players out.[/b] The server pauses ownership changes and skips unreadable claim files when saving. The world still saves, and vehicles whose claims did not load may be unprotected.
 [olist]
