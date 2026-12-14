@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 import json
 import tempfile
 import unittest
@@ -157,12 +159,17 @@ class Continued(unittest.TestCase):
             vm.inspect(self.cache, 'srv', self.out(), continued=True)
         out = self.out()
         vm.inspect(self.cache, 'srv', out, True, continued=True)
-        self.assertIn(b'b\t2\t3\t0\t20\n', (out / 'positions.txt').read_bytes())
+        # 只換回兩根都有、舊根較新的 b；舊根獨有的 c 不帶回來
+        self.assertEqual((out / 'positions.txt').read_bytes(), b'ledger\tL\na\t1\t2\t0\t10\nb\t2\t3\t0\t20\n')
 
     def test_ledger_must_match_header_and_export(self):
         (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "L", "vehicles": []}')
         vm.inspect(self.cache, 'srv', self.out(), continued=True)
         (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "M", "vehicles": []}')
+        with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        # 新根只有匯出、位置只在舊根：照樣要同帳本
+        (self.new / 'positions.txt').unlink()
         with self.assertRaisesRegex(ValueError, 'vehicles.json'):
             vm.inspect(self.cache, 'srv', self.out(), continued=True)
         (self.new / 'vehicles.json').unlink()
@@ -191,10 +198,19 @@ class Continued(unittest.TestCase):
             'reset then four more': (notice('read\t10\t5', row(1, 30, 'o3'), row(2, 31, 'o3'), row(3, 32, 'o3'), row(4, 33, 'o3')),
                                      False),
             'old rows pruned': (notice('read\t10\t4', row(3, 30, 'o3')), True),
+            'header only, read moved on': (notice('read\t30\t3'), True),
+            'header only, write cut short': (notice('read\t10\t3'), False),
             'merged row changed key fields': (notice('read\t10\t3', row(1, 10, 'o1'), row(2, 25, 'o9', c='2')), False),
+            'last row changed without merge count': (notice('read\t10\t3', row(1, 10, 'o1'), row(2, 25, 'o2', live='0')), False),
+            'merge turned live back on': (notice('read\t10\t3', row(1, 10, 'o1'), row(2, 25, 'o2', c='2')), False),
         }
+        # 舊根早期的 10 欄列：MOD 讀進來後寫成 12 欄仍算原樣
+        variants['10-column old rows rewritten as 12'] = (notice('read\t10\t4', row(1, 10, 'o1'), row(2, 20, 'o2'), row(3, 30, 'o3')), True)
+        olds = {'10-column old rows rewritten as 12': notice('read\t10\t3', row(1, 10, 'o1'), row(2, 20, 'o2').removesuffix('\t\t')),
+                'merge turned live back on': notice('read\t10\t3', row(1, 10, 'o1'), row(2, 20, 'o2', live='0'))}
         for name, (new, ok) in variants.items():
             with self.subTest(name):
+                (self.old / 'notices/0061.txt').write_bytes(olds.get(name, old))
                 (self.new / 'notices/0061.txt').write_bytes(new)
                 out = self.out()
                 if ok:
@@ -204,26 +220,38 @@ class Continued(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'notices'):
                         vm.inspect(self.cache, 'srv', out, True, continued=True)
                     self.assertFalse(out.exists())
-        self.assertEqual((self.old / 'notices/0061.txt').read_bytes(), old)
+                self.assertEqual((self.old / 'notices/0061.txt').read_bytes(), olds.get(name, old))
 
     def test_plan_needs_applied_status(self):
-        (self.old / 'paid-slots.json').write_bytes(plan(100))
-        (self.new / 'paid-slots.json').write_bytes(plan(125))
         status = self.new / 'paid-slots.status.json'
-        for text in (None, b'{', b'{"state": "error", "error": "write_failed"}'):
-            if text is not None:
-                status.write_bytes(text)
-            with self.assertRaisesRegex(ValueError, 'never applied'):
-                vm.inspect(self.cache, 'srv', self.out(), continued=True)
-        status.write_bytes(b'{"state": "ok", "revision": 3}')
-        out = self.out()
-        vm.inspect(self.cache, 'srv', out, continued=True)
-        self.assertEqual((out / 'paid-slots.json').read_bytes(), plan(125))
+        # 兩根不同、只有新根、兩根相同：採用新根的方案都要有 ok 狀態
+        for old in (plan(100), None, plan(125)):
+            with self.subTest(old=old):
+                path = self.old / 'paid-slots.json'
+                path.unlink(missing_ok=True)
+                if old:
+                    path.write_bytes(old)
+                (self.new / 'paid-slots.json').write_bytes(plan(125))
+                status.unlink(missing_ok=True)
+                for text in (None, b'{', b'{"state": "error", "error": "write_failed"}'):
+                    if text is not None:
+                        status.write_bytes(text)
+                    with self.assertRaisesRegex(ValueError, 'cannot confirm'):
+                        vm.inspect(self.cache, 'srv', self.out(), continued=True)
+                status.write_bytes(b'{"state": "ok", "revision": 3}')
+                out = self.out()
+                vm.inspect(self.cache, 'srv', out, continued=True)
+                self.assertEqual((out / 'paid-slots.json').read_bytes(), plan(125))
 
     def test_leftovers_listed_not_blocking(self):
-        for name in ('recovery.evidence.txt', 'positions.txt.restore.txt', 'vehicles.json'):
+        (self.old / 'notices').mkdir()
+        for name in ('recovery.evidence.txt', 'positions.txt.restore.txt', 'vehicles.json', 'notices/0061.txt.restore.txt'):
             (self.old / name).write_bytes(b'x\n')
-        vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        out = self.out()
+        with redirect_stdout(io.StringIO()) as printed:
+            vm.inspect(self.cache, 'srv', out, continued=True)
+        self.assertIn('notices/0061.txt.restore.txt', printed.getvalue())
+        self.assertEqual(sorted(p.name for p in out.rglob('*')), ['positions.txt'])
 
 
 if __name__ == '__main__':

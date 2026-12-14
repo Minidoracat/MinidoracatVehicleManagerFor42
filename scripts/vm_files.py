@@ -48,22 +48,32 @@ def newer_old(old, new):
     return sorted(oid for oid, (t, _) in old[1].items() if oid in new[1] and t > new[1][oid][0])
 
 
+def continue_positions(old, new):
+    """接續模式的合併：以新根的車為準，只把兩根都有、舊根較新的列換成舊根的；舊根獨有的車不帶回來。"""
+    rows = dict(new[1])
+    for oid in newer_old(old, new):
+        rows[oid] = old[1][oid]
+    return ('\n'.join([new[0], *(row for _, row in rows.values())]) + '\n').encode()
+
+
 def notice_rows(raw):
     lines = re.split(r'\r\n?|\n', raw.decode('utf-8'))
     if not lines[-1]:
         lines.pop()
-    return [int(x) for x in lines[0].split('\t')[1:]], [line.split('\t') for line in lines[1:]]
+    # 早期的 10 欄列被 MOD 讀進來後一律寫成 12 欄（車名、車型空白），先補齊再比
+    return [int(x) for x in lines[0].split('\t')[1:]], [(line.split('\t') + ['', ''])[:12] for line in lines[1:]]
 
 
 def notices_continue(old, new):
     """新根是舊 MOD 在 42.23 讀舊根後接著寫的：表頭不倒退；新根最早一則以後的舊列都原樣在新根。
-    只有舊根最後一列可被併入（t、c 只增，live 可變）。淘汰只砍前段、兩版都不重編 id。"""
+    只有舊根最後一列可被併入（要有 oid；t 不減、c 遞增、live 只會由 1 變 0）。淘汰只砍前段、兩版都不重編 id。"""
     (old_read, old_next), old_rows = notice_rows(old)
     (new_read, new_next), new_rows = notice_rows(new)
     if new_read < old_read or new_next < old_next:
         return False
     if not new_rows:
-        return True
+        # 舊版只在新增、合併（都會留下這則）或標已讀（read 前進）時存檔：只剩表頭又沒前進的是寫到一半
+        return not old_rows or new_read > old_read
     first = int(new_rows[0][0])
     by_id = {row[0]: row for row in new_rows}
     for i, row in enumerate(old_rows):
@@ -72,10 +82,10 @@ def notices_continue(old, new):
         got = by_id.get(row[0])
         if got == row:
             continue
-        if got is None or i != len(old_rows) - 1 or len(got) != len(row):
+        if got is None or i != len(old_rows) - 1 or not row[3]:
             return False
-        same = all(got[k] == row[k] for k in range(len(row)) if k not in (1, 8, 9))
-        if not (same and int(got[1]) >= int(row[1]) and int(got[9]) >= int(row[9])):
+        same = all(got[k] == row[k] for k in range(12) if k not in (1, 8, 9))
+        if not (same and int(got[1]) >= int(row[1]) and int(got[9]) > int(row[9]) and got[8] <= row[8]):
             return False
     return True
 
@@ -186,7 +196,8 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
             notices = root / 'notices'
             if present(notices):
                 for path in notices.iterdir():
-                    if path.name.lower().endswith('.txt'):
+                    # .restore.txt 是中斷復原時保留的整份舊檔，不是通知主檔（接續模式列在舊根剩餘檔）
+                    if path.name.lower().endswith('.txt') and not path.name.lower().endswith('.restore.txt'):
                         name = path.name.removesuffix('.pending.txt')
                         require(re.fullmatch(r'(?:[a-f0-9]{4})+\.txt', name), 'unknown notice filename')
                         names.add('notices/' + name)
@@ -211,33 +222,36 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
             print(name, *(f'{len(b)}:{hashlib.sha256(b).hexdigest()}' if b is not None else '-' for b in data))
             seen_positions = {}
             parsed = [validate(path.name, raw, seen_positions) if raw is not None else None for raw in data]
-            if new and name == 'positions.txt' and continued:
-                ledger = exported_ledger(roots[1])
-                require(ledger is None or parsed[1][0] == 'ledger\t' + ledger, 'positions.txt ledger differs from vehicles.json')
             if old and new and old != new:
-                if merge_positions and name == 'positions.txt':
-                    candidates[name] = merge(*parsed)
-                    continue
-                require(continued, 'conflict; keep both copies')
+                require(continued or (merge_positions and name == 'positions.txt'), 'conflict; keep both copies')
                 candidates[name] = new
-                if name == 'positions.txt':
+                if name == 'positions.txt' and not continued:
+                    candidates[name] = merge(*parsed)
+                elif name == 'positions.txt':
                     require(parsed[0][0] == parsed[1][0], 'different ledgers')
                     newer = newer_old(*parsed)
-                    require(not newer, 'old root is newer for ' + ', '.join(newer) + '; rerun with --merge-positions')
+                    require(not newer or merge_positions,
+                            'old root is newer for ' + ', '.join(newer) + '; rerun with --merge-positions')
+                    if newer:
+                        candidates[name] = continue_positions(*parsed)
                     only = len(parsed[0][1].keys() - parsed[1][1].keys())
                     if only:
                         print(f'  {only} vehicle(s) only in the old root (released or pruned); not carried over')
                 elif name.startswith('notices/'):
                     require(notices_continue(old, new), 'new notices do not continue the old ones')
-                elif name.endswith('.json'):
-                    require(plan_applied(roots[1], name), 'new plan was never applied (status missing or not ok)')
-                else:
+                elif name == 'appearance.txt':
                     only = len({l.split('\t')[0] for l in re.split(r'\r\n?|\n', old.decode()) if l}
                                - {l.split('\t')[0] for l in re.split(r'\r\n?|\n', new.decode()) if l})
                     if only:
                         print(f'  {only} appearance row(s) only in the old root; not carried over')
             elif old or new:
                 candidates[name] = new or old
+            if continued and name == 'positions.txt' and name in candidates:
+                ledger = exported_ledger(roots[1])
+                header = re.split(rb'\r\n?|\n', candidates[name], maxsplit=1)[0].decode()
+                require(ledger is None or header == 'ledger\t' + ledger, 'positions.txt ledger differs from vehicles.json')
+            if continued and name.endswith('.json') and new is not None and candidates.get(name) is new:
+                require(plan_applied(roots[1], name), 'cannot confirm the applied plan (status missing or not ok)')
         except (ValueError, OSError) as exc:
             errors.append(f'{name}: {exc}')
     require(not errors, '\n'.join(errors))

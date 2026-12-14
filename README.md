@@ -145,12 +145,12 @@ python scripts/vm_files.py /backup/client --client --out /review/appearance
 - 若 `*.pending.txt` 為空或無法辨識，保留整份備份，別刪副本強行開服。另建隔離目錄，從最近一次已確認的同批備份恢復主檔和副本；核對兩個根與後續變動，再用工具檢查。沒有可靠備份時請先保留現況，勿用預設值覆蓋。
 - 核准後把核對過的候選檔放到新版對應目錄，把舊本和旁邊的復原檔一起移出遊戲的舊資料根，離線保留。否則可能讀到其他批次的復原檔。只切一次寫入位置。開服驗兩份方案、各自的狀態時間、版本與實際生效值；狀態檔或總覽通報暫時失敗會補送（來源欄位被明確拒絕則查伺服器紀錄），不要因此重新套價。設定檔寫失敗則在重啟前先修正並比對。外部工具只讀本版輸出，不拿舊清單補缺；核對本次開服的匯出紀錄、`server`、`ledgerId`、`ledgerRevision`、`generatedAt` 及 `count` 與 `vehicles` 筆數，未寫完下一輪重讀。帳本沒變不會定時刷新。
 
-**舊版 MOD 已在 42.23 跑過**（遊戲先升 42.23、MOD 還是 42.22.2 版）：舊版只讀舊根、寫新根，兩根常會同名不同。本版直接接手不會壞資料，但舊根留著的話，日後新根的方案檔被刪時會重新套到舊價格。建議步驟：
+**舊版 MOD 已在 42.23 跑過**（遊戲先升 42.23、MOD 還是 42.22.2 版）：舊版在 42.23 只寫新根；讀取時新根有同名檔就讀新根，沒有才讀舊根。所以第一次存檔後兩根常會同名不同。本版的讀法相同，不會自動比對或合併兩根：舊根若有較新的位置、新根的檔寫到一半，換版也不會補回；舊根留著的話，日後新根的方案檔被刪時還會重新套到舊價格。換版前請照下列步驟核對：
 
 1. 正常停服並確認行程已結束、停掉外部寫入；另存世界、兩個資料根中該服的資料夾與 Economy 資料，以下只對副本操作。
-2. `python scripts/vm_files.py /backup/server --world servertest --continued --out /review/servertest`。`--continued` 只在新根確實接續舊根時採用新根：位置同帳本（新根有 `vehicles.json` 時也要同帳本）、兩根都有的車舊根沒有比較新；通知表頭不倒退、舊列都原樣留在新根（最後一則可被併入）；方案的同名 `.status.json` 是 `ok`。其他情況照樣停下。舊根比較新的車會列出來，確認同一世界後加 `--merge-positions` 重跑。舊根只有、帳本已沒有的車（例如已釋出）只列數量，不帶過去。
+2. `python scripts/vm_files.py /backup/server --world servertest --continued --out /review/servertest`。`--continued` 只在新根確實接續舊根時採用新根：兩份位置檔同帳本、兩根都有的車舊根沒有比較新，而且要採用的位置檔和新根 `vehicles.json` 同帳本；通知表頭不倒退、舊列都原樣留在新根（最後一則可被併入），只剩表頭時已讀時間要比舊根新；採用新根的方案，同名 `.status.json` 要是 `ok`。其他情況照樣停下。舊根比較新的車會列出來，確認同一世界後加 `--merge-positions` 重跑，只換回這幾台的位置。舊根只有、新根已沒有的車（例如已釋出）只列數量，不帶過去。
 3. 把 `--out` 的內容複製進正式新根，**之後**才把正式舊根該服資料夾整個移到快取目錄外；順序反了，沒在 42.23 上線過的車主通知會消失。工具列出的其他舊根檔（例如 `recovery.*`、`*.restore.txt`）隨資料夾一起移出。
-4. 換本版開服、先擋玩家：log 沒有 `Position journal stopped`、`Cannot load notice history`，有 `Export: Zomboid/mod_storage/…`，兩份方案 `.status.json` 為 `ok` 且 Economy 方案版本沒變；正常停服再開一次複檢後才開放。
+4. 換本版開服、先擋玩家：log 沒有 `Position journal stopped`、`Cannot load notice history`，有 `Export: Zomboid/mod_storage/…`。有裝 Economy 的服，兩份方案 `.status.json` 為 `ok` 且 Economy 方案版本沒變；沒裝 Economy 的服狀態是 Economy 不可用，屬正常。正常停服再開一次複檢後才開放。
 
 舊版畫面顯示的方案路徑是 `Zomboid/Lua/…`：若照它改了舊根、新根已有同名檔，那些修改從未生效，請在新根重新設定。停服期間不要自己把檔案放進新根，工具無法分辨。客戶端外觀不用跑工具，本版直接讀新根；外觀不對時把舊根的 `appearance.txt` 與新根比對。
 
