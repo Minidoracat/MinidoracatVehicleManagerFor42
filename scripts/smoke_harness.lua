@@ -60,31 +60,51 @@ SGlobalObjectSystem = { new = function(cls, name)
     o:initSystem()
     return o
 end, initSystem = function() end, RegisterSystemClass = function(cls) SGlobalObjectSystem.registered = cls end }
--- 分片系統：registerSystem(name) 回傳帶 modData 的系統；gosDisk＝上次存檔（每系統只存白名單鍵）
+-- 分片系統：GOS.disk＝上次存檔（每系統只存白名單鍵），GOS.live＝已註冊的系統（存檔時寫出）
 -- （主 chunk 區域變數已近 200 上限：分片 mock 收在單一表 GOS）
-local GOS = { disk = {}, live = {}, validEmpty = {} } -- validEmpty[name]：引擎讀得完、沒有存檔鍵的合法 GOS 檔（版本有效）
+-- validEmpty[name]：引擎讀得完、沒有存檔鍵的合法 GOS 檔（版本有效）；cut[name]：讀到一半掛掉（鍵已讀進、版本沒設）；objects[name]：檔裡的全域物件數
+local GOS = { disk = {}, live = {}, validEmpty = {}, cut = {}, objects = {} }
 function GOS.copy(t)
     if type(t) ~= "table" then return t end
     local c = {}
     for k, v in pairs(t) do c[k] = GOS.copy(v) end
     return c
 end
+function GOS.same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for k, v in pairs(a) do if not GOS.same(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+end
+-- 沒有 registerSystem：帳本不能用它（會再讀一次檔，SGlobalObjects.java:31-39），呼叫就報錯。newSystem 只建空系統、不讀檔
 SGlobalObjects = { others = 5, getSystemCount = function()
     local n = SGlobalObjects.others + 1 -- 原版 5 個＋主帳本
     for _ in pairs(GOS.live) do n = n + 1 end
     return n
-end, registerSystem = function(name)
-    if GOS.live[name] then return GOS.live[name] end
-    local disk = GOS.disk[name]
-    local sys = { md = GOS.copy(disk or {}), keys = nil, ver = disk and (next(disk) or GOS.validEmpty[name]) and 253 or -1 }
+end, newSystem = function(name)
+    if GOS.live[name] then error("system with that name already exists") end
+    local sys = { md = {}, keys = nil }
     function sys:setModDataKeys(k) self.keys = k end
     function sys:setObjectModDataKeys() end
     function sys:setObjectSyncKeys() end
     function sys:getModData() return self.md end
-    function sys:loadedWorldVersion() return self.ver end -- 沒檔、讀壞（{}）＝-1
     GOS.live[name] = sys
     return sys
 end }
+-- 不註冊的讀檔：SGlobalObjectSystem 建構子＋load（SGlobalObjectSystem.java:240-272）。GOS.disk[name]＝{}：什麼都讀不到的檔（0 bytes、檔頭壞）
+zombie = { globalObjects = { SGlobalObjectSystem = { new = function(name)
+    local p = { md = {}, ver = -1 }
+    function p:load()
+        local disk = GOS.disk[name]
+        if disk == nil then return end
+        self.md = GOS.copy(disk)
+        if not GOS.cut[name] and (next(disk) or GOS.validEmpty[name]) then self.ver = 253 end
+    end
+    function p:getModData() return self.md end
+    function p:loadedWorldVersion() return self.ver end
+    function p:getObjectCount() return GOS.objects[name] or 0 end
+    return p
+end } } }
 function GOS.save()
     for name, sys in pairs(GOS.live) do
         local out = {}
@@ -767,13 +787,76 @@ check(O.lookup(stray) == "UNCLAIMED_WITNESS_STRIPPED" and witness(stray) == nil 
 check(claim(B, stray).ok, "剝除後可正常 claim（無不可綁 DoS）")
 check(rec(ack.oid).recordState == "ORPHANED", "clone 情境中原紀錄依規則 5 轉 ORPHANED")
 
+do
+    local st = O.state()
+    st.recoveryOrphans, st.lossAcceptedRevision = {}, st.ledgerRevision
+    local a = vehicle(4, 304, 3004, "Base.CarNormal", 1, 1)
+    local b = vehicle(5, 305, 3005, "Base.CarNormal", 1, 1)
+    for _, v in ipairs({a, b}) do
+        rawset(v.parts.Engine.md, "MinidoracatVehicleManager", { oid = "lost", epoch = "gen1", owner = "bob" })
+    end
+    local rev = st.ledgerRevision
+    O.observeVehicle(a)
+    check(O.lookup(a) == "QUARANTINED" and witness(a) and not O.canUse(B, a, "DRIVE")
+        and claim(B, a).reason == "ALREADY_CLAIMED" and st.ledgerRevision == rev + 1,
+        "接受損失後只有車上見證：隔離只記一次，不信車主、不准認領")
+    local packed = { script = "Base.CarNormal", keyId = 3004, parts = { Engine = a.parts.Engine.md } }
+    local sale, why = O.canTransferStored(B, packed)
+    local transfer, reason = O.transferStored(packed, B)
+    check(not sale and why == "QUARANTINED" and not transfer and reason == "QUARANTINED" and witness(a),
+        "收納車的待查見證不能當成無主車換手")
+    local id = next(st.recoveryOrphans)
+    GOS.save()
+    boot(GOS.copy(O.R.meta), true, true)
+    world[a.id], world[b.id] = a, b
+    vehicleList = { a, b }
+    check(O.state().recoveryOrphans[id] == true and O.lookup(a) == "QUARANTINED",
+        "已遇到的孤兒在重開後仍待主機處理")
+    O.state().recoveryOrphans[id] = "release"
+    local previous = O.R.status
+    O.R.status = "RECOVERY_REQUIRED"
+    local lockedRev = O.state().ledgerRevision
+    check(not O.canUse(B, a, "DRIVE") and not O.canUse(B, b, "DRIVE") and witness(a) and witness(b)
+        and O.state().ledgerRevision == lockedRev and O.state().recoveryOrphans[id] == "release",
+        "再次鎖定時只拒絕，不新增孤兒、不消耗待執行的釋出")
+    O.R.status = previous
+    check(O.lookup(b) == "QUARANTINED" and witness(b) and not O.canUse(B, b, "DRIVE"),
+        "同見證、不同車不能套用另一台的釋出")
+    check(O.lookup(a) == "UNCLAIMED_WITNESS_STRIPPED" and not witness(a) and not O.state().recoveryOrphans[id]
+        and claim(player("alice", 0, 0), a).ok, "逐車釋出只生效一次，確認後才能認領")
+    local owned = rec(witness(a).oid)
+    local old = deepcopy(witness(a))
+    O.setState(owned, "RELEASED", "TEST")
+    O.removeRecord(owned)
+    rawset(a.parts.Engine.md, "MinidoracatVehicleManager", old)
+    check(O.lookup(a) == "UNCLAIMED_WITNESS_STRIPPED" and not witness(a),
+        "本代合法解除後就算載回舊見證，也不會再被隔離")
+    local prev = rec(witness(stray).oid)
+    local prior = deepcopy(witness(stray))
+    O.setState(prev, "RELEASED", "TEST")
+    O.removeRecord(prev)
+    rawset(stray.parts.Engine.md, "MinidoracatVehicleManager", prior)
+    check(O.lookup(stray) == "UNCLAIMED_WITNESS_STRIPPED" and not witness(stray),
+        "前代倖存紀錄合法解除後，舊見證不是事故孤兒")
+end
+
 out("情境 9／14：同 sqlId 兩筆可授權 → quarantine；索引重建一致")
 boot()
 ack = claim(player("alice", 0, 0), vehicle(1, 101, 5001, "Base.CarNormal", 1, 1))
 disk = GOS.snapshot()
 local dup = deepcopy(rec(ack.oid)); dup.oid = "uuid-dup00001"; dup.ownerUser = "mallory"
 disk.recordsByOid[dup.oid] = dup
+do
+    local lockedDisk = deepcopy(disk)
+    lockedDisk.recovery = "LEDGER_RECORDS_MISSING"
+    local healthyGmd = deepcopy(gmd)
+    boot(lockedDisk, true)
+    check(not O.ready() and rec(ack.oid).recordState == "ACTIVE" and rec(dup.oid).recordState == "ACTIVE",
+        "鎖定時重建索引不能把兩筆重號都改成隔離")
+    gmd = healthyGmd
+end
 boot(disk, true)
+O.ready()
 check(rec(ack.oid).recordState == "QUARANTINED" and rec(dup.oid).recordState == "QUARANTINED", "重複 sqlId 兩筆都 quarantine")
 local before = 0
 for _ in pairs(O.R.bySqlId) do before = before + 1 end
@@ -1242,12 +1325,17 @@ check(O.ready() == false and O.R.status == "RECOVERY_REQUIRED" and records() == 
 -- 中間那一片沒有檔而後面的有（每次存檔每一片都會寫，所以這一定是掉了資料）：後面的照樣開，但不能當成正常
 GOS.disk = deepcopy(files); GOS.disk[NAME .. "2"] = nil
 boot(deepcopy(oldMeta), true, true); gmd = deepcopy(oldGmd)
-check(#O.R.shards == 3 and records() == 30, "第 2 片沒有檔：第 3 片照樣開（30 筆）")
+local oid3 = nil
+for oid, k in pairs(O.R.where.recordsByOid) do if k == 3 then oid3 = oid end end
+check(O.R.shards[2] == nil and GOS.live[NAME .. "2"] == nil and O.R.shards[3] ~= nil and records() == 30 and oid3 ~= nil
+    and O.R.shards[3].data.recordsByOid[oid3] == rec(oid3) and O.R.shardFacts[2].state == "missing" and O.R.meta.shardCount == 3,
+    "第 2 片沒有檔：不註冊、片號留著；第 3 片照樣讀進來（30 筆，索引指向第 3 片）")
 check(O.ready() == false and O.R.status == "RECOVERY_REQUIRED" and logged("LEDGER_SHARD_MISSING"), "第 2 片沒有檔：RECOVERY_REQUIRED（LEDGER_SHARD_MISSING）")
--- 接著存檔：缺的第 2 片被寫成空檔，但主檔那次沒寫成（還是只記 1 片的舊主檔）。檔案上看不出缺口了，只剩 sentinel 記著
+-- 接著存檔：沒註冊的第 2 片不寫（仍然缺檔），主檔那次沒寫成（還是只記 1 片的舊主檔）：照樣認得出缺口，sentinel 也記著
 GOS.save()
 boot(deepcopy(oldMeta), true, true)
-check(O.ready() == false and O.R.status == "RECOVERY_REQUIRED", "缺片進 RECOVERY 後存檔、主檔沒寫成：sentinel 記著，照樣 RECOVERY_REQUIRED")
+check(O.ready() == false and O.R.status == "RECOVERY_REQUIRED" and GOS.disk[NAME .. "2"] == nil,
+    "缺片進 RECOVERY 後存檔、主檔沒寫成：缺的片沒被寫成空檔，照樣 RECOVERY_REQUIRED")
 -- 最後一片沒有檔（剛開的片還沒存到就當機）：照常
 GOS.disk = deepcopy(files); GOS.disk[NAME .. "3"] = nil
 boot(deepcopy(oldMeta), true, true); gmd = deepcopy(oldGmd)
@@ -1258,8 +1346,11 @@ check(O.ready() == false and logged("LEDGER_RECORDS_MISSING"), "主檔記有資�
 -- 主檔沒記到的最後一片被截空：查檔看得到檔在（0 bytes 也算），讀不進來＝掉資料（RC4 T8 實測 0 bytes 回 true）
 GOS.disk = deepcopy(files); GOS.disk[NAME .. "3"] = {}
 boot(deepcopy(oldMeta), true, true); gmd = deepcopy(oldGmd)
-check(O.ready() == false and logged("LEDGER_RECORDS_MISSING") and #O.R.shards == 3 and records() == 40,
-    "主檔沒記到的最後一片被截空：認得出來（LEDGER_RECORDS_MISSING），不和沒有檔混在一起")
+check(O.ready() == false and logged("LEDGER_RECORDS_MISSING") and O.R.shards[3] == nil and O.R.shardFacts[3].state == "unreadable"
+    and O.R.shardFacts[3].expected == nil and records() == 40,
+    "主檔沒記到的最後一片被截空：認得出來（LEDGER_RECORDS_MISSING）、不註冊，不和沒有檔混在一起")
+GOS.save()
+check(GOS.disk[NAME .. "3"] ~= nil and next(GOS.disk[NAME .. "3"]) == nil, "讀不進來的片存檔後原檔不動（不寫成空片）")
 -- 主檔與 sentinel 都不在、分片檔還在：不把它們當成新世界的帳本
 GOS.disk = deepcopy(files)
 boot(nil, false, true)
@@ -1298,7 +1389,7 @@ O.onStart()
 check(O.R.status == "RECOVERY_REQUIRED" and gmd.MinidoracatVehicleManagerSentinel.recovery == "LEDGER_RECORDS_MISSING"
     and gmd.MinidoracatVehicleManagerSentinel.recordCount == newGmd.MinidoracatVehicleManagerSentinel.recordCount,
     "開服事件：判出 RECOVERY、sentinel 記下原因，其他欄位不動")
-GOS.save() -- 缺的第 2 片寫成空檔；主檔那次沒寫成：下面拿沒記號的舊主檔重開
+GOS.save() -- 截空的第 2 片不註冊、不寫；主檔那次沒寫成：下面拿沒記號的舊主檔重開
 boot(deepcopy(newMeta), true, true)
 check(O.ready() == false and O.R.status == "RECOVERY_REQUIRED", "主檔沒寫成、分片與 GMD 寫成後重開：sentinel 記著，照樣 RECOVERY_REQUIRED")
 GOS.disk = deepcopy(files)
@@ -1315,7 +1406,7 @@ check(O.ready() == false and logged("LEDGER_RECORDS_MISSING"), "還沒判定就�
 GOS.disk = deepcopy(truncDisk)
 boot(deepcopy(newMeta), true, true); gmd = deepcopy(newGmd)
 check(O.ready() == false, "16b 前置：回到剛截空、已判定 RECOVERY 的狀態")
--- 進了 RECOVERY 之後照常存檔（缺的片寫成空檔、主檔照寫）：下次開服仍然 RECOVERY，不會因為檔案又一致了就放行
+-- 進了 RECOVERY 之後照常存檔（截空的片不寫、主檔照寫）：下次開服仍然 RECOVERY
 local recDisk = deepcopy(GOS.disk)
 GOS.save()
 local recMeta, recGmd = deepcopy(O.R.meta), deepcopy(gmd)
@@ -1454,11 +1545,12 @@ boot(deepcopy(meta1), true, true); gmd = deepcopy(gmd1)
 check(O.ready() == true and #O.R.shards == 1 and GOS.live[NAME .. "2"] == nil, "16c 前置：開服只開第 1 片")
 O.mapSet("quotaOverrides", "user4", 9)
 check(O.ready() == false and O.R.meta.recovery == "LEDGER_SHARD_MISSING" and O.R.shards[2] == nil and O.R.meta.sizes[2] == nil
-    and GOS.live[NAME .. "2"] ~= nil, "擴片時查檔說沒有、註冊卻讀到第 2 片：RECOVERY_REQUIRED，帳本不用這片（已註冊）")
+    and GOS.live[NAME .. "2"] == nil and O.R.shardFacts[2].state == "unknown",
+    "擴片時查檔說沒有、讀檔卻讀到第 2 片：RECOVERY_REQUIRED，不註冊、帳本不用這片")
 GOS.lie = {}
 GOS.save()
-check(GOS.disk[NAME .. "2"].data.quotaOverrides.user2 == 9 and GOS.disk[NAME .. "2"].data.quotaOverrides.user4 == nil
-    and O.R.shards[1].data.quotaOverrides.user4 == 9, "已註冊的第 2 片照原樣存回；這一筆放進第 1 片")
+check(GOS.same(GOS.disk[NAME .. "2"], files[NAME .. "2"]) and O.R.shards[1].data.quotaOverrides.user4 == 9,
+    "第 2 片原檔不動；這一筆放進第 1 片")
 -- 擴片那一刻查不了（第 2 片其實在磁碟上、被截空）：不開這片（開了存檔會蓋掉），這一場 RECOVERY、不記進存檔；這一筆照樣做完
 GOS.disk = { [NAME .. "1"] = deepcopy(files[NAME .. "1"]) }
 boot(deepcopy(meta1), true, true); gmd = deepcopy(gmd1)
@@ -1527,8 +1619,9 @@ check(O.ready() == false and O.R.loadFault == "LEDGER_RECORDS_MISSING" and O.R.m
 GOS.save()
 GOS.lie = {}
 boot(deepcopy(O.R.meta), true, true)
-check(O.ready() == false and O.R.meta.recovery == "LEDGER_RECORDS_MISSING" and O.R.loadFault == nil and O.R.shards[3].read,
-    "存檔重開（截空的片已存成可讀的空片，載入判不出）：靠記號仍 RECOVERY_REQUIRED")
+check(O.ready() == false and O.R.meta.recovery == "LEDGER_RECORDS_MISSING" and O.R.loadFault == "LEDGER_RECORDS_MISSING"
+    and O.R.shards[3] == nil and next(GOS.disk[NAME .. "3"]) == nil,
+    "存檔重開：截空的第 3 片沒被寫成空片，照樣認出，記號也在")
 -- 對照：同樣停在第 2 片，主檔記的第 3 片其實沒有檔（再問回 false 或查不了）：不判掉資料，只是這一場查不了
 for _, again in ipairs({ false, "nil" }) do
     GOS.disk = deepcopy(files)
@@ -1581,6 +1674,54 @@ check(O.R.loadFault == "LEDGER_MAIN_MISSING", "主檔不在＋中間缺片：LED
 GOS.disk = deepcopy(files)
 boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
 check(O.ready() == true and #O.R.shards == 3 and O.state().quotaOverrides.user3 == 9, "查得了之後重開：READY、資料都在")
+-- 接手的片（只讀一次、newSystem 接手）改 1 筆、存檔重開讀回新值
+O.mapSet("quotaOverrides", "user2", 5); O.bump(nil)
+GOS.save()
+boot(deepcopy(O.R.meta), true, true)
+check(O.ready() == true and O.state().quotaOverrides.user2 == 5 and O.R.where.quotaOverrides.user2 == 2
+    and SGlobalObjects.getSystemCount() == SGlobalObjects.others + 4, "接手的片改 1 筆、存檔重開讀回新值，系統數不多")
+-- 讀到一半掛掉、檔裡有全域物件、多了不認得的鍵或表：都不接手、不註冊，存檔後原檔不變，判掉資料；後面的片照樣讀
+for _, how in ipairs({ "cut", "objects", "extraKey", "extraMap" }) do
+    GOS.disk = deepcopy(files)
+    if how == "cut" then GOS.cut[NAME .. "2"] = true
+    elseif how == "objects" then GOS.objects[NAME .. "2"] = 1
+    elseif how == "extraKey" then GOS.disk[NAME .. "2"].other = {}
+    else GOS.disk[NAME .. "2"].data.someoneElse = {} end
+    local before = deepcopy(GOS.disk[NAME .. "2"])
+    boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+    check(O.ready() == false and O.R.loadFault == "LEDGER_RECORDS_MISSING" and O.R.shards[2] == nil and GOS.live[NAME .. "2"] == nil
+        and O.R.shardFacts[2].state == "unreadable" and O.R.shardFacts[2].expected == 0 and O.state().quotaOverrides.user3 == 9
+        and O.R.meta.sizes[2][2] == 1,
+        "第 2 片不合格（" .. how .. "）：不註冊、記 unreadable，主檔記的筆數留著，第 3 片照樣讀進來")
+    GOS.save()
+    check(GOS.same(GOS.disk[NAME .. "2"], before), "第 2 片不合格（" .. how .. "）：存檔後原檔不變")
+    GOS.cut, GOS.objects = {}, {}
+end
+-- 同鍵出現在兩片：帳本用前一片的，後一片照常接手、不刪來源，帳本鎖住
+GOS.disk = deepcopy(files)
+GOS.disk[NAME .. "3"].data.quotaOverrides.user1 = 7
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+check(O.ready() == false and O.R.loadFault == "LEDGER_DUPLICATE_KEY" and O.R.shardFacts[3].state == "duplicate"
+    and O.state().quotaOverrides.user1 == 9 and O.R.where.quotaOverrides.user1 == 1 and O.R.shards[3].data.quotaOverrides.user1 == 7,
+    "同鍵在兩片：RECOVERY_REQUIRED（LEDGER_DUPLICATE_KEY），帳本用第 1 片的值")
+GOS.save()
+check(GOS.disk[NAME .. "3"].data.quotaOverrides.user1 == 7 and GOS.disk[NAME .. "3"].data.quotaOverrides.user3 == 9,
+    "重複的鍵存檔後兩片都原樣留著")
+-- 有缺口時不擴片、不補開缺的片號（第 2 片沒有檔，其他片都滿）
+GOS.disk = deepcopy(files); GOS.disk[NAME .. "2"] = nil
+boot(deepcopy(meta3), true, true); gmd = deepcopy(gmd3)
+O.mapSet("quotaOverrides", "user9", 9)
+check(O.R.shardFacts[2].state == "missing" and GOS.live[NAME .. "2"] == nil and GOS.live[NAME .. "4"] == nil
+    and O.R.where.quotaOverrides.user9 ~= 2 and O.R.meta.shardCount == 3, "有缺口：不擴片、不開缺的第 2 片")
+-- 離線補缺片：只有維護模式、只補確定缺檔的片，原片號、記 0 筆
+check(O.restoreMissingShard(2) == false and O.R.shards[2] == nil, "不是離線維護：不補缺片")
+O.maintenance = true
+check(O.restoreMissingShard(1) == false and O.restoreMissingShard(2) == true and O.R.shards[2] ~= nil and O.R.meta.sizes[2][1] == 0
+    and O.R.meta.sizes[2][2] == 0 and O.R.shardFacts[2].state == "new" and O.R.meta.shardCount == 3 and O.restoreMissingShard(2) == false,
+    "離線補缺片：只補缺檔的第 2 片，原片號、0 筆，不重複補")
+O.maintenance = nil
+GOS.save()
+check(GOS.disk[NAME .. "2"] ~= nil and next(GOS.disk[NAME .. "2"].data.quotaOverrides) == nil, "補的缺片存成空片")
 O.SHARD_LIMITS.entries = lim
 GOS.mode("4222")
 end)();
@@ -10452,6 +10593,85 @@ check(res == "RELEASED" and why == "QUOTA_EXCEEDED" and r5.recordState == "RELEA
     "買家只有寬限中的付費名額：RELEASED, QUOTA_EXCEEDED；重判只讀一次權益")
 RL.evaluate = ev0
 MinidoracatEconomy = nil
+end)();
+(function()
+    out("離線維護：副本試讀、雙記號、同名帳號與逐車核對")
+    local function run(action, steam, missing, orphan)
+        files["vm-maintenance.txt"] = { action, "\n", steam and "1" or "0", "\n", missing or "", "\n", orphan or "", "\n" }
+        files["vm-maintenance.json"] = nil
+        Ledger.instance.system.loadedWorldVersion = function() return 251 end
+        local start = handlers.OnServerStarted
+        start[#start]()
+        local report = table.concat(files["vm-maintenance.json"])
+        return report:find('"ok": true', 1, true) ~= nil
+    end
+    for _, steam in ipairs({ true, false }) do
+        boot()
+        O.ready()
+        local v = vehicle(10, 111, 8111, "Base.CarNormal", 1, 1)
+        local r = O.createRecord("owner", v, O.hostPart(v, nil))
+        r.grants = { { user = "guest", bits = MVM.ACTIONS.DRIVE } }
+        r.factionShare, r.factionState, r.factionOwnerUser = true, "GRANTED", "leader"
+        O.mapSet("pendingRebindByLegacyKey", 1001, { ownerUser = "waiting" })
+        O.mapSet("quotaOverrides", "quota", 7)
+        O.mapSet("guardOverrides", "guard", 2)
+        O.mapSet("knownUsers", "known", true)
+        O.mapSet("ownerActivity", "idle", { lastSuccessfulLoginAtMs = 1 })
+        O.mapSet("rvStays", "stay", { x = 1, y = 2 })
+        O.mapSet("identityBindings", "safe", { sid = 76561198000000000, src = "IMPORT" })
+        GOS.save()
+        local sn = gmd.MinidoracatVehicleManagerSentinel
+        local meta = deepcopy(O.R.meta)
+        local rev = meta.ledgerRevision
+        meta.recovery, sn.recovery = "LEDGER_RECORDS_MISSING", "LEDGER_RECORDS_MISSING"
+        dofile("scripts/vm_maintenance.lua")
+        boot(meta, true, true)
+        check(run("inspect", steam) and not O.ready() and sn.recovery and meta.recovery and sn.ledgerRevision == rev,
+            "維護讀取不能建基準、解除鎖或放行日常維護")
+        local emptyTail = deepcopy(meta)
+        emptyTail.shardCount, emptyTail.sizes[2] = 2, { 0, 0 }
+        boot(emptyTail, true, true)
+        check(not run("verify", steam) and sn.recovery and emptyTail.recovery, "未存過的空尾片不能當成完整清冊")
+        boot(meta, true, true)
+        check(run("verify", steam) and not meta.recovery and not sn.recovery and meta.ledgerRevision == rev,
+            "主機已核對完整時清兩記號、不推版次")
+        sn.recordCount = 2
+        boot(deepcopy(meta), true, true)
+        check(run("inspect", steam) and table.concat(files["vm-maintenance.json"]):find("LEDGER_RECORDS_MISSING", 1, true),
+            "只剩哨兵筆數差仍回報車籍損失")
+        meta.recovery, sn.recovery = "LEDGER_RECORDS_MISSING", "LEDGER_RECORDS_MISSING"
+        meta.shardCount, meta.sizes[2], meta.sizes[3] = 3, { 1, 0 }, { 0, 0 }
+        boot(meta, true, true)
+        check(not run("verify", steam) and not run("accept_loss", steam) and sn.recovery and meta.recovery,
+            "缺片不能宣稱完整，也不能略過逐片確認")
+        check(run("accept_loss", steam, "2,4") and not sn.recovery and not meta.recovery and sn.recordCount == 1
+            and sn.ledgerRevision == rev + 1 and meta.ledgerRevision == rev + 1 and meta.sizes[2][1] == 0
+            and meta.sizes[3][1] == 0 and meta.sizes[4][1] == 0 and meta.shardCount == 4,
+            "已選缺片、未存空尾片、主檔外明選壞片按原號補回")
+        local names = O.state().identityBindings
+        check(names.safe.sid == 76561198000000000 and (not steam or
+            (names.owner.reserved and names.guest.reserved and names.leader.reserved and names.waiting.reserved and names.quota.reserved
+            and names.guard.reserved and names.known.reserved and names.idle.reserved and names.stay.reserved)) and (steam or not names.owner),
+            "Steam 保留所有殘留關聯名稱，舊綁定與非 Steam 不變")
+        GOS.save()
+        O.maintenance = nil
+        boot(deepcopy(meta), true, true)
+        steamActive = steam
+        local p = player("owner", 1, 1, { sid = 555 })
+        O.onNewGame(p)
+        check(O.ready() and O.canUse(p, v, "DRIVE") == (not steam),
+            "接受後同名帳號不可在 Steam 服認領，非 Steam 照常")
+        local holds = O.state().recoveryOrphans
+        holds.a, holds.b = true, true
+        O.bump(nil)
+        O.maintenance = true
+        boot(deepcopy(O.R.meta), true, true)
+        check(not run("orphan_release", steam, "", "absent") and run("orphan_release", steam, "", "b")
+            and O.state().recoveryOrphans.a == true and O.state().recoveryOrphans.b == "release",
+            "只准釋出待查清單中本案確認的車")
+        O.maintenance = nil
+        table.remove(handlers.OnServerStarted)
+    end
 end)();
 (function() -- 新增的通知鍵要決定歸哪一類；不歸類（只在「全部」出現）的要列進 other（主 chunk 的 local 已滿，包成函式）
     local other = { IGUI_MVM_Notice_AdminReleased = true, IGUI_MVM_Notice_AdminDeleted = true }

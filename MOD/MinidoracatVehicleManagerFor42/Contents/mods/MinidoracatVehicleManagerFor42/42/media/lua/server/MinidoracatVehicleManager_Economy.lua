@@ -71,6 +71,7 @@ end
 
 -- 開服偵測一次（Economy 允許在它的 ModData 初始化前註冊，不需重試）
 function E.init()
+    if O.maintenance then return end
     E.src, E.error = nil, nil
     if not isServer() then E.status = "OFF"; return end
     if MinidoracatEconomy == nil then E.status = "ABSENT"; return end

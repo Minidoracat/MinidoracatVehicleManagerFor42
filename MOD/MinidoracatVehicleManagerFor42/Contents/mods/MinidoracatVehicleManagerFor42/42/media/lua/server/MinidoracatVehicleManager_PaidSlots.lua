@@ -313,7 +313,7 @@ function PS.poll(product)
 end
 
 function PS.tick()
-    if E.status ~= "READY" then return end
+    if O.maintenance or E.status ~= "READY" then return end
     local t = getTimestampMs()
     if MVM.recent(t, PS.lastPollMs, PS.POLL_MS) then return end
     PS.lastPollMs = t
@@ -322,6 +322,7 @@ end
 
 -- 排在 E.init 之後（本檔 require Economy，它先註冊 OnServerStarted）
 function PS.start()
+    if O.maintenance then return end
     PS.lastPollMs = 0
     for _, product in ipairs(MVM.PRODUCTS) do
         local p = PS.of[product]

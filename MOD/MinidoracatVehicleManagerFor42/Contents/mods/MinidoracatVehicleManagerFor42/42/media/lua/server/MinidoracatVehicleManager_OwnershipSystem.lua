@@ -4,6 +4,7 @@
 -- 見證寫在零件 modData，只作一致性證據。
 if isClient() then return end
 require "MinidoracatVehicleManager_API"
+require "MinidoracatVehicleManager_Recovery"
 require "Map/SGlobalObjectSystem"
 require "Vehicles/TimedActions/ISRemoveBurntVehicle"
 
@@ -252,21 +253,46 @@ local function fileFound(name)
 end
 local function shardFound(k) return fileFound(SYSTEM_NAME .. "_" .. k) end
 
-local function openShard(k)
-    local system = SGlobalObjects.registerSystem(SYSTEM_NAME .. "_" .. k) -- 已存在的分片檔在這裡載入
+-- 讀一片、不註冊：建構子不進全服清單（加進清單的只有 SGlobalObjects.newSystem，SGlobalObjects.java:41-50），讀檔例外由引擎接住
+-- （SGlobalObjectSystem.java:240-272）。這兩個類別 42.22.2 與 42.23 RC4 只差檔頭版本號與路徑檢查。
+-- "ok", data＝整個檔讀完、只有 data、裡面只有帳本的表、沒有全域物件；"bad"＝有檔的證據（讀出任何鍵或讀完整個檔）卻不合格
+-- （截斷時巢狀表整張讀完才掛回外層，KahluaTableImpl.java:319-333，所以 data 在但沒讀完也算 bad）；
+-- "none"＝什麼都沒讀到：沒有檔、0 bytes、檔頭壞都長這樣，要靠查檔分
+local MAPSET = {}
+for _, m in ipairs(O.SHARDED_MAPS) do MAPSET[m] = true end
+local function peekClass()
+    local cls = zombie and zombie.globalObjects and zombie.globalObjects.SGlobalObjectSystem
+    return cls ~= nil and cls.new ~= nil and cls or nil
+end
+local function readShard(k)
+    local peek = peekClass().new(SYSTEM_NAME .. "_" .. k)
+    if O.maintenance then print("[VM-MAINT] READ " .. k) end
+    peek:load()
+    if O.maintenance then print("[VM-MAINT] END " .. k) end
+    local md, ver = peek:getModData(), peek:loadedWorldVersion()
+    local any, ok = false, ver >= 0 and peek:getObjectCount() == 0
+    for key, v in pairs(md) do
+        any = true
+        if key ~= "data" or type(v) ~= "table" then ok = false end
+    end
+    if ok and md.data ~= nil then
+        for m, t in pairs(md.data) do if not MAPSET[m] or type(t) ~= "table" then ok = false end end
+        if ok then return "ok", md.data end
+    end
+    return (any or ver >= 0) and "bad" or "none"
+end
+
+-- 接手讀好的資料：newSystem 只建系統、不讀檔（registerSystem 才會再 load 一次，SGlobalObjects.java:31-39），存檔照常寫 data
+local function adopt(k, data)
+    local system = SGlobalObjects.newSystem(SYSTEM_NAME .. "_" .. k)
     system:setModDataKeys({ "data" })
     system:setObjectModDataKeys({})
     system:setObjectSyncKeys({})
     local md = system:getModData()
     setmetatable(md, Shard)
-    -- 讀檔有沒有成功：我們存的分片一定有 data（空的也有）；截空或寫壞的檔讀不進來，引擎接住例外，data 就不在
-    -- （0 bytes 在 bb.limit 就丟；巢狀表整張讀完才掛回外層：SGlobalObjectSystem.java:240-270、KahluaTableImpl.java:319-333）
-    local read = type(md.data) == "table"
-    -- 有檔的證據：讀到 data，或整個 GOS 檔讀完（loadedWorldVersion 最後才設，SGlobalObjectSystem.java:192-207）
-    local found = read or system:loadedWorldVersion() >= 0
-    if not read then md.data = {} end
+    md.data = data or {}
     for _, m in ipairs(O.SHARDED_MAPS) do if type(md.data[m]) ~= "table" then md.data[m] = {} end end
-    local sh = { k = k, data = md.data, read = read, found = found, records = 0, entries = 0 }
+    local sh = { k = k, data = md.data, records = 0, entries = 0 }
     R.shards[k] = sh
     R.meta.sizes[k] = { 0, 0 }
     return sh
@@ -279,36 +305,36 @@ local function countInto(sh, map, d)
     z[1], z[2] = sh.records, sh.entries
 end
 
--- 新項目放第一個還有空間的分片；都滿了就開新分片。項目寫入後不再搬動，所以存檔寫到一半當機不會讓項目在分片間遺失
+-- 新項目放第一個還有空間的已註冊分片；都滿了就接在所有已知片號之後開新片（不看陣列長度：沒註冊的片號留給原檔）。
+-- 項目寫入後不再搬動，所以存檔寫到一半當機不會讓項目在分片間遺失。一片都沒註冊時回 nil
 local function pickShard(map)
-    local lim = O.SHARD_LIMITS
-    for k, sh in ipairs(R.shards) do
-        if (map == "recordsByOid" and sh.records < lim.records) or (map ~= "recordsByOid" and sh.entries < lim.entries) then
+    local lim, last = O.SHARD_LIMITS, R.meta.shardCount
+    for k = 1, last do
+        local sh = R.shards[k]
+        if sh and ((map == "recordsByOid" and sh.records < lim.records) or (map ~= "recordsByOid" and sh.entries < lim.entries)) then
             return k
         end
     end
-    if R.status == "RECOVERY_REQUIRED" then
-        -- 已經在 RECOVERY（例：同一筆操作剛撞到下面那種片）：不再開新片，照下面放
-    elseif #R.shards < lim.shards and SGlobalObjects.getSystemCount() < lim.systemBudget then
-        local k = #R.shards + 1
+    if R.status == "RECOVERY_REQUIRED" or R.loadFault or R.checkBroken or R.gosLimit then
+        -- 已經在 RECOVERY（例：同一筆操作剛撞到下面那種片），或載入時有片沒註冊（缺口、讀不了、查不了、GOS 上限）：不開新片，照下面放
+    elseif last < lim.shards and SGlobalObjects.getSystemCount() < lim.systemBudget then
+        local k = last + 1
+        -- 開之前重查：查檔與讀檔都說沒有才是新片
         local seen = shardFound(k)
-        if seen == false then
-            local sh = openShard(k)
-            if not sh.found then
-                R.meta.shardCount = k
-                O.audit("WARN", "LEDGER_SHARD", { reason = "opened shard " .. k })
-                return k
-            end
-            -- 查檔說沒有、註冊時卻讀到檔（查完到註冊之間才出現）：同下面的撞檔。已註冊的這片照原樣存回，不放新項目
-            R.shards[k], R.meta.sizes[k] = nil, nil
+        if seen == false and readShard(k) == "none" then
+            adopt(k, nil)
+            R.meta.shardCount, R.shardFacts[k] = k, { state = "new" }
+            O.audit("WARN", "LEDGER_SHARD", { reason = "opened shard " .. k })
+            return k
         end
+        R.shardFacts[k] = { state = "unknown" }
         if seen == nil then
             -- 這一刻查不了：磁碟上可能有這片，不開（開了下次存檔會蓋掉它）。這一場 RECOVERY、不記進存檔（同開服查不了）
             O.audit("ERROR", "LEDGER_SHARD", { reason = "cannot check whether shard " .. k .. " is on disk; not opened" })
             R.checkBroken, R.status = true, "INIT"
         else
-            -- 磁碟上已有開服時沒掃到的第 k 片（開服之後才出現，例：執行中還原了備份）：不用它、原檔不動，帳本進 RECOVERY，
-            -- 之後的變更都被擋。這一筆操作照下面放進最空的分片做完：中途拒絕會留下半筆（轉讓已解除舊紀錄才建新紀錄）；
+            -- 磁碟上已有開服時沒掃到的第 k 片（開服之後才出現，例：執行中還原了備份；查檔說沒有、讀卻讀到也算）：不註冊、原檔不動，
+            -- 帳本進 RECOVERY，之後的變更都被擋。這一筆操作照下面放進最空的分片做完：中途拒絕會留下半筆（轉讓已解除舊紀錄才建新紀錄）；
             -- 它和開服以來每一筆一樣是在缺片的帳本上做的，只有換回備份才乾淨（2026-12-05 裁決）
             O.audit("ERROR", "LEDGER_SHARD", { reason = "shard " .. k .. " is on disk but was not loaded at startup" })
             R.meta.recovery, R.status = R.meta.recovery or "LEDGER_SHARD_MISSING", "INIT"
@@ -318,8 +344,11 @@ local function pickShard(map)
         O.audit("ERROR", "LEDGER_SHARD", { reason = "all shards full" })
     end
     -- ponytail: 分片數或全伺服器 GOS 系統數已達上限；只記錄錯誤，放進最空的分片（真的逼近 10 MiB 時要改成拒絕新綁定）
-    local best = 1
-    for k, sh in ipairs(R.shards) do if sh.records + sh.entries < R.shards[best].records + R.shards[best].entries then best = k end end
+    local best = nil
+    for k = 1, last do
+        local sh = R.shards[k]
+        if sh and (best == nil or sh.records + sh.entries < R.shards[best].records + R.shards[best].entries) then best = k end
+    end
     return best
 end
 
@@ -331,6 +360,11 @@ function O.mapSet(map, key, value)
     if k == nil then
         if value == nil then return end
         k = pickShard(map)
+        if k == nil then
+            -- 一片都沒註冊（全都讀不了、缺或查不了，帳本已在 RECOVERY）：只改記憶體，這一筆不會存檔
+            O.audit("ERROR", "LEDGER_SHARD", { reason = "no shard loaded; " .. map .. " change kept in memory only" })
+            return
+        end
         where[key] = k
         countInto(R.shards[k], map, 1)
     elseif value == nil then
@@ -340,35 +374,27 @@ function O.mapSet(map, key, value)
     R.shards[k].data[map][key] = value
 end
 
--- 掉了資料的分片：檔在卻讀不進來（截空、寫壞），或主檔記這片有資料、檔卻不在（那次沒寫成）。
--- 不看筆數：合法刪除、主檔較舊、版本回退留下的筆數差都不算；寫失敗而留著舊檔的看不出來
-local function shardLost(onDisk)
-    for k, sh in pairs(R.shards) do if onDisk[k] and not sh.read then return true end end
-    for k, z in pairs(R.expect) do
-        -- 查不了檔時，沒開的片（GOS 上限）不知道在不在：不判
-        if type(z) == "table" and (z[1] or 0) + (z[2] or 0) > 0 and not onDisk[k] and (R.shards[k] ~= nil or not R.checkBroken) then
-            return true
-        end
-    end
-    return false
-end
-
--- 載入：主系統中繼資料＋全部分片合併成 RAM 邏輯帳本。舊版（未分片、大表在主系統 state 內）一次搬進分片
+-- 載入：主系統中繼資料＋全部分片合併成 RAM 邏輯帳本。舊版（未分片、大表在主系統 state 內）一次搬進分片。
+-- 每片先讀、不註冊（readShard），合格才接手（adopt）；不合格的片不註冊：註冊了引擎存檔就照原路徑寫回空片
+-- （SGlobalObjectSystem.java:274-300，沒有單片取消註冊或略過存檔的介面），原檔留在磁碟上。每片的結果當場記進 R.shardFacts[k]
 local function loadLedger(saved)
-    R.shards, R.where = {}, {}
+    R.shards, R.where, R.shardFacts = {}, {}, {}
     for _, m in ipairs(O.SHARDED_MAPS) do R.where[m] = {} end
     local meta, legacy = nil, nil
     if type(saved) == "table" and type(saved.ledgerId) == "string" then
         meta = saved
         if type(saved.recordsByOid) == "table" then legacy = saved end
     end
+    -- 離線維護用：主檔載入前原本的記號與 schema（下面會改 meta）
+    R.originalRecovery, R.originalSchema = meta and meta.recovery, meta and meta.schemaVersion
+    R.originalShardCount = meta and meta.shardCount
     local fresh = meta == nil
-    -- 對照：主檔剛由引擎讀進來，同一個查法卻說沒有，或任何一次查不了（nil）＝這一場查檔結果不可信（照常載入會把查不了的片當成
-    -- 沒有檔）。新世界就不建帳本（建了會寫出主檔與第 1 片，蓋掉「主檔不在而分片在」的證據）；舊世界照開主檔記的片（註冊時的讀檔
-    -- 不受影響，車照樣受保護），這一場 RECOVERY、不記進存檔。查到一半才查不了的：之前查到的照用（逐片往上查，top 以下都有答案）
+    -- 對照：主檔剛由引擎讀進來，同一個查法卻說沒有，或任何一次查不了（nil），或沒有不註冊的讀法＝這一場查檔結果不可信（照常載入會
+    -- 把查不了的片當成沒有檔）。新世界就不建帳本（建了會寫出主檔與第 1 片，蓋掉「主檔不在而分片在」的證據）；舊世界照讀主檔記的片
+    -- （讀得進來的照常接手，車照樣受保護），這一場 RECOVERY、不記進存檔。查到一半才查不了的：之前查到的照用（逐片往上查，top 以下都有答案）
     local seen = fileFound(SYSTEM_NAME)
-    R.checkBroken = seen == nil or (not fresh and not seen)
-    -- 每個系統檔各自寫入，主檔可能比分片檔舊（那次沒寫成）：磁碟上有的分片檔都要開，主檔記的片數只當下限
+    R.checkBroken = seen == nil or (not fresh and not seen) or peekClass() == nil
+    -- 每個系統檔各自寫入，主檔可能比分片檔舊（那次沒寫成）：磁碟上有的分片檔都要讀，主檔記的片數只當下限
     local onDisk, top, checked = {}, 0, 0
     for k = 1, R.checkBroken and 0 or O.SHARD_LIMITS.shards do
         local found = shardFound(k)
@@ -381,12 +407,12 @@ local function loadLedger(saved)
     end
     if R.checkBroken then
         O.audit("ERROR", "LEDGER_SHARD", { reason = "cannot check which ledger files exist (checkSaveFileExists missing, gave no answer,"
-            .. " or did not see the loaded main file)" })
+            .. " did not see the loaded main file, or no way to read a shard without registering it)" })
         if fresh then return nil end
     end
     meta = meta or freshMeta()
     R.meta = meta
-    -- 主檔上次存的每片筆數（升級前的主檔沒有＝不比），之後換成這次實際載入的
+    -- 主檔上次存的每片筆數（升級前的主檔沒有＝不比），之後換成這次實際載入的；沒註冊的片留原值
     R.expect = type(meta.sizes) == "table" and meta.sizes or {}
     meta.sizes = {}
     -- 邏輯帳本：大表是自己的欄位，其餘欄位讀寫都落到中繼資料（主系統存檔的就是 meta）
@@ -400,52 +426,76 @@ local function loadLedger(saved)
         O.audit("WARN", "LEDGER_SHARD", { reason = "main file recorded " .. count .. " shards, found " .. top
             .. "; if you just restored a backup, stop the server, delete every gos_" .. SYSTEM_NAME .. "*.bin and restore again" })
     end
-    for k = 1, math.max(count, top) do
-        -- 全服 GOS 系統數超過 127 所有客戶端的 GOS 初始化都壞（客戶端用有號 byte 讀，SGlobalObjects.java:103-104、CGlobalObjects.java:105）：
-        -- 寧可不開、這一場 RECOVERY，也不拖垮所有 MOD。沒開的檔留在磁碟上不動，其他 MOD 減少後重開就讀得回來，所以不記進存檔
+    local last, dup = math.max(count, top), false
+    for k = 1, last do
+        local z = R.expect[k]
+        local fact = { expected = type(z) == "table" and z[1] or nil }
+        R.shardFacts[k] = fact
         if SGlobalObjects.getSystemCount() >= 127 then
-            R.gosLimit = true
-            O.audit("ERROR", "LEDGER_SHARD", { reason = "GOS systems at 127, shard " .. k .. " and later not opened" })
-            break
-        end
-        local sh = openShard(k)
-        -- 正式讀到也算在：查檔之後才出現、或查不了而沒掃的片，不能讓掃描結果蓋過這一次。沒掃到的片讀不進來時再問一次：
-        -- 確定在＝檔在卻讀壞（截空），要判掉資料；不然這一場存檔把它寫成合法的空片，證據就沒了。主檔都查不到時不信它的「在」
-        if sh.found or (seen and k > checked and shardFound(k) == true) then onDisk[k] = true end
-        for _, m in ipairs(O.SHARDED_MAPS) do
-            local t, where, dup = sh.data[m], R.where[m], nil
-            for key, value in pairs(t) do
-                if where[key] == nil then
-                    where[key] = k
-                    st[m][key] = value
-                    countInto(sh, m, 1)
-                else
-                    dup = dup or {}
-                    dup[#dup + 1] = key
-                end
+            -- 全服 GOS 系統數超過 127 所有客戶端的 GOS 初始化都壞（客戶端用有號 byte 讀，SGlobalObjects.java:103-104、CGlobalObjects.java:105）：
+            -- 寧可不開、這一場 RECOVERY，也不拖垮所有 MOD。沒開的檔留在磁碟上不動，其他 MOD 減少後重開就讀得回來，所以不記進存檔
+            if not R.gosLimit then
+                O.audit("ERROR", "LEDGER_SHARD", { reason = "GOS systems at 127, shard " .. k .. " and later not opened" })
             end
-            for _, key in ipairs(dup or {}) do t[key] = nil end -- 同鍵出現在兩片（不該發生）：留第一片
+            fact.state, R.gosLimit = "limit", true
+        else
+            local how, data = nil, nil
+            if peekClass() then how, data = readShard(k) end
+            if how == "ok" then
+                -- 讀到也算在：查檔之後才出現、或查不了而沒掃的片，不能讓掃描結果蓋過
+                onDisk[k] = true
+                local sh, again = adopt(k, data), nil
+                for _, m in ipairs(O.SHARDED_MAPS) do
+                    local where = R.where[m]
+                    for key, value in pairs(sh.data[m]) do
+                        if where[key] == nil then where[key], st[m][key] = k, value else again = again or m end
+                        countInto(sh, m, 1)
+                    end
+                end
+                fact.state, fact.records, fact.entries = again and "duplicate" or "read", sh.records, sh.entries
+                if again then
+                    -- 同鍵出現在兩片（不該發生）：帳本用前一片的，這片原樣留著存回，不刪來源；帳本鎖住等管理員處理
+                    dup = true
+                    O.audit("ERROR", "LEDGER_SHARD", { reason = "shard " .. k .. " repeats keys of an earlier shard in " .. again .. "; ledger locked" })
+                end
+            else
+                -- 沒讀成：讀到一半＝檔在；什麼都沒讀到就看查檔（掃描過的片照掃描；沒掃到的再問一次，主檔都查不到時不信它的「在」）
+                local there = how == "bad" or nil
+                if how == "none" then
+                    if k <= checked then there = onDisk[k] == true elseif seen then there = shardFound(k) end
+                end
+                if there then onDisk[k] = true end
+                fact.state = there and "unreadable" or there == false and "missing" or "unknown"
+            end
         end
     end
-    meta.shardCount = #R.shards
-    if R.gosLimit then
-        -- 沒開的片：主檔原本記的片數與筆數留著，這一場存檔不蓋掉，下次開得了的時候照樣比得到
-        meta.shardCount = math.max(count, top)
-        for k, z in pairs(R.expect) do if R.shards[k] == nil then meta.sizes[k] = z end end
+    -- 每次存檔每一片都會寫：主檔不在而分片檔在、讀不進來的片、主檔記有資料的片不在、中間少一個檔，都是掉了資料，O.ready 會擋下。
+    -- 不看筆數：合法刪除、主檔較舊、版本回退留下的筆數差都不算；寫失敗而留著舊檔的看不出來。
+    -- 只少主檔沒記資料的最後幾片＝剛開的片還沒存到（新世界的第 1 片也是），確定沒有檔就照常開成空片。
+    -- 載入當下就判、就記進主檔：晚一點才判的話中間存過一次檔就比不出來了
+    top = 0
+    for k in pairs(onDisk) do top = math.max(top, k) end
+    local lost, hole = false, false
+    for k = 1, last do
+        local f, z = R.shardFacts[k], R.expect[k]
+        local had = type(z) == "table" and (z[1] or 0) + (z[2] or 0) > 0
+        if f.state == "unreadable" or (f.state == "missing" and had) then
+            lost = true
+        elseif f.state == "missing" and k < top then
+            hole = true
+        elseif f.state == "missing" and not R.checkBroken then
+            if SGlobalObjects.getSystemCount() >= 127 then f.state, R.gosLimit = "limit", true else adopt(k, nil); f.state = "new" end
+        end
     end
+    -- 沒註冊的片：原片號與主檔記的筆數留著，這一場存檔不蓋掉，下次開得了、或換回備份時照樣比得到
+    meta.shardCount = last
+    for k = 1, last do if R.shards[k] == nil then meta.sizes[k] = R.expect[k] end end
     if SGlobalObjects.getSystemCount() > O.SHARD_LIMITS.systemBudget then
         -- 磁碟上有的分片都要開（不開就查不到那些紀錄）；超過預算只能記錄，請管理員減少其他 MOD 的 GOS 系統
         O.audit("ERROR", "LEDGER_SHARD", { reason = "GOS systems " .. SGlobalObjects.getSystemCount() .. " over budget" })
     end
-    -- 每次存檔每一片都會寫：主檔不在而分片檔在、主檔記有資料的片沒讀回來、中間少一個檔，都是掉了資料，O.ready 會擋下。
-    -- 只少主檔也沒記到的最後幾片＝剛開的片還沒存到，照常。載入當下就判、就記進主檔：meta.sizes 已換成這次讀到的筆數，
-    -- 晚一點才判的話中間存過一次檔就比不出來了
-    top = 0
-    for k in pairs(onDisk) do top = math.max(top, k) end
-    local hole = false
-    for k = 1, top - 1 do hole = hole or not onDisk[k] end
-    R.loadFault = (fresh and top > 0 and "LEDGER_MAIN_MISSING") or (shardLost(onDisk) and "LEDGER_RECORDS_MISSING")
-        or (hole and "LEDGER_SHARD_MISSING") or nil
+    R.loadFault = (fresh and top > 0 and "LEDGER_MAIN_MISSING") or (lost and "LEDGER_RECORDS_MISSING")
+        or (hole and "LEDGER_SHARD_MISSING") or (dup and "LEDGER_DUPLICATE_KEY") or nil
     if legacy and R.loadFault == nil and not R.gosLimit and not R.checkBroken then
         for _, m in ipairs(O.SHARDED_MAPS) do
             local t = legacy[m]
@@ -456,6 +506,20 @@ local function loadLedger(saved)
     meta.schemaVersion = meta.schemaVersion or SCHEMA_VERSION
     meta.recovery = meta.recovery or R.loadFault
     return fresh
+end
+
+-- 維護副本可能已移除比主檔新的損毀尾片；只准依序補回主機明選且再次確認沒有檔的片。
+function O.restoreMissingShard(k)
+    local f = R.shardFacts[k]
+    if O.maintenance ~= true or k > O.SHARD_LIMITS.shards or R.shards[k] ~= nil
+        or not ((f and f.state == "missing") or (not f and k == R.meta.shardCount + 1))
+        or SGlobalObjects.getSystemCount() >= 127 or shardFound(k) ~= false or readShard(k) ~= "none" then
+        return false
+    end
+    adopt(k, nil)
+    R.shardFacts[k] = { state = "new" }
+    R.meta.shardCount = math.max(R.meta.shardCount, k)
+    return true
 end
 
 function Ledger:initSystem()
@@ -479,9 +543,10 @@ function Ledger:initSystem()
     -- 原版在 new() 回傳後才設 instance（SGlobalObjectSystem.lua:246），此時 O.state() 還是 nil：
     -- 不先設，rebuildIndex 空手而回，重啟後帳本在、索引空，車被當孤兒見證剝除（E2E phase1-mp 實踩）
     Ledger.instance = self
-    O.rebuildIndex()
+    -- 離線維護只讀：rebuildIndex 會隔離紀錄（改帳本），不做
+    if O.maintenance ~= true then O.rebuildIndex(false) end
     MVM.log("ledger " .. R.loaded .. " ledgerId=" .. s(R.meta.ledgerId) .. " revision=" .. s(R.meta.ledgerRevision)
-        .. " shards=" .. #R.shards)
+        .. " shards=" .. R.meta.shardCount)
 end
 
 function Ledger:getInitialStateForClient() return nil end
@@ -518,13 +583,13 @@ end
 
 -- §4.3 載入判定；GOS 與 GMD 都載入後才可判斷：開服時（下面的 OnServerStarted／OnGameStart）就做，其他呼叫端拿快取的結果
 function O.ready()
+    if O.maintenance then return false, "NOT_READY" end
     if R.status == "READY" then return true end
     if R.status == "RECOVERY_REQUIRED" then return false, "RECOVERY_REQUIRED" end
     local st = O.state()
     if st == nil then return false, "NOT_READY" end
     local sn = sentinel()
-    -- 進過 RECOVERY 就記在主檔與 sentinel：之後的存檔會把缺的片寫成空檔，不記的話下次開服就看不出來了。
-    -- 兩個檔都記，一個沒寫成還有另一個；只有換回同一份備份的主檔與 global_mod_data.bin 才會清掉
+    -- 任一份持久記號都要攔下；重新讀到原片不等於其餘資料也完整。
     local bad = R.meta.recovery or sn.recovery or R.loadFault or (R.gosLimit and "LEDGER_GOS_LIMIT")
         or (R.checkBroken and "LEDGER_CHECK_UNAVAILABLE") or nil
     if bad == nil and sn.installed then
@@ -540,6 +605,7 @@ function O.ready()
         -- 環境條件（全服 GOS 上限、這一版查不了檔）不記進存檔：條件解除後重開就好，磁碟上的檔沒動
         if bad ~= "LEDGER_GOS_LIMIT" and bad ~= "LEDGER_CHECK_UNAVAILABLE" then R.meta.recovery, sn.recovery = bad, bad end
         O.audit("ERROR", "RECOVERY_REQUIRED", { reason = bad })
+        MVM.Recovery.locked(bad)
         MVM.log("RECOVERY REQUIRED (" .. bad .. "): all ownership changes are refused. " .. (bad == "LEDGER_GOS_LIMIT"
             and "Too many GOS systems on this server (mods share a limit of 127): remove some GOS-using mods and restart. No data was changed,"
             .. " but vehicles recorded in the shards that were not opened are unprotected until then."
@@ -547,11 +613,16 @@ function O.ready()
             and "Cannot check which ledger files exist (checkSaveFileExists is missing, gave no answer, or did not see the loaded main file):"
             .. " restart the server; if it keeps happening, update the game (42.23 RC1/RC2 block this check) or this mod. This state is not"
             .. " saved; shards loaded this session are saved as usual, and vehicles in shards that were not loaded are unprotected until then."
-            or "Stop the server, delete every gos_" .. SYSTEM_NAME .. "*.bin in the save folder, then restore the whole world save, vehicles.db, gos_*.bin and global_mod_data.bin from one backup."))
+            or "Keep players out, preserve the files and stop the server. Use vm-recovery on the host. Do not mix backups."))
         return false, "RECOVERY_REQUIRED"
+    end
+    if R.recheckIndex then
+        R.recheckIndex = nil
+        O.rebuildIndex(true)
     end
     writeSentinel(st)
     R.status = "READY"
+    MVM.Recovery.stop()
     return true
 end
 
@@ -567,7 +638,11 @@ end
 
 -- 開服就判定、把 RECOVERY 記進 sentinel：不等第一次用到帳本，判定前的存檔才不會蓋掉證據（空服暫停時可能很久都沒人用帳本）。
 -- 這時 GOS 與 GMD 都已載入：IsoWorld.init（含 GlobalModData，IsoWorld.java:2022）→ SGlobalObjects.initSystems（GameServer.java:827）→ OnServerStarted（:1573）
-function O.onStart() if not isClient() then O.ready() end end
+function O.onStart()
+    if isClient() or O.maintenance then return end
+    if R.status == "INIT" then MVM.Recovery.stop() end
+    if not O.ready() and R.st == nil and R.checkBroken then MVM.Recovery.locked("LEDGER_CHECK_UNAVAILABLE") end
+end
 if Events.OnServerStarted then Events.OnServerStarted.Add(O.onStart) end
 Events.OnGameStart.Add(O.onStart) -- SP
 
@@ -593,15 +668,19 @@ local function quarantine(rec, reason)
 end
 
 -- §4.2 規則 0／7：只索引可授權、仍在世界上的紀錄；同 sqlId 兩筆或缺必要欄位 → quarantine
-function O.rebuildIndex()
+function O.rebuildIndex(approved)
     local st = O.state()
+    -- 啟動時先建索引供執法；直到核對哨兵前都不能把診斷結果寫回分片。
+    local function isolate(rec, reason)
+        if approved or R.status == "READY" then quarantine(rec, reason) else R.recheckIndex = true end
+    end
     R.bySqlId, R.byKeyId, R.byOwner, R.outOfWorld, R.rooms = {}, {}, {}, {}, {}
     if st == nil then return end
     for _, rec in pairs(st.recordsByOid) do
         if rec.ownerUser ~= nil then addToList(R.byOwner, rec.ownerUser, rec) end
         if O.AUTHORIZABLE[rec.recordState] then
             if not MVM.isInt(rec.sqlIdHint) or not MVM.isInt(rec.keyIdHint) or type(rec.vehicleScript) ~= "string" then
-                quarantine(rec, "SCHEMA_INVALID")
+                isolate(rec, "SCHEMA_INVALID")
             end
             if MVM.isInt(rec.roomX) and MVM.isInt(rec.roomY) then R.rooms[rec.oid] = rec end
             if rec.removedAtMs then
@@ -613,7 +692,7 @@ function O.rebuildIndex()
         end
     end
     for _, list in pairs(R.bySqlId) do
-        if #list > 1 then for _, rec in ipairs(list) do quarantine(rec, "DUPLICATE_SQLID") end end
+        if #list > 1 then for _, rec in ipairs(list) do isolate(rec, "DUPLICATE_SQLID") end end
     end
 end
 
@@ -653,8 +732,12 @@ local function readWitness(part)
 end
 
 -- owner（車主帳號）只給玩家端右鍵顯示「車主：…」；授權只看帳本與 oid／epoch，不讀它
+local function witnessFor(rec)
+    return { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser, generation = rec.lossGeneration }
+end
+
 local function writeWitness(vehicle, part, rec)
-    rawset(part:getModData(), WITNESS_KEY, { oid = rec.oid, epoch = rec.epoch, owner = rec.ownerUser })
+    rawset(part:getModData(), WITNESS_KEY, witnessFor(rec))
     vehicle:transmitPartModData(part)
 end
 
@@ -863,6 +946,38 @@ local function adopt(vehicle, host, w, sqlId, keyId, script)
 end
 
 -- ---------------------------------------------------------------- lookup ---
+-- 接受損失後，沒有帳本紀錄的見證只能拒絕，不能當車主。釋出只適用於這台車的這一代見證。
+local function needsReview(w)
+    local meta = R.meta
+    return meta.recoveryOrphans and w and R.st.recordsByOid[w.oid] == nil
+        and not (meta.lossAcceptedRevision and w.generation == meta.lossAcceptedRevision)
+        and not (meta.retiredBeforeLoss and meta.retiredBeforeLoss[w.oid])
+end
+
+local function heldRecord(w, sqlId, keyId, script)
+    return { recordState = "QUARANTINED", quarantineReason = "RECOVERY_ORPHAN", oid = w.oid,
+        epoch = w.epoch, sqlIdHint = sqlId, keyIdHint = keyId, vehicleScript = script }
+end
+
+local function holdWitness(vehicle, part, w, sqlId, keyId, script)
+    if not needsReview(w) then return nil end
+    local holds = R.meta.recoveryOrphans
+    local id = s(sqlId) .. "|" .. s(keyId) .. "|" .. script .. "|" .. s(w.oid) .. "|" .. s(w.epoch)
+    if holds[id] == "release" then
+        stripWitness(vehicle, part)
+        holds[id] = nil
+        O.bump(nil)
+        O.audit("WARN", "ORPHAN_RELEASE", { vehicle = sqlId, oid = w.oid })
+        return nil
+    end
+    if not holds[id] then
+        holds[id] = true
+        O.bump(nil)
+        O.audit("WARN", "ORPHAN_HELD", { vehicle = sqlId, oid = w.oid })
+    end
+    return heldRecord(w, sqlId, keyId, script)
+end
+
 -- §4.2 server lookup 規則 0-8。授權只看 ledger＋三個 native 欄位；見證只區分 ACTIVE／WITNESS_STALE 與規則 4／5。
 -- 回傳 verdict, record：AUTHORIZED／QUARANTINED 帶 record，其餘為 UNCLAIMED*（record=nil）
 function O.lookup(vehicle)
@@ -879,6 +994,10 @@ function O.lookup(vehicle)
         if r0 and r0.keyIdHint == keyId and r0.vehicleScript == script then
             return r0.recordState == "QUARANTINED" and "QUARANTINED" or "AUTHORIZED", r0
         end
+        if R.meta and R.meta.recoveryOrphans and R.st then
+            local w = readWitness(O.hostPart(vehicle, nil))
+            if needsReview(w) then return "QUARANTINED", heldRecord(w, sqlId, keyId, script) end
+        end
         return "UNCLAIMED", nil
     end
     local rec = list and list[1] or nil
@@ -886,6 +1005,11 @@ function O.lookup(vehicle)
     local w = readWitness(host)
     if rec == nil then
         if w ~= nil then
+            if needsReview(w) then
+                local held = holdWitness(vehicle, host, w, sqlId, keyId, script)
+                if held then return "QUARANTINED", held end
+                return "UNCLAIMED_WITNESS_STRIPPED", nil
+            end
             local back, why = adopt(vehicle, host, w, sqlId, keyId, script)
             if back then return verdictOf(back), back end
             -- 規則 6：沒有可接回 record 的見證沒有權威，剝除即可
@@ -951,6 +1075,8 @@ function O.lookup(vehicle)
     local own = O.hostPart(vehicle, nil)
     local w2 = readWitness(own)
     if w2 ~= nil then
+        local held = holdWitness(vehicle, own, w2, sqlId, keyId, script)
+        if held then return "QUARANTINED", held end
         local back = adopt(vehicle, own, w2, sqlId, keyId, script)
         if back then return verdictOf(back), back end
     end
@@ -962,6 +1088,7 @@ function O.newRecord(owner, vehicle, host)
     local sqlId, keyId, script = native(vehicle)
     local t = now()
     return { oid = getRandomUUID(), epoch = getRandomUUID(), recordState = "ACTIVE", ownerUser = owner,
+        lossGeneration = R.meta.lossAcceptedRevision,
         claimedAtMs = t, sqlIdHint = sqlId, keyIdHint = keyId, vehicleScript = script,
         witnessPartId = host and host:getId() or nil, customName = "", grants = {}, factionShare = false,
         factionState = "NONE", factionActionBits = 0, publicBits = 0,
@@ -1025,6 +1152,12 @@ function O.rewriteWitness(rec, vehicle)
 end
 
 function O.removeRecord(rec)
+    -- 事故前的舊見證沒有本代標記；只為這批仍在帳本、事後合法結案的紀錄保留例外。
+    local meta = R.meta
+    if meta.lossAcceptedRevision and rec.lossGeneration ~= meta.lossAcceptedRevision and O.TOMBSTONE[rec.recordState] then
+        meta.retiredBeforeLoss = meta.retiredBeforeLoss or {}
+        meta.retiredBeforeLoss[rec.oid] = true
+    end
     unindex(rec)
     O.mapSet("recordsByOid", rec.oid, nil)
     local list = R.byOwner[rec.ownerUser]
@@ -1138,6 +1271,7 @@ end
 -- context.query＝只問不做（顯示、輪詢、先問再決定）：不記拒絕、不寫 ADMIN_BYPASS；context.silent 只省 ADMIN_BYPASS
 function O.allowsRecord(actor, rec, action, context)
     if MVM.ACTIONS[action] == nil then return false, "UNKNOWN_ACTION", rec end
+    if rec.quarantineReason == "RECOVERY_ORPHAN" then return false, "QUARANTINED", rec end
     local who = O.principal(actor)
     local query = context ~= nil and context.query == true
     -- 鎖定的車連車主也不能用（解除綁定、改名、分享等車主管理命令不經這裡）；越權中的管理員照常，記成越權
@@ -1491,9 +1625,12 @@ end
 -- 只問不做（呼叫端列物品時每列都問）：不寫稽核、不記拒絕。不看租用鎖定（同 H.transfer）
 function O.canTransferStored(player, stored)
     if player == nil or not validStored(stored) then return false, "BAD_TARGET" end
-    local rec, found = storedRecord(stored)
+    local rec, found, list = storedRecord(stored)
     if rec == nil then
         if found then return false, found end
+        if list then
+            for _, e in ipairs(list) do if needsReview(e.w) then return false, "QUARANTINED" end end
+        end
         -- 快照裡沒有對得上的見證，帳本卻有同車型、同 keyId 的可授權紀錄（收車時見證已失效、或膠囊是舊副本）：不能當成沒綁定上架
         local st = O.state()
         if st == nil then return false, "NOT_READY" end
@@ -1517,7 +1654,9 @@ end
 -- 只認那次轉出建的新紀錄（storedFrom／storedFromEpoch＝舊見證），而且車從那次之後還沒放出來過（adopt 會清掉）；
 -- 記在新紀錄上，賣家移除或清掉舊紀錄都不影響。其他人一律沒綁定
 local function storedReplay(list, stored, toPlayer)
+    local pending = false
     for _, e in ipairs(list or {}) do
+        if needsReview(e.w) then pending = true end
         for _, fresh in pairs(R.outOfWorld) do
             if fresh.storedFrom == e.w.oid and fresh.storedFromEpoch == e.w.epoch and fresh.vehicleScript == stored.script
                 and fresh.keyIdHint == stored.keyId and O.AUTHORIZABLE[fresh.recordState] then
@@ -1525,12 +1664,13 @@ local function storedReplay(list, stored, toPlayer)
                 if to == nil then return nil, "IDENTITY_UNVERIFIED" end
                 if fresh.ownerUser == to then
                     if fresh.recordState == "QUARANTINED" then return nil, "QUARANTINED" end
-                    rawset(e.md, WITNESS_KEY, { oid = fresh.oid, epoch = fresh.epoch, owner = to })
+                    rawset(e.md, WITNESS_KEY, witnessFor(fresh))
                     return "TRANSFERRED"
                 end
             end
         end
     end
+    if pending then return nil, "QUARANTINED" end
     return "UNCLAIMED"
 end
 
@@ -1569,6 +1709,7 @@ function O.transferStored(stored, toPlayer, ...)
     -- 最後位置不帶：那是原車主收車的地方，新車主的車隊與地圖上顯示位置不明，車放出來時 adopt 會補上
     local t = now()
     local fresh = { oid = getRandomUUID(), epoch = getRandomUUID(), recordState = "ACTIVE", ownerUser = to, claimedAtMs = t,
+        lossGeneration = R.meta.lossAcceptedRevision,
         sqlIdHint = rec.sqlIdHint, keyIdHint = rec.keyIdHint, vehicleScript = rec.vehicleScript, witnessPartId = rec.witnessPartId,
         customName = rec.customName or "", grants = {}, factionShare = false, factionState = "NONE", factionActionBits = 0, publicBits = 0,
         removedAtMs = rec.removedAtMs, removedSqlId = rec.removedSqlId, roomX = rec.roomX, roomY = rec.roomY,
@@ -1579,7 +1720,7 @@ function O.transferStored(stored, toPlayer, ...)
     addToList(R.byOwner, to, fresh)
     if MVM.isInt(fresh.roomX) and MVM.isInt(fresh.roomY) then R.rooms[fresh.oid] = fresh end
     if O.state().ownerActivity[to] == nil then O.mapSet("ownerActivity", to, { lastSuccessfulLoginAtMs = t }) end
-    rawset(found, WITNESS_KEY, { oid = fresh.oid, epoch = fresh.epoch, owner = to })
+    rawset(found, WITNESS_KEY, witnessFor(fresh))
     O.bump(fresh)
     O.audit("INFO", "TRANSFER", { actor = mod, oid = fresh.oid, epoch = fresh.epoch, owner = to, vehicle = fresh.removedSqlId,
         reason = "from " .. s(from) .. " old " .. rec.oid .. " stored" })

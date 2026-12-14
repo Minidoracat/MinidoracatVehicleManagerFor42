@@ -242,6 +242,14 @@ Edited right on the Admin tab's "Server settings" page; these are the same setti
 [*] [b]Red frame[/b]: the steering wheel icon in the family toolbar gets a red frame while it's on.
 [*] [b]Turns off automatically[/b]: when you log in again or the server restarts.
 [/list]
+[h3]Recovering vehicle claims without logging in (dedicated servers)[/h3]
+[b]If you see RECOVERY REQUIRED, keep players out.[/b] The server pauses ownership changes and skips unreadable claim files when saving. The world still saves, and vehicles whose claims did not load may be unprotected.
+[olist]
+[*] [b]Prepare ahead of time[/b]: stop the server regularly for full backups. Get [url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.22.2-0.19.0]the tools and README for this version[/url] separately from Workshop. You need Python 3.11 or later. On Windows, double-click vm-recovery.cmd. Run baseline while the data is healthy to create an independent inventory.
+[*] [b]Read the report[/b]: look for recovery.status.json and recovery.request.json next to vehicles.json. Only while locked, the server checks for requests about every 5 seconds, even with no players online. Receipt does not unlock or change claims.
+[*] [b]Stop the server[/b]: stop all writes and keep the full data set and server-console.txt. Follow the README to run check in isolation, read the report and fill out the new case request. Restoring a full backup rolls back world progress. Verifying the data requires a prior inventory. Accepting loss can permanently remove claims, sharing permissions or slots.
+[*] [b]Review before switching[/b]: preview changes with apply, then run confirm with the one-time code. The candidate_ready status means the copy passed two load checks, not that it replaced your world. Keep the original and switch the entire set only after approval. Never mix files from different backups.
+[/olist]
 [h3]Identity check (SteamID)[/h3]
 [list]
 [*] [b]Run it once after installing[/b]: on a Steam server, press "Import accounts from the whitelist" under "Identity & import" on the Admin tab's "Server settings" page soon after installing this mod, to bind existing accounts to the Steam account they log in with. Until then, accounts that aren't bound yet are matched by name only; players who register later are bound automatically when they create a character, so you don't need to press it again.
