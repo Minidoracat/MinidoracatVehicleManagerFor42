@@ -17,7 +17,7 @@
 
 [h2]🚀 快速上手[/h2]
 [olist]
-[*] 在車旁右鍵開啟車輛管理選單，綁定這台車
+[*] 下車走到能直接碰到車身的一側，按右鍵選「車輛管理」→「綁定車輛」
 [*] 點家族工具列裡的方向盤圖示，開啟車隊視窗
 [*] 在車隊視窗把車分享給朋友或陣營，逐項勾選允許的動作
 [/olist]
@@ -39,6 +39,7 @@
 
 [h2]🔗 Minidoracat 全系列[/h2]
 其他作品都在[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809297109]Minidoracat 全系列收藏[/url]，依需求自選訂閱。
+作者的伺服器：[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3855020552]Minidoracat B42 PVE 伺服器 MOD 合集[/url]（台灣主機、純 PVE）。
 
 [h2]💬 回報與交流[/h2]
 [list]

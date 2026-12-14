@@ -17,7 +17,7 @@ Vehicle claiming and protection for multiplayer servers: claim a car to your acc
 
 [h2]🚀 Quick start[/h2]
 [olist]
-[*] Right-click next to a car, open the Vehicle Manager menu and claim it
+[*] Walk to an unobstructed side of the vehicle, right-click it and choose Vehicle Manager → Claim vehicle
 [*] Open the fleet window with the steering wheel icon in the family toolbar
 [*] Share the car with friends or your faction from the fleet window, picking each allowed action
 [/olist]
@@ -38,6 +38,7 @@ Vehicle claiming and protection for multiplayer servers: claim a car to your acc
 
 [h2]🔗 More Minidoracat mods[/h2]
 All my mods are in the [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809297109]Minidoracat Mods for B42 collection[/url] — pick what you need.
+Author's server: [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3855020552]Minidoracat B42 PVE Server mod collection[/url] (hosted in Taiwan, pure PVE).
 
 [h2]💬 Feedback & community[/h2]
 [list]

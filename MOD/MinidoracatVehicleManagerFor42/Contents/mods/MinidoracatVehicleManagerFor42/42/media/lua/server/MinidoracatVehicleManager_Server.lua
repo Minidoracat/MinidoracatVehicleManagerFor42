@@ -587,9 +587,69 @@ local function liveVehicle(id)
     return v
 end
 
--- 車旁：同層、到車身距離 ≤ ClaimDistance（§6.3；與指令防火牆同一個 CG.within，長拖車站在車旁任何一段都算）
+-- 既有綁定的操作只查同層與車身距離；新綁定的 claimReachRefusal 還需要最近點，兩邊量法要一致。
 local function near(player, vehicle)
     return MVM.CommandGate.within(vehicle, player:getX(), player:getY(), player:getZ(), MVM.sandbox("ClaimDistance", 2.5))
+end
+
+-- 新綁定才要求直接碰得到車身。開門可通過；開窗或破窗仍有窗框要翻越。
+local function blockedEdge(a, b)
+    return a:isBlockedTo(b) or a:isHoppableTo(b) or a:isWindowTo(b)
+end
+
+local function claimSquare(player, cell, x, y, z, from, other)
+    local sq = cell:getGridSquare(x, y, z)
+    if sq == nil then return nil, "CLAIM_LOADING" end
+    if (from and blockedEdge(from, sq)) or (other and blockedEdge(other, sq))
+        or (isServer() and not SafeHouse.isSafehouseAllowTrepass(sq, player)) then
+        return nil, "CLAIM_BLOCKED"
+    end
+    return sq
+end
+
+local claimPoint
+local function claimReachRefusal(player, v)
+    if player:getVehicle() ~= nil then return "CLAIM_BLOCKED" end
+    local px, py, z = player:getX(), player:getY(), MVM.CommandGate.floor(v)
+    if math.floor(player:getZ()) ~= z or px ~= px or py ~= py then return "TOO_FAR" end
+    if not v:getScript() then return "CLAIM_LOADING" end
+    local limit = MVM.sandbox("ClaimDistance", 2.5)
+    claimPoint = claimPoint or Vector2f.new()
+    if not (v:getClosestPointOnExtents(px, py, claimPoint) <= limit * limit) then return "TOO_FAR" end
+
+    local cell = getCell()
+    local x, y = math.floor(px), math.floor(py)
+    local sq, why = claimSquare(player, cell, x, y, z, nil, nil)
+    if not sq then return why end
+    local tx, ty = claimPoint:x(), claimPoint:y()
+    local dx, dy = math.abs(tx - px), math.abs(ty - py)
+    local sx, sy = tx > px and 1 or -1, ty > py and 1 or -1
+    local goalX, goalY = math.floor(tx), math.floor(ty)
+    -- 車身恰好貼格線時，接觸格取沿直線進入車身的一側，不能漏驗最後一道邊。
+    if tx == goalX and tx < px then goalX = goalX - 1 end
+    if ty == goalY and ty < py then goalY = goalY - 1 end
+    while x ~= goalX or y ~= goalY do
+        -- 比較直線先穿過哪條格線（交叉相乘，水平或垂直也不用除以零）。
+        local crossX = math.abs((sx > 0 and x + 1 or x) - px) * dy
+        local crossY = math.abs((sy > 0 and y + 1 or y) - py) * dx
+        local from, other = sq, nil
+        if y == goalY or (x ~= goalX and crossX < crossY) then
+            x = x + sx
+        elseif x == goalX or crossY < crossX then
+            y = y + sy
+        else
+            -- 正穿格角：兩側的格子與四條邊都必須通行。
+            from, why = claimSquare(player, cell, x + sx, y, z, sq, nil)
+            if not from then return why end
+            other, why = claimSquare(player, cell, x, y + sy, z, sq, nil)
+            if not other then return why end
+            x, y = x + sx, y + sy
+        end
+        sq, why = claimSquare(player, cell, x, y, z, from, other)
+        if not sq then return why end
+    end
+    if isServer() and not SafeHouse.isSafehouseAllowInteract(sq, player) then return "CLAIM_BLOCKED" end
+    return nil
 end
 
 local function claimable(vehicle)
@@ -671,8 +731,7 @@ H.prepareClaim = function(player, who, a)
     if blocked then return fail(blocked) end
     local v = liveVehicle(a.vehicleId)
     if v == nil then return fail("NO_SUCH_VEHICLE") end
-    if not near(player, v) then return fail("TOO_FAR") end
-    local bad = claimable(v)
+    local bad = claimReachRefusal(player, v) or claimable(v)
     if bad then return fail(bad) end
     bad = claimRefusal(v)
     if bad then return fail(bad) end
@@ -694,8 +753,7 @@ H.claim = function(player, who, a)
     if v:getSqlId() ~= att.sqlId or v:getKeyId() ~= att.keyId or v:getScriptName() ~= att.script then
         return fail("ATTEMPT_IDENTITY_CHANGED")
     end
-    if not near(player, v) then return fail("TOO_FAR") end
-    local blocked = O.claimBlocked(who)
+    local blocked = claimReachRefusal(player, v) or O.claimBlocked(who)
     if blocked then return fail(blocked) end
     local bad = claimable(v)
     if bad then return fail(bad) end

@@ -10,7 +10,7 @@ Project Zomboid Build 42 MOD。
 
 ## 功能
 
-- 綁定車輛（綁帳號，角色死亡不失去），每人上限由伺服器設定
+- 綁定車輛（綁帳號，角色死亡不失去），每人上限由伺服器設定。請下車走到能直接碰到車身的一側，不能隔著障礙物或安全屋禁入區綁車
 - 伺服器權威保護：未授權者的開關門、解鎖、上車、發動、加油抽油、放氣、裝拆零件、修理、砸窗、拖曳一律拒絕，並把車況推回原樣
 - 車輛指令防火牆：原版與 Autotsar（tsarslib，含 SVU3 調校零件）、rSemiTruck／W900、damnlib（KI5）、Vehicle Repair Overhaul、Project RV Interior 直接修改車輛的伺服器指令，在它們處理之前先檢查權限與距離（與 MOD 載入順序無關）
 - Vehicle Repair Overhaul 相容：別人綁定的車不能用它的「回收車輛」整台拆掉（排入時就擋下，不會開始拆解）；它的零件修理、引擎重組、暖氣與警示燈修理要「安裝修理」權限，從車外打開警示燈或警笛要「駕駛」權限；車主拆自己綁定的車要先解除綁定
@@ -149,9 +149,36 @@ python scripts/vm_files.py /backup/client --client --out /review/appearance
 
 **還原或降版時**：停寫並保存現況，換回同一備份的完整世界（含 `vehicles.db`、全部帳本分片和 `global_mod_data.bin`）、兩個資料根及外部狀態，配對原遊戲、MOD 和外部工具版本。整套換回，不要疊檔留下較新的分片、位置或復原副本，也不要只刪 `positions.txt`。隔離重開兩次核對後再開放。
 
-**開服後所有權變更全部被拒（伺服器 log 有 `RECOVERY REQUIRED`）**：帳本有檔案沒讀回來或新舊不一（例如存檔途中當機、磁碟滿）。照上一段從同一份備份還原；這個狀態同時記在帳本主檔與 `global_mod_data.bin`，只要還是現在這兩個檔，重開服也會一直維持。這段期間讀得到的綁定照常受保護、見證不會被清掉，但不能綁新車、改分享或解除綁定；沒讀回來的那些車暫時沒有保護。例外：原因是 `LEDGER_GOS_LIMIT` 時，是伺服器上所有 MOD 的 GOS 系統加起來到了 127，帳本有幾片沒開；資料沒被改，移除幾個用到 GOS 的 MOD 後重開就恢復，不必還原。原因是 `LEDGER_CHECK_UNAVAILABLE` 時，是這一場查不了存檔裡有哪些帳本檔（例如 42.23 RC1／RC2 擋了查檔），這個狀態不記進存檔：重開服即可，一直發生就更新遊戲或本 MOD，不必還原。
+### 車籍復原（專用伺服器，不用登入遊戲）
 
-稽核記錄在伺服器 `Logs/*_MVM.txt`。
+**看到 `RECOVERY REQUIRED` 先擋玩家進場，保全現有檔案。** 讀回的車籍仍執行權限，沒讀回的車可能沒有保護。這是所有權唯讀，不是整個世界停止存檔。讀失敗的分片不再交給引擎存回；主檔在 MOD 初始化前就已由引擎註冊，沒有這層保護。重要資料請定期在停服後做完整備份。
+
+- 平時不輪詢復原申請。鎖定時在 `vehicles.json` 同目錄產生 `recovery.status.json` 和 `recovery.request.json`。42.23 RC4 的私有資料根為 `mod_storage/minidoracatvehiclemanagerfor42/`。保留案件編號，填入處理方式 `action` 和原因 `reason`，線上 `confirm` 留白。空服也只在鎖定期間每 5 秒檢查一次，受理**不會**解鎖、關服或改動車籍。
+- `LEDGER_GOS_LIMIT`（全服達 127 個系統）或 `LEDGER_CHECK_UNAVAILABLE`（無法查檔）本身不留下永久警示。先降低系統數或排除查檔問題，再重開。其他事故可能在主檔與哨兵各留下警示；任一仍在，單靠重開或找回原片不會解鎖。
+- 停服並停止外部寫入後，保留 `server-console.txt`（含本次版本與 MOD 載入清單）。準備同版遊戲、原來的 MOD、設定和放置多份副本的空間。工具啟動的是隔離專服，不用開遊戲客戶端。若還有 UI 框架與 VehicleManager 以外的 MOD，須在沒有對外網路、沒有連到原服外部整合的隔離環境執行。缺檔、目錄連結或無法驗證時先排除問題，不要拿其他世界的檔案補。
+- 服主先用獨立主機帳號初始化。將 `<cachedir>/vm-recovery/<伺服器名>/` 限制為僅維護人員可讀寫，這裡包含完整備份、帳號資料與稽核。另授權或撤銷維護人員用 `grant` 或 `revoke` 加主機帳號；這不會修改作業系統權限。工具在 repo 根目錄和 `scripts/`，不在 Workshop 的 MOD 資料夾中。
+- Linux 的工作區維持服主私有（`700`），不要開群組寫入。多人維護需已有主機管理的受限執行入口，以服主帳號執行這支工具、保留個別操作員的 `/proc/self/loginuid`，並由服主先 `grant` 該登入帳號。無法核對原登入者時不可授權多人，請服主本人處理。不要共用登入或授予一般 shell 權限。
+
+主機需有 Python 3.11 以上，Windows 可雙擊 `vm-recovery.cmd`。命令列範例如下，將資料根、伺服器名、遊戲安裝位置換成自己的；非 Steam 服首次設定改用 `--no-steam`。`baseline` 是事故前在健康狀態做的，不是復原步驟。
+
+```bash
+python scripts/vm_recovery.py --cache /srv/Zomboid --server servertest init --game /srv/pz --steam
+python scripts/vm_recovery.py --cache /srv/Zomboid --server servertest baseline
+python scripts/vm_recovery.py --cache /srv/Zomboid --server servertest check
+```
+
+1. `check` 封存事故現況。在主機工作區的 `cases/<案件編號>/report.txt` 查看差異與可用選項。這裡的申請檔是新案件，和線上收件不同；不要複製線上的整份檔案。
+2. 編輯工作區的 `recovery.request.json`，填 `action`、`reason` 和需要的選項，先讓 `confirm` 保持空白。沿用上例的 `--cache`、`--server`，把 `check` 改成 `apply`。核對最後的差異，再把一次性碼填進 `confirm`、執行 `confirm` 子命令。確認碼 5 分鐘有效，改過申請須重新確認。
+3. 查看工作區的 `recovery.status.json`。只有 `candidate_ready` 代表候選已通過兩次驗讀，**尚未切換**。失敗時保持原套隔離，排除原因再檢查，不要把測試專服寫出的個別檔案搬回去。
+
+| 處理方式 | 代價與條件 |
+|---|---|
+| `restore` 還原備份 | 用 `backups` 列出已驗讀的備份，`backup` 填編號。可用 `import-backup --from <另一份完整資料根>` 匯入。整個世界退回備份時間點，之後的進度會消失。 |
+| `verify` 確認完整 | 需要事故前獨立清冊，核對只有警示不同。車數一致或 `vehicles.json` 看似正常都不夠。 |
+| `accept_loss` 接受損失 | 保留可驗讀的現況，可能永久失去車籍、分享、名額或其他資料。只有報告確認已損毀的整片才可另填 `shards` 指定片號，例如 `[2]`。暫時讀不到、缺主檔或哨兵、帳本 ID 或版次衝突不能這樣處理。Steam 服未核實的相關名稱須重新確認身分。 |
+| `orphan_release` 逐車釋出 | 接受損失後遇到只有車上見證、沒有車籍的車，先隔離。每台另案確認，待下次辨識到同一台車才可重新認領；未載入的車仍未知。不能指定新車主。 |
+
+**還原備份時**：另行授權、停服複核後，在空目錄整套換入，包含世界、`vehicles.db`、所有帳本分片、哨兵、同代位置日誌及外部資料；RC4 同時保留新舊兩個資料根。不可疊檔或混用不同代備份。保留事故原套和主機稽核；首次開服確認正常才開放，異常就整套回退。
 
 ## 安裝
 

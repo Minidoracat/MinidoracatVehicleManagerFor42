@@ -15,7 +15,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [*] 想在地圖上看車：再加 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3763913359]Minidoracat MiniMap[/url]
 [*] 要讓玩家用遊戲幣買名額：再加 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3801482125]Minidoracat Economy[/url]
 [/list]
-[*] [b]綁定[/b]：在車旁右鍵「車輛管理 → 綁定車輛」，確認保護範圍後完成綁定。
+[*] [b]綁定[/b]：下車走到能直接碰到車身的一側，右鍵選「車輛管理 → 綁定車輛」，確認保護範圍後完成綁定。不能隔著牆、圍欄、關著的門、窗框或安全屋禁入區綁車。
 [*] [b]管理[/b]：點家族工具列裡的方向盤圖示開啟車隊視窗，查看、改名或分享你的車。
 [/olist]
 {{img:01-claim-menu-zh.jpg}}
@@ -242,6 +242,14 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [*] [b]紅框[/b]：開啟期間工具列的方向盤圖示會加上紅框。
 [*] [b]自動關閉[/b]：重新登入或伺服器重啟後。
 [/list]
+[h3]車籍復原（專用伺服器，不用登入遊戲）[/h3]
+[b]看到 RECOVERY REQUIRED，先暫停讓玩家進場。[/b]伺服器會暫停所有權變更，存檔時略過讀不到的車籍分片，但世界仍會存檔，沒讀回的車可能沒有保護。
+[olist]
+[*] [b]事前準備[/b]：定期停服完整備份。在主機下載[url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.22.2-0.19.0]本版工具與 README 操作說明[/url]（不含在 Workshop 訂閱裡）。需要 Python 3.11 以上。Windows 可雙擊 vm-recovery.cmd。趁資料正常時用 baseline 建立獨立清冊。
+[*] [b]查看報告[/b]：在 vehicles.json 旁找 recovery.status.json 和 recovery.request.json。只在鎖定期間約每 5 秒檢查一次申請，空服也能收件。收件不會解鎖或改車籍。
+[*] [b]停服處理[/b]：停止所有寫入，保留整套資料和 server-console.txt。照 README 在隔離環境執行 check，閱讀報告，再填新案件的申請。還原整套備份會退回當時的進度；確認完整需要事前清冊；明確接受損失可能永久失去部分車籍、分享或名額。
+[*] [b]核對後再切換[/b]：用 apply 預覽差異，再用一次性碼執行 confirm。看到 candidate_ready 只表示副本通過兩次驗讀，原世界還沒換掉。請保留原套，另行確認後才整套切換，別混用不同時間的檔案。
+[/olist]
 [h3]身分驗證（SteamID）[/h3]
 [list]
 [*] [b]裝好後做一次[/b]：Steam 伺服器裝好本 MOD 後，請盡快到管理頁「伺服器設定」的「身分驗證與匯入」按「從白名單匯入帳號」，把現有帳號綁定到登入的 Steam 帳號。匯入前，還沒綁定的帳號只看名稱；之後新註冊的玩家在建立角色時自動綁定，不必再按。

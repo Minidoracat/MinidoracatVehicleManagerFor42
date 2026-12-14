@@ -332,7 +332,7 @@ end
 -- (x, y, z) 在車 o 的車身 d 格內、同一樓層（z＝nil 不比樓層；z 是別台車的位置時傳 CG.floor）；NaN 一律不算近。量到車身矩形（引擎 getClosestPointOnExtents：
 -- 腳本 extents＋centerOfMassOffset、依車身朝向，BaseVehicle.java:5005-5031），不是物理原點：半掛拖車的原點在車身後段，
 -- tsarslib 拖車選單與引擎自動脫鉤都從牽引車駕駛座送（W900＋貨櫃拖車掛正時駕駛座離拖車原點 9.9～11.4 格、離車身 1.3～2.7 格）。
--- 指令防火牆、Autotsar adapter、打車回報與綁定距離（Server.lua near、F.findLoaded）共用；o 都是車
+-- 指令防火牆、Autotsar adapter、打車回報、既有綁定的 near 與 F.findLoaded 共用；新綁定由 claimReachRefusal 同法取點。
 local closest = nil
 function CG.within(o, x, y, z, d)
     if type(x) ~= "number" or type(y) ~= "number" or x ~= x or y ~= y or o == nil then return false end
