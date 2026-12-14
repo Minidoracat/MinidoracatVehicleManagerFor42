@@ -210,7 +210,7 @@ In MiniMap's Map Display Settings (the minimap's gear), the Vehicle Manager cate
 [/list]
 [h3]Server owner settings[/h3]
 [list]
-[*] [b]Two ways[/b]: edit the settings files on the server, or admins open "Paid claim slot settings" or "Paid guard slot settings" from the Admin tab or the slots window.
+[*] [b]Two ways[/b]: admins can open "Paid claim slot settings" or "Paid guard slot settings" from the Admin tab or the slots window. Server owners can also edit the file at the write location shown in each window. Before upgrading from 42.22.2 to 42.23, stop the server, back up your data, compare both copies and move both settings files. Reading an old file does not move it. Resolve conflicts first; do not delete newer files or edit both locations.
 [*] [b]What you can change[/b]: prices, currencies, limits, periods and grace hours.
 [*] [b]Logged[/b]: each change needs a reason and is logged.
 [*] [b]See the impact first[/b]: when you change the rent, currency or period in game, or stop rentals or auto-renew, pressing Apply first shows in the same window how many rentals will have auto-renew paused and how many players that affects (a lower rental limit isn't counted there); then apply or go back to edit.
@@ -242,10 +242,17 @@ Edited right on the Admin tab's "Server settings" page; these are the same setti
 [*] [b]Red frame[/b]: the steering wheel icon in the family toolbar gets a red frame while it's on.
 [*] [b]Turns off automatically[/b]: when you log in again or the server restarts.
 [/list]
+[h3]Upgrading to 42.23 (server owners)[/h3]
+This version needs PZ 42.23.0. The mod's server data moves from Zomboid/Lua/MinidoracatVehicleManager/ to Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/. It reads the new location first, falls back to the old one, and only writes the new one.
+[olist]
+[*] [b]Stop and back up first[/b]: stop the server normally and back up the world and this server's folder in both locations (and Economy's data if installed).
+[*] [b]Compare both locations[/b]: get the tools linked in the recovery section below and follow "Where data is stored" in the README to check the backup with scripts/vm_files.py. Upgrading straight from 42.22.2: any file that differs stops the check; compare them first. [b]Already ran the old mod version on 42.23[/b]: add --continued. The tool then takes the new copy only when it really continues the old one, and still stops otherwise.
+[*] [b]Swap files and start[/b]: copy the tool's output into the new location first, then move this server's old folder somewhere else (in that order). Keep players out on the first start and check the log has no Position journal stopped; with Economy installed, also check both slot plans show ok. Restart once more before opening.
+[/olist]
 [h3]Recovering vehicle claims without logging in (dedicated servers)[/h3]
 [b]If you see RECOVERY REQUIRED, keep players out.[/b] The server pauses ownership changes and skips unreadable claim files when saving. The world still saves, and vehicles whose claims did not load may be unprotected.
 [olist]
-[*] [b]Prepare ahead of time[/b]: stop the server regularly for full backups. Get [url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.22.2-0.19.0]the tools and README for this version[/url] separately from Workshop. You need Python 3.11 or later. On Windows, double-click vm-recovery.cmd. Run baseline while the data is healthy to create an independent inventory.
+[*] [b]Prepare ahead of time[/b]: stop the server regularly for full backups. Get [url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.23.0-0.19.0]the tools and README for this version[/url] separately from Workshop. You need Python 3.11 or later. On Windows, double-click vm-recovery.cmd. Run baseline while the data is healthy to create an independent inventory.
 [*] [b]Read the report[/b]: look for recovery.status.json and recovery.request.json next to vehicles.json. Only while locked, the server checks for requests about every 5 seconds, even with no players online. Receipt does not unlock or change claims.
 [*] [b]Stop the server[/b]: stop all writes and keep the full data set and server-console.txt. Follow the README to run check in isolation, read the report and fill out the new case request. Restoring a full backup rolls back world progress. Verifying the data requires a prior inventory. Accepting loss can permanently remove claims, sharing permissions or slots.
 [*] [b]Review before switching[/b]: preview changes with apply, then run confirm with the one-time code. The candidate_ready status means the copy passed two load checks, not that it replaced your world. Keep the original and switch the entire set only after approval. Never mix files from different backups.

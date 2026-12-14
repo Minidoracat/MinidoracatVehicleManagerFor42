@@ -42,10 +42,10 @@ local function esc(v)
     return (tostring(v):gsub("[%%\t\r\n]", function(c)
         if c == "%" then return "%25" elseif c == "\t" then return "%09" elseif c == "\r" then return "%0D" end
         return "%0A"
-    end))
+    end):gsub(MVM.Files.REPLACEMENT, "%%EF"))
 end
 
-local UNESC = { ["25"] = "%", ["09"] = "\t", ["0D"] = "\r", ["0A"] = "\n" }
+local UNESC = { ["25"] = "%", ["09"] = "\t", ["0D"] = "\r", ["0A"] = "\n", EF = MVM.Files.REPLACEMENT }
 local function unesc(s)
     if s == nil or s == "" then return nil end
     return (s:gsub("%%(%x%x)", function(h) return UNESC[h:upper()] or ("%" .. h) end))
@@ -66,31 +66,25 @@ local function int(s)
     return MVM.isInt(v) and v or nil
 end
 
--- 讀一位車主的紀錄（第一次問到時讀檔，之後用 RAM）
-local function load(who)
-    local c = N.cache[who]
-    if c then return c end
-    c = { read = 0, next = 1, list = {} }
-    local r = getFileReader(N.path(who), false)
-    if r then
-        local head = r:readLine()
-        local f = head and split(head)
-        if f and f[1] == "read" then c.read, c.next = int(f[2]) or 0, int(f[3]) or 1 end
-        local line = r:readLine()
-        while line ~= nil do
-            local x = split(line)
-            local id, t, key = int(x[1]), int(x[2]), x[3]
-            if id and t and type(key) == "string" and key:match("^IGUI_MVM_[%w_]+$") then
-                c.list[#c.list + 1] = { id = id, t = t, key = key, oid = unesc(x[4]), who = unesc(x[5]), n = int(x[6]),
-                    at = int(x[7]), bad = x[8] == "1", live = x[9] == "1", c = int(x[10]) or 1, name = unesc(x[11]),
-                    script = unesc(x[12]) }
-                if id >= c.next then c.next = id + 1 end
-            end
-            line = r:readLine()
-        end
-        r:close()
+local function parse(text)
+    local c = { read = 0, next = 1, list = {} }
+    if not text then return c end
+    local lines = MVM.Files.lines(text)
+    local read, nextId = lines():match("^read\t(%d+)\t(%d+)$")
+    if not read or not int(read) or not int(nextId) or int(nextId) < 1 then return nil end
+    c.read, c.next = int(read), int(nextId)
+    local prev = 0
+    for line in lines do
+        local x = split(line)
+        if #x ~= 10 and #x ~= 12 then return nil end
+        local id, t, count = int(x[1]), int(x[2]), int(x[10])
+        if not id or id <= prev or id >= c.next or not t or t < 0 or not count or count < 1
+            or not x[3]:match("^IGUI_MVM_[%w_]+$") or not x[8]:match("^[01]$") or not x[9]:match("^[01]$")
+            or (x[6] ~= "" and not int(x[6])) or (x[7] ~= "" and not int(x[7])) then return nil end
+        c.list[#c.list + 1] = { id = id, t = t, key = x[3], oid = unesc(x[4]), who = unesc(x[5]), n = int(x[6]),
+            at = int(x[7]), bad = x[8] == "1", live = x[9] == "1", c = count, name = unesc(x[11]), script = unesc(x[12]) }
+        prev = id
     end
-    N.cache[who] = c
     return c
 end
 
@@ -104,41 +98,85 @@ local function prune(c, t)
     c.list = keep
 end
 
+local dirty, lastRetry = {}, 0
 local function save(who, c)
-    local w = getFileWriter(N.path(who), true, false)
-    if w == nil then return false end
+    local path = N.path(who)
+    if dirty[who] then
+        local stored, raw = MVM.Files.load(path, parse)
+        if not stored or (raw ~= c.raw and raw ~= dirty[who]) then return false end
+        c.raw = raw
+    end
     local out = { "read\t" .. num(c.read) .. "\t" .. num(c.next) }
     for _, e in ipairs(c.list) do
         local f = { num(e.id), num(e.t), e.key, esc(e.oid), esc(e.who), e.n and num(e.n) or "", e.at and num(e.at) or "",
             e.bad and "1" or "0", e.live and "1" or "0", num(e.c or 1), esc(e.name), esc(e.script) }
         out[#out + 1] = table.concat(f, "\t", 1, #f)
     end
-    w:write(table.concat(out, "\n", 1, #out) .. "\n")
-    w:close()
+    local text = table.concat(out, "\n", 1, #out)
+    -- 完整候選一旦落盤，重開就會採用；已讀回覆和記憶體也必須認同一個水位。
+    local staged = MVM.Files.stage(path, text, c.raw)
+    if not staged or not MVM.Files.finish(path, text) then
+        if not dirty[who] then MVM.log("Notice history write failed; will retry") end
+        dirty[who] = text
+        return staged
+    end
+    dirty[who], c.raw = nil, text
     return true
 end
 
--- 記一則通知（payload：{ key, oid?, who?, n?, atMs?, bad }；live＝車主此刻在線、會即時看到）。
--- 車名與車型記在紀錄裡：車之後解除綁定或換名，紀錄照樣寫得出當時是哪台車。回傳這則
-function N.add(owner, payload, live)
-    local t = now()
-    local c = load(owner)
+local function insert(c, e)
     local last = c.list[#c.list]
-    local e
-    if last and payload.oid and last.key == payload.key and last.oid == payload.oid and last.who == payload.who
-        and t - last.t <= N.MERGE_MS then
-        e = last
-        e.t, e.c, e.live = t, (e.c or 1) + 1, e.live and live
-    else
-        local st = O.state()
-        local rec = payload.oid and st and st.recordsByOid[payload.oid] or nil
-        e = { id = c.next, t = t, key = payload.key, oid = payload.oid, who = payload.who, n = payload.n, at = payload.atMs,
-            bad = payload.bad == true, live = live == true, c = 1,
-            name = rec and rec.customName ~= "" and rec.customName or nil, script = rec and rec.vehicleScript or nil }
-        c.next = c.next + 1
-        c.list[#c.list + 1] = e
+    if last and e.oid and last.key == e.key and last.oid == e.oid and last.who == e.who and e.t - last.t <= N.MERGE_MS then
+        last.t, last.c, last.live = e.t, last.c + e.c, last.live and e.live
+        return last
     end
-    prune(c, t)
+    if c.next then e.id, c.next = c.next, c.next + 1 end
+    c.list[#c.list + 1] = e
+    prune(c, e.t)
+    return e
+end
+
+-- 首讀失敗時先保留事發當下的通知，不在讀到歷史前配 id。
+local waiting = {}
+local function load(who)
+    if N.cache[who] then return N.cache[who] end
+    local c, raw = MVM.Files.load(N.path(who), parse)
+    if not c then
+        if not waiting[who] then MVM.log("Cannot load notice history: " .. tostring(raw)) end
+        return nil
+    end
+    c.raw = raw
+    N.cache[who], dirty[who] = c, nil
+    if waiting[who] then
+        for _, e in ipairs(waiting[who].list) do insert(c, e) end
+        waiting[who] = nil
+        save(who, c)
+    end
+    return c
+end
+
+Events.OnTickEvenPaused.Add(function()
+    if MVM.recent(now(), lastRetry, 10000) then return end
+    lastRetry = now()
+    for who in pairs(dirty) do
+        if N.cache[who] then save(who, N.cache[who]) end
+    end
+    for who in pairs(waiting) do load(who) end
+end)
+
+function N.add(owner, payload, live)
+    local st = O.state()
+    local rec = payload.oid and st and st.recordsByOid[payload.oid] or nil
+    local e = { t = now(), key = payload.key, oid = payload.oid, who = payload.who, n = payload.n, at = payload.atMs,
+        bad = payload.bad == true, live = live == true, c = 1,
+        name = rec and rec.customName ~= "" and rec.customName or nil, script = rec and rec.vehicleScript or nil }
+    local c = load(owner)
+    if not c then
+        waiting[owner] = waiting[owner] or { list = {} }
+        insert(waiting[owner], e)
+        return nil
+    end
+    e = insert(c, e)
     save(owner, c)
     return e
 end
@@ -146,6 +184,7 @@ end
 -- 快照用：紀錄（舊到新）與已讀到的時間
 function N.list(owner)
     local c = load(owner)
+    if not c then return {}, 0 end
     prune(c, now())
     return c.list, c.read
 end
@@ -153,8 +192,12 @@ end
 -- 車主看過紀錄：已讀到 upTo（不超過現在、不倒退）
 function N.markRead(owner, upTo)
     local c = load(owner)
+    if not c then return false end
     local t = math.min(upTo, now())
-    if t <= c.read then return end
+    if t <= c.read then return true end
+    local prev = c.read
     c.read = t
-    save(owner, c)
+    if save(owner, c) then return true end
+    c.read = prev
+    return false
 end

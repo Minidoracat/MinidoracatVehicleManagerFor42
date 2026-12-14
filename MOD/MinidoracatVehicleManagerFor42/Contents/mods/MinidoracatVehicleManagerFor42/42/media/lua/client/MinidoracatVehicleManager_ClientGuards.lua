@@ -181,19 +181,15 @@ MVM.guardThirdParty()
 Events.OnGameStart.Add(MVM.guardThirdParty)
 
 -- ------------------------------------------------------------ virtual key ---
-local function hasKey(player, vehicle)
-    return vehicle:isKeysInIgnition() or player:getInventory():haveThisKeyId(vehicle:getKeyId())
-end
-
 -- 自己的車、被分享的車與公開的車（公開表有這個動作）；管理員越權開別人的車不給虛擬鑰匙
 local function virtualKeyFor(player, vehicle, act)
     if SandboxVars.VehicleEasyUse or not MVM.sandbox("VirtualKey", true) then return false end
     local row = MVM.clientProjection(player:getPlayerNum(), vehicle)
     if row == nil or (row.role == "OTHER" and not MVM.bitsAllow(row.publicBits or 0, act)) then return false end
-    return MVM.clientCanUse(player, vehicle, act) == true and not hasKey(player, vehicle)
+    return MVM.clientCanUse(player, vehicle, act) == true and not player:getInventory():haveThisKeyId(vehicle:getKeyId())
 end
 
--- 車內圓盤選單：原版只在有鑰匙／熱線時給「發動」（ISVehicleMenu.lua:94-104）
+-- 插在點火孔的鑰匙可以發動（ISVehicleMenu.lua:96），不能從車外解鎖（BaseVehicle.canUnlockDoor）。
 local showRadial = ISVehicleMenu.showRadialMenu
 function ISVehicleMenu.showRadialMenu(playerObj)
     local result = showRadial(playerObj)
@@ -201,7 +197,7 @@ function ISVehicleMenu.showRadialMenu(playerObj)
     if vehicle == nil or playerObj:getPlayerNum() ~= 0 then return result end
     local menu = getPlayerRadialMenu(0)
     if menu:isReallyVisible() and vehicle:isDriver(playerObj) and not vehicle:isEngineStarted() and not vehicle:isHotwired()
-        and virtualKeyFor(playerObj, vehicle, "DRIVE") then
+        and not vehicle:isKeysInIgnition() and virtualKeyFor(playerObj, vehicle, "DRIVE") then
         menu:addSlice(getText("ContextMenu_MVM_StartVirtualKey"), getTexture("media/ui/vehicles/vehicle_ignitionON.png"),
             ISVehicleMenu.onStartEngine, playerObj)
     end

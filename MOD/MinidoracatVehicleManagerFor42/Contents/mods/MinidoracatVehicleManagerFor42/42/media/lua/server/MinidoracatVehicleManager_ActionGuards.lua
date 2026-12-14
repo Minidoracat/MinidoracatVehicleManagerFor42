@@ -21,7 +21,7 @@ for _, path in ipairs({ "ISInstallVehiclePart", "ISUninstallVehiclePart", "ISRep
     "ISLockVehicleDoor", "ISUnlockVehicleDoor", "ISOpenVehicleDoor", "ISCloseVehicleDoor", "ISOpenCloseVehicleWindow", "ISSmashVehicleWindow" }) do
     require("Vehicles/TimedActions/" .. path)
 end
-require "TimedActions/ISFixVehiclePartAction"
+require "Vehicles/TimedActions/ISFixVehiclePartAction"
 require "TimedActions/ISSmashWindow"
 require "TimedActions/Animals/ISAddAnimalInTrailer"
 require "TimedActions/Animals/ISRemoveAnimalFromTrailer"

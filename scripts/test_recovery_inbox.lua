@@ -32,11 +32,13 @@ Events = setmetatable({}, { __index = function(t, name)
 end })
 
 -- 檔案系統：files[path]＝原始內容；unreadable＝在但開不了；failWrite＝PrintWriter 吞錯（寫了等於沒寫）
-local files, unreadable, failWrite, reads, writes = {}, {}, {}, {}, {}
-function getFileReader(path, create)
+-- legacy[path]＝舊 Lua 根的內容：私有根沒有同名檔才讀得到，寫入永遠只進私有根（42.23 ModStorage）
+local files, unreadable, failWrite, reads, writes, legacy = {}, {}, {}, {}, {}, {}
+local function fileReader(path)
     reads[path] = (reads[path] or 0) + 1
-    if unreadable[path] or files[path] == nil then return nil end
-    local text, lines, pos = files[path], {}, 1
+    if unreadable[path] then return nil end
+    local text, lines, pos = files[path] or legacy[path], {}, 1
+    if text == nil then return nil end
     while pos <= #text do
         local s, e = text:find("\r?\n", pos)
         if s == nil then lines[#lines + 1] = text:sub(pos); break end
@@ -46,8 +48,7 @@ function getFileReader(path, create)
     local i = 0
     return { readLine = function() i = i + 1; return lines[i] end, close = function() end }
 end
-function cacheFileExists(path) return files[path] ~= nil or unreadable[path] == true end
-function getFileWriter(path, create, append)
+local function fileWriter(path, append)
     local buf = {}
     return { write = function(_, s) buf[#buf + 1] = s end,
         close = function()
@@ -56,6 +57,12 @@ function getFileWriter(path, create, append)
             files[path] = (append and files[path] or "") .. table.concat(buf)
         end }
 end
+-- 42.23 私有根：只提供 getModStorage，舊的全域檔案 API 不存在，誤用就會報錯
+local store = { reader = function(_, path) return fileReader(path) end,
+    exists = function(_, path) return files[path] ~= nil or legacy[path] ~= nil or unreadable[path] == true end,
+    writer = function(_, path) return fileWriter(path, false) end,
+    appender = function(_, path) return fileWriter(path, true) end }
+function getModStorage() return store end
 
 -- ===== 載入：Recovery 在 Export 之前（OwnershipSystem 檔頭 require 它），載入時不能 require 其他模組或讀 MVM.Own =====
 local allowed = { MinidoracatVehicleManager_API = true }
@@ -87,6 +94,7 @@ function O.state() return O.R.st end
 MVM.Own = O
 MVM.Migration = { intStr = function(n) return string.format("%d", n) end }
 function require() end -- Export 的 require 交給上面的假物件
+assert(loadfile(MEDIA .. "/shared/MinidoracatVehicleManager_Files.lua"))() -- shared 先於 server 載入，證據檔經它存
 assert(loadfile(MEDIA .. "/server/MinidoracatVehicleManager_Export.lua"))()
 
 local DIR = "MinidoracatVehicleManager/recovery-test/"
@@ -290,6 +298,20 @@ for i = logN + 1, #logs do warned = warned or logs[i]:find("evidence.txt write f
 check(warned, "evidence failure warned")
 RV.stop()
 failWrite[EVI] = nil
+
+-- 13b. 證據只在舊 Lua 根：首寫要把舊證據一起帶進私有根，舊根不動；舊證據讀不到就不建新檔
+local oldEvidence = "case=old\tshard=1\n"
+files[EVI], files[EVI .. ".pending.txt"], legacy[EVI] = nil, nil, oldEvidence -- 第 13 步失敗留下的快照不算
+RV.locked("LEDGER_RECORDS_MISSING")
+check(files[EVI] and files[EVI]:sub(1, #oldEvidence) == oldEvidence and files[EVI]:find("cause=LEDGER_RECORDS_MISSING", #oldEvidence, true),
+    "first write keeps old-root evidence")
+check(legacy[EVI] == oldEvidence and field("evidence") == "true", "old root untouched")
+RV.stop()
+files[EVI], unreadable[EVI] = nil, true
+RV.locked("LEDGER_RECORDS_MISSING")
+check(files[EVI] == nil and field("evidence") == "false", "unreadable old evidence is not shadowed")
+RV.stop()
+unreadable[EVI], legacy[EVI] = nil, nil
 
 -- 14. 從頭到尾帳本與旁邊的匯出檔都沒被動過（shardFacts 在第 12 步由測試自己拿掉，這裡放回再比）
 O.R.shardFacts = { [1] = { state = "read", expected = 1, records = 1, entries = 0 },

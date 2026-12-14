@@ -808,7 +808,7 @@ end
 
 -- 車主看過通知紀錄（車隊視窗「紀錄」分頁）：已讀到 upToMs（伺服器夾到現在、不倒退）。只動自己的紀錄
 H.noticesRead = function(player, who, a)
-    if MVM.Notices then MVM.Notices.markRead(who, a.upToMs) end
+    if not MVM.Notices or not MVM.Notices.markRead(who, a.upToMs) then return fail("NOTICES_UNAVAILABLE") end
     return { ok = true }
 end
 

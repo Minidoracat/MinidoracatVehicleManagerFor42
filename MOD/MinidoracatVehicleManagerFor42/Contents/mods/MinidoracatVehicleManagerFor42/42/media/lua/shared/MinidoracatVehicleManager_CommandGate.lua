@@ -216,7 +216,7 @@ end
 -- 可能換件的規則自己呼叫 MVM.Parked.soon（例 partInstall）
 local RULES = {
     -- 原版 server/Vehicles/VehicleCommands.lua（行號是 42.22.2）。用玩家目前座位的指令由座位防護涵蓋；UseMechanicsCheat 系列只有管理員能用。
-    -- fixPart／setTirePressure／setDoorOpen 是 42.21 以前的原版處理器（42.22 刪除；versionMin 涵蓋的舊版伺服器仍有，規則留著）
+    -- fixPart／setTirePressure／setDoorOpen 是 42.21 以前的原版處理器（42.22 刪除）；指令名稱仍在 vehicle 模組可送，別的 MOD 也會處理（damnlib 的 setDoorOpen），規則留著
     vehicle = {
         fixPart = function(_, a) return { { vehicle = veh(a.vehicle), action = "REPAIR", part = a.part } } end, -- 42.21 :28-58 設定零件耐久
         setContainerContentAmount = amount("amount", false), -- :44-57（damnlib CTIS 也用它補胎壓，DAMN_Parts.lua:463-469）

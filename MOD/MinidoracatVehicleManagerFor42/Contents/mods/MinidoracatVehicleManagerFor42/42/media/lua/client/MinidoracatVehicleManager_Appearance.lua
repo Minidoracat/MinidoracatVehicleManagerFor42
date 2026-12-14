@@ -1,7 +1,7 @@
 -- 每台車的地圖外觀（圖示＋顏色），只存在本機客戶端：純外觀、不影響權限，所以不進伺服器帳本與協定。
--- 存在 Zomboid/Lua/MinidoracatVehicleManager/appearance.txt，一列一台：oid<TAB>r<TAB>g<TAB>b<TAB>icon<TAB>size（色 0-255、大小為百分比）；
--- 另有一列 @miniLabels<TAB>0｜1（小地圖畫不畫車名，MiniMap 設定視窗的「車輛管理」分類；舊版讀不懂這列會略過）。
-require "MinidoracatVehicleManager_API"
+-- 本機 MinidoracatVehicleManager/appearance.txt，一列一台：oid<TAB>r<TAB>g<TAB>b<TAB>icon<TAB>size（色 0-255、大小為百分比）；
+-- 另有一列 @miniLabels<TAB>0｜1（小地圖畫不畫車名，MiniMap 設定視窗的「車輛管理」分類）。
+require "MinidoracatVehicleManager_Files"
 
 local MVM = MinidoracatVehicleManager
 local A = { prefs = nil, miniLabels = true }
@@ -41,39 +41,71 @@ function A.iconFor(script)
     return "carSedan"
 end
 
-local function load()
-    A.prefs = {}
-    local r = getFileReader(FILE, false)
-    if r == nil then return end
-    while true do
-        local line = r:readLine()
-        if line == nil then break end
-        local oid, cr, cg, cb, icon, size = line:match("^([%w%-]+)\t(%d+)\t(%d+)\t(%d+)\t(%w*)\t?(%d*)$")
+local function parse(text)
+    local data = { prefs = {} }
+    if not text then return data end
+    for line in MVM.Files.lines(text) do
         local labels = line:match("^@miniLabels\t([01])$")
-        if oid then
-            A.prefs[oid] = { r = math.min(255, tonumber(cr)) / 255, g = math.min(255, tonumber(cg)) / 255,
-                b = math.min(255, tonumber(cb)) / 255, icon = VALID[icon] and icon or nil, size = clampSize(size) }
-        elseif labels then
-            A.miniLabels = labels == "1"
+        if labels then
+            if data.labels ~= nil then return nil end
+            data.labels = labels == "1"
+        else
+            local oid, cr, cg, cb, icon, tail = line:match("^([%w%-]+)\t([0-9]+)\t([0-9]+)\t([0-9]+)\t(%w*)(.*)$")
+            if not oid or data.prefs[oid] or (icon ~= "" and not VALID[icon]) then return nil end
+            local size = tail:match("^\t([0-9]+)$")
+            if (tail ~= "" and not size) or tonumber(cr) > 255 or tonumber(cg) > 255 or tonumber(cb) > 255 then return nil end
+            data.prefs[oid] = { r = tonumber(cr) / 255, g = tonumber(cg) / 255, b = tonumber(cb) / 255,
+                icon = VALID[icon] and icon or nil, size = clampSize(size) }
         end
     end
-    r:close()
+    return data
+end
+
+local function load()
+    local data, raw = MVM.Files.load(FILE, parse)
+    if not data then
+        if not A.blocked then MVM.log("Cannot load " .. MVM.Files.display(FILE) .. ": " .. tostring(raw)) end
+        A.blocked = getTimestampMs()
+        -- 寫入前的最後一份已確認偏好，不讓讀回失敗清掉其他車的設定。
+        data = parse(A.raw)
+    else
+        if A.blocked then A.rev = (A.rev or 0) + 1 end
+        A.blocked, A.raw = nil, raw
+    end
+    A.prefs, A.miniLabels = data.prefs, data.labels ~= false
+    return not A.blocked
+end
+
+local function refresh()
+    if not A.prefs or (A.blocked and not MVM.recent(getTimestampMs(), A.blocked, 10000)) then load() end
+end
+
+local function editable()
+    if (A.prefs and not A.blocked) or load() then return true end
+    MVM.notify(nil, getText("IGUI_MVM_Failed"), true)
+    return false
 end
 
 local function save()
-    local w = getFileWriter(FILE, true, false)
-    if w == nil then return end
-    w:write("@miniLabels\t" .. (A.miniLabels and "1" or "0") .. "\n")
+    local rows = { "@miniLabels\t" .. (A.miniLabels and "1" or "0") }
     for oid, p in pairs(A.prefs) do
-        w:write(oid .. "\t" .. math.floor(p.r * 255 + 0.5) .. "\t" .. math.floor(p.g * 255 + 0.5) .. "\t"
-            .. math.floor(p.b * 255 + 0.5) .. "\t" .. (p.icon or "") .. "\t" .. (p.size or A.DEFAULT_SIZE) .. "\n")
+        rows[#rows + 1] = oid .. "\t" .. math.floor(p.r * 255 + 0.5) .. "\t" .. math.floor(p.g * 255 + 0.5) .. "\t"
+            .. math.floor(p.b * 255 + 0.5) .. "\t" .. (p.icon or "") .. "\t" .. (p.size or A.DEFAULT_SIZE)
     end
-    w:close()
+    local text = table.concat(rows, "\n", 1, #rows)
+    if MVM.Files.save(FILE, text, A.raw) then
+        A.raw = text
+    else
+        MVM.log("Cannot save " .. MVM.Files.display(FILE))
+        MVM.notify(nil, getText("IGUI_MVM_Failed"), true)
+        load()
+    end
+    A.rev = (A.rev or 0) + 1
 end
 
 -- 這列目前的外觀（有自訂用自訂，否則依角色與車型的預設）；回傳 color, icon, custom, size
 function A.get(row)
-    if A.prefs == nil then load() end
+    refresh()
     local p = A.prefs[row.oid]
     local color = p or (row.role == "OWNER" and A.OWN or A.SHARED)
     local icon = p and p.icon or A.iconFor(row.script)
@@ -82,30 +114,27 @@ end
 
 -- ponytail: 已解除的車不自動清掉偏好，檔案只會慢慢變長；真的變大再依投影清理
 function A.set(oid, color, icon, size)
-    if A.prefs == nil then load() end
+    if not editable() then return end
     A.prefs[oid] = { r = color.r, g = color.g, b = color.b, icon = VALID[icon] and icon or nil, size = clampSize(size) }
     save()
-    A.rev = (A.rev or 0) + 1
 end
 
 function A.reset(oid)
-    if A.prefs == nil then load() end
+    if not editable() then return end
     A.prefs[oid] = nil
     save()
-    A.rev = (A.rev or 0) + 1
 end
 
 -- 小地圖上的車名（世界地圖照常畫）：MiniMap 設定視窗的勾選框讀寫這兩個；改了就換 A.rev，provider 下一幀重建
 function A.showMiniLabels()
-    if A.prefs == nil then load() end
+    refresh()
     return A.miniLabels
 end
 
 function A.setMiniLabels(on)
-    if A.prefs == nil then load() end
+    if not editable() then return end
     A.miniLabels = on == true
     save()
-    A.rev = (A.rev or 0) + 1
 end
 
-function A._resetForTests() A.prefs = nil; A.rev = nil; A.miniLabels = true end
+function A._resetForTests() A.prefs, A.rev, A.blocked, A.raw, A.miniLabels = nil, nil, nil, nil, true end

@@ -210,7 +210,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [/list]
 [h3]服主設定[/h3]
 [list]
-[*] [b]兩種改法[/b]：服主直接改伺服器上的設定檔，或由管理員在管理頁、名額視窗打開「付費綁定名額設定」「付費防破壞名額設定」。
+[*] [b]兩種改法[/b]：管理員在管理頁、名額視窗打開「付費綁定名額設定」「付費防破壞名額設定」，或由服主照各視窗列出的伺服器寫入位置修改設定檔。從 42.22.2 升到 42.23 前，先停服備份、核對並搬好兩份設定；新版能讀到舊檔不表示已搬好。同名不同先比對，不要刪新版的檔案或同時修改兩邊。
 [*] [b]可改[/b]：價格、幣別、上限、租期與寬限時數。
 [*] [b]記錄[/b]：修改要填寫原因並會記錄。
 [*] [b]先看影響[/b]：在遊戲內改租金、幣別、天數，或停止租用、不再允許自動續租時，按套用會先在同一個視窗列出會暫停幾張租約的自動續租、涉及幾位玩家（調低租用上限不在這個數字裡），看完再按套用或返回修改。
@@ -242,10 +242,17 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [*] [b]紅框[/b]：開啟期間工具列的方向盤圖示會加上紅框。
 [*] [b]自動關閉[/b]：重新登入或伺服器重啟後。
 [/list]
+[h3]升到 42.23（服主）[/h3]
+本版需要 PZ 42.23.0。MOD 的伺服器資料從 Zomboid/Lua/MinidoracatVehicleManager/ 改存到 Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/；本版先讀新位置，沒有才讀舊位置，只寫新位置。
+[olist]
+[*] [b]先停服備份[/b]：正常停服，另存世界存檔與兩個位置中該服的資料夾（有裝 Economy 也一起）。
+[*] [b]核對兩個位置[/b]：在主機下載下面「車籍復原」連結的工具，照 README「資料存在哪裡」用 scripts/vm_files.py 核對備份。從 42.22.2 直接升：同名不同就停下，先比對。[b]已用舊版 MOD 在 42.23 開過服[/b]：加 --continued，工具只在新位置確實接著舊位置寫的時候採用新位置，其他情況照樣停下。
+[*] [b]換檔與開服[/b]：先把工具產生的檔案放進新位置，再把舊位置該服資料夾整個移到別處保存（順序不能反）。開服先擋玩家，確認 log 沒有 Position journal stopped；有裝 Economy 的服另確認名額方案的狀態是 ok。重開一次再開放。
+[/olist]
 [h3]車籍復原（專用伺服器，不用登入遊戲）[/h3]
 [b]看到 RECOVERY REQUIRED，先暫停讓玩家進場。[/b]伺服器會暫停所有權變更，存檔時略過讀不到的車籍分片，但世界仍會存檔，沒讀回的車可能沒有保護。
 [olist]
-[*] [b]事前準備[/b]：定期停服完整備份。在主機下載[url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.22.2-0.19.0]本版工具與 README 操作說明[/url]（不含在 Workshop 訂閱裡）。需要 Python 3.11 以上。Windows 可雙擊 vm-recovery.cmd。趁資料正常時用 baseline 建立獨立清冊。
+[*] [b]事前準備[/b]：定期停服完整備份。在主機下載[url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.23.0-0.19.0]本版工具與 README 操作說明[/url]（不含在 Workshop 訂閱裡）。需要 Python 3.11 以上。Windows 可雙擊 vm-recovery.cmd。趁資料正常時用 baseline 建立獨立清冊。
 [*] [b]查看報告[/b]：在 vehicles.json 旁找 recovery.status.json 和 recovery.request.json。只在鎖定期間約每 5 秒檢查一次申請，空服也能收件。收件不會解鎖或改車籍。
 [*] [b]停服處理[/b]：停止所有寫入，保留整套資料和 server-console.txt。照 README 在隔離環境執行 check，閱讀報告，再填新案件的申請。還原整套備份會退回當時的進度；確認完整需要事前清冊；明確接受損失可能永久失去部分車籍、分享或名額。
 [*] [b]核對後再切換[/b]：用 apply 預覽差異，再用一次性碼執行 confirm。看到 candidate_ready 只表示副本通過兩次驗讀，原世界還沒換掉。請保留原套，另行確認後才整套切換，別混用不同時間的檔案。

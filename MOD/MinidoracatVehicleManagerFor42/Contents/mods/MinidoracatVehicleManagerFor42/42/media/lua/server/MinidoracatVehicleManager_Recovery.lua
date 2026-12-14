@@ -45,9 +45,9 @@ end
 
 -- 回 text，或 nil 與 "missing"／"unreadable"／"too_long"（文字以 \n 接行、不含檔尾換行）
 local function readText(path, max)
-    local ok, r = pcall(getFileReader, path, false)
+    local ok, r = pcall(function() return getModStorage():reader(path) end)
     if not ok or r == nil then
-        local checked, exists = pcall(cacheFileExists, path)
+        local checked, exists = pcall(function() return getModStorage():exists(path) end)
         if checked and exists == false then return nil, "missing" end
         return nil, "unreadable"
     end
@@ -58,29 +58,24 @@ local function readText(path, max)
     return text
 end
 
-local function put(path, text, append)
-    local w = getFileWriter(path, true, append)
+local function put(path, text)
+    local w = getModStorage():writer(path)
     if w == nil then error("no writer") end
     w:write(text .. "\n")
     w:close()
 end
 
 local function writeText(path, text)
-    return pcall(put, path, text, false) and readText(path, nil) == text
+    return pcall(put, path, text) and readText(path, nil) == text
 end
 
 -- 只追加：讀回整檔，結尾是這次寫的才算留證（證據檔只在進鎖定時寫，檔小）
 local function appendText(path, text)
-    -- RC4 的 reader 會找到舊 Lua 根，appender 卻只寫私有根；首寫不能遮掉先前的證據。
+    -- reader 會找到舊 Lua 根，appender 卻只寫私有根：整份讀回再存，首寫不會遮掉先前的證據（Files 在 shared，先於本檔載入）。
     local F = MVM.Files
-    if F then
-        local old, why = F.resume(path, function(contents) return contents ~= nil end)
-        if old == nil and why ~= "missing" then return false end
-        return F.save(path, old and (old .. "\n" .. text) or text, old)
-    end
-    if not pcall(put, path, text, true) then return false end
-    local all = readText(path, nil)
-    return all ~= nil and all:sub(-#text) == text
+    local old, why = F.resume(path, function(contents) return contents ~= nil end)
+    if old == nil and why ~= "missing" then return false end
+    return F.save(path, old and (old .. "\n" .. text) or text, old)
 end
 
 -- ------------------------------------------------------------------- JSON ---
