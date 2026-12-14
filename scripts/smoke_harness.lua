@@ -120,8 +120,8 @@ function GOS.why(s) -- 這一場的 log 有沒有這個原因
     for _, l in ipairs(logLines) do if l:find(s, 1, true) then return true end end
     return false
 end
--- 引擎：查存檔資料夾裡有沒有這個檔，只看檔在不在（42.22.2 LuaManager.java:5537、42.23 RC4 :5658；分片檔名 gos_<系統名>.bin）。
--- 兩版一樣（42.23 只多 getModStorage，用來確認 VM 不靠它判版）。GOS.lie[系統名]＝這一次查詢改回的值：false（查不到）、
+-- 引擎：查存檔資料夾裡有沒有這個檔，只看檔在不在（42.23.0 LuaManager.java:5658；分片檔名 gos_<系統名>.bin）。
+-- GOS.lie[系統名]＝這一次查詢改回的值：false（查不到）、
 -- "nil"（查不了：被擋的呼叫回 nil，MethodCaller.java:34-50）、"str"（回了不是布林的東西）。
 -- 主檔（boot 的 diskState）不在 GOS.disk：GOS.file 把它當成 { state = diskState } 的檔
 function GOS.file(name)
@@ -134,13 +134,12 @@ function GOS.check(f)
     if lie == "nil" then return nil elseif lie == "str" then return "yes" elseif lie ~= nil then return lie end
     return GOS.file(name) ~= nil
 end
+-- "flat"：舊 Lua 根沒有檔，私有根就是 files；"split"：GOS.store 的私有根（disk）在前、舊根（files）在後
 function GOS.mode(v)
     GOS.lie = {}
-    -- compat-4222: 穩定後刪舊版全域檔案 API 模式，保留雙根讀取。
-    getModStorage = v == "4223" and function() return GOS.store end or nil
+    getModStorage = function() return v == "split" and GOS.store or GOS.flat end
     checkSaveFileExists = GOS.check
 end
-GOS.mode("4222")
 
 function SGlobalObjectSystem:derive(name)
     local cls = setmetatable({ Type = name }, { __index = self })
@@ -204,6 +203,13 @@ function GOS.store:writer(path, append)
         close = function() end }
 end
 function GOS.store:appender(path) return self:writer(path, true) end
+-- drop＝PrintWriter 吞掉 I/O 錯誤：開得到、寫了等於沒寫
+GOS.flat = { disk = files, exists = GOS.store.exists, appender = GOS.store.appender,
+    reader = GOS.store.reader, writer = function(self, path, append)
+        if self.drop == path then return { write = function() end, close = function() end } end
+        return GOS.store.writer(self, path, append)
+    end }
+GOS.mode("flat")
 
 SandboxVars = { MinidoracatVehicleManager = { ClaimsPerPlayer = 3, MaxMembersPerVehicle = 6,
     ClaimDistance = 2.5, AllowFactionShare = true, InactivityReleaseDays = 0,
@@ -1336,8 +1342,8 @@ SGlobalObjects.others = 5
 O.SHARD_LIMITS.records = lim
 end
 
-for _, mode in ipairs({ "4222", "4223" }) do (function()
-out("情境 16b（引擎 " .. mode .. "）：各檔新舊不一——主檔比分片檔舊、分片檔少一個、分片檔被截空")
+for _, mode in ipairs({ "split" }) do (function()
+out("情境 16b：各檔新舊不一——主檔比分片檔舊、分片檔少一個、分片檔被截空")
 GOS.mode(mode)
 local logged = GOS.why
 boot()
@@ -1533,11 +1539,11 @@ boot(deepcopy(rolled), true, true); gmd = deepcopy(newGmd)
 check(O.ready() == false and logged("LEDGER_RECORDS_MISSING"), "對照：同一片的檔讀不進來（截空）：RECOVERY_REQUIRED")
 O.SHARD_LIMITS.records = lim
 end)() end
-GOS.mode("4222");
+GOS.mode("flat");
 
 (function()
 out("情境 16c：查檔的防護——查不了、查檔說沒有卻讀得到、擴片撞到開服後才出現的片")
-GOS.mode("4223")
+GOS.mode("split")
 local NAME, lim = "MinidoracatVehicleManagerOwnership_", O.SHARD_LIMITS.entries
 O.SHARD_LIMITS.entries = 1
 boot()
@@ -1758,7 +1764,7 @@ O.maintenance = nil
 GOS.save()
 check(GOS.disk[NAME .. "2"] ~= nil and next(GOS.disk[NAME .. "2"].data.quotaOverrides) == nil, "補的缺片存成空片")
 O.SHARD_LIMITS.entries = lim
-GOS.mode("4222")
+GOS.mode("flat")
 end)();
 
 out("情境 18／20／26：per-recipient stream、隱私、撤權 delta")
@@ -3376,7 +3382,7 @@ end)(); -- 分號：下一個情境也是 IIFE，避免被解析成連續呼叫
 (function() -- 主 chunk 區域變數已滿 200：本情境用自己的函式作用域
 out("情境 P6b：跨根首寫、中斷、兩次冷啟動、匯出重送")
 local X, D, AP, N = MVM.Export, GOS.store, MVM.Appearance, MVM.Notices
-GOS.mode("4223")
+GOS.mode("split")
 boot()
 local owner = player("filetest", 1, 1)
 local a = claim(owner, vehicle(1, 101, 5001, "Base.CarNormal", 1, 1)).oid
@@ -3592,7 +3598,7 @@ for _, bad in ipairs({ "", "read\t0\t2\n1\tbroken", "bad header\n" }) do
 end
 files[ap], files[np], files[path], D.disk = nil, nil, nil, {}
 AP._resetForTests()
-GOS.mode("4222")
+GOS.mode("flat")
 end)();
 
 (function()
@@ -4697,8 +4703,7 @@ check(F.plan.rentalPrice == 300 and F.plan.rentalEnabled == true and F.opts.orig
     and F.opts.reason == 'spring "sale" A' .. utf8.char(0x590F) and C.status.state == "ok" and C.status.source == "file"
     and C.status.revision == 1,
     "改檔：5 秒輪詢讀到 → setPlan(origin=file、actor=file、reason=檔內 reason，含跳脫字元與 Python 預設的非 ASCII \\u 跳脫）")
--- compat-4222: 穩定後刪舊版路徑斷言，保留雙產品私有根驗收。
-check(F.source.file == "Zomboid/Lua/" .. CFG and F.source.problem == nil and not F.sourceRejected, "setPlanSource：設定檔路徑、沒有錯誤")
+check(F.source.file == MVM.Files.display(CFG) and F.source.problem == nil and not F.sourceRejected, "setPlanSource：設定檔路徑、沒有錯誤")
 local function isProblem(p, key, field, ref)
     return type(p) == "table" and p.key == key and p.field == field and p.ref == ref
 end
@@ -4799,8 +4804,7 @@ F.notReady = nil
 poll()
 check(F.calls == n0 + 1 and F.plan.rentalPrice == 280 and C.status.state == "ok" and F.source.problem == nil,
     "not_ready 不記為已處理：下輪重試成功、清掉錯誤")
-local realR = getFileReader
-getFileReader = function(path, ...) if path == CFG then return nil end return realR(path, ...) end
+GOS.flat.locked = CFG
 local before, n3 = text(CFG), F.calls
 poll()
 check(C.status.state == "error" and C.status.error == "unreadable" and F.calls == n3 and text(CFG) == before
@@ -4809,7 +4813,7 @@ check(C.status.state == "error" and C.status.error == "unreadable" and F.calls =
 local st1 = C.status
 poll()
 check(C.status == st1, "讀不到：同一狀態不重複報")
-getFileReader = realR
+GOS.flat.locked = nil
 poll()
 check(C.status.state == "ok" and C.status.error == nil and F.calls == n3 + 1, "恢復可讀：重新處理同一份內容，清掉錯誤")
 -- 設定檔沒有人可以確認：照存，計數寫進狀態檔與 log（Economy previewPlan 契約第 5 點）
@@ -4841,9 +4845,8 @@ check(cmd(PL, "adminPaidSlots", { op = "GET" }).reason == "NOT_ADMIN", "非管�
 local g = cmd(AD, "adminPaidSlots", { op = "GET" })
 local nk = 0
 for _ in pairs(g.plan) do nk = nk + 1 end
--- compat-4222: 穩定後刪 GET 的 Lua 根條件，保留方案與 revision。
 check(g.ok and g.economy == "READY" and nk == 12 and g.plan.rentalPrice == 280 and g.revision == F.rev and #g.currencies == 2
-    and g.file == "Zomboid/Lua/" .. CFG and g.status.state == "ok" and g.lastChange.origin == "file" and g.lastChange.actor == "file",
+    and g.file == MVM.Files.display(CFG) and g.status.state == "ok" and g.lastChange.origin == "file" and g.lastChange.actor == "file",
     "GET：12 欄方案、revision、幣別、設定檔路徑、狀態、最後修改")
 local function vals(over) local v = copy(g.plan); for k, x in pairs(over or {}) do v[k] = x end; return v end
 local n1 = F.calls
@@ -4945,19 +4948,15 @@ local ov = cmd(AD, "adminPaidSlots", { op = "SET", values = vals({ permanentEnab
     expectedRevision = F.rev, reason = "fix file" })
 check(ov.ok and F.plan.rentalPrice == 265 and PS.parse(text(CFG):sub(1, -2)) ~= nil and C.status.source == "admin",
     "外部剛改成壞檔就 SET：壞檔照常記錯，管理員的方案套用並覆寫壞檔")
-local realW = getFileWriter
 -- PrintWriter 吞 I/O 錯誤：寫入「成功」但檔案內容沒變，要讀回比對才知道
-getFileWriter = function(path, ...)
-    if path == CFG then return { write = function() end, close = function() end } end
-    return realW(path, ...)
-end
+GOS.flat.drop = CFG
 local fe = cmd(AD, "adminPaidSlots", { op = "SET", values = vals({ permanentEnabled = true, permanentPrice = 900 }),
     expectedRevision = F.rev, reason = "cheaper" })
 poll()
 check(fe.ok and fe.fileError == "write_failed" and F.plan.permanentPrice == 900 and C.status.state == "error"
     and C.status.error == "write_failed" and text(STATUS):find('"error": "write_failed"', 1, true),
     "寫回失敗：方案已生效、回 fileError、狀態檔顯示，舊檔不會在下次輪詢蓋回")
-getFileWriter = realW
+GOS.flat.drop = nil
 local applied = F.calls
 poll()
 check(F.calls == applied and C.status.state == "ok" and PS.parse(text(CFG)).permanentPrice == 900,
@@ -8689,9 +8688,8 @@ check(text(CF) and text(GF) and PS.of[GP].status.source == "created" and PS.of[M
     "兩個產品各建一份設定檔與狀態")
 local AD, PL = player("g6adm", 1, 1, { admin = true }), player("g6pl", 1, 1)
 local gg, gc = cmd(AD, "adminPaidSlots", { op = "GET", product = GP }), cmd(AD, "adminPaidSlots", { op = "GET" })
--- compat-4222: 穩定後刪此舊版路徑斷言，保留新版。
-check(gg.ok and gg.product == GP and gg.file == "Zomboid/Lua/" .. GF and gg.plan.rentalEnabled == false and gc.product == MVM.ECON_PRODUCT
-    and gc.file == "Zomboid/Lua/" .. CF, "GET：product 省略＝綁定名額；guard_slot 回自己的檔案")
+check(gg.ok and gg.product == GP and gg.file == MVM.Files.display(GF) and gg.plan.rentalEnabled == false
+    and gc.product == MVM.ECON_PRODUCT and gc.file == MVM.Files.display(CF), "GET：product 省略＝綁定名額；guard_slot 回自己的檔案")
 check(cmd(PL, "adminPaidSlots", { op = "GET", product = GP }).reason == "NOT_ADMIN", "非管理員：NOT_ADMIN")
 local vals = copy(gg.plan)
 vals.rentalEnabled = true
@@ -8711,7 +8709,7 @@ nowMs = nowMs + PS.POLL_MS
 fire("OnTickEvenPaused")
 check(CALLS[GP] == g0 + 1 and PLANS[GP].rentalPrice == 300 and PLANS[MVM.ECON_PRODUCT].rentalPrice == 250 and PS.of[GP].status.source == "file",
     "外部改 guard-slots.json：輪詢送保全產品的 setPlan")
-GOS.mode("4223")
+GOS.mode("split")
 local D, CP = GOS.store, MVM.ECON_PRODUCT
 local root = "Zomboid/mod_storage/minidoracatvehiclemanagerfor42/"
 local delivered, attempts = {}, 0
@@ -8830,7 +8828,7 @@ check(delivered[CP] == PS.path(CP) and delivered[GP] == PS.path(GP) and PS.displ
     "長服名不超出 Economy 來源欄，設定視窗仍顯示完整路徑")
 getServerName = serverName
 D.disk = {}
-GOS.mode("4222")
+GOS.mode("flat")
 MinidoracatEconomy = nil
 E.init()
 SB.ParkedGuard = MVM.GUARD.ALL

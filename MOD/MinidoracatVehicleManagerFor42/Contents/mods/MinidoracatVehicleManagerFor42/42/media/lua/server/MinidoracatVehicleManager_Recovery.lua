@@ -71,7 +71,7 @@ end
 
 -- 只追加：讀回整檔，結尾是這次寫的才算留證（證據檔只在進鎖定時寫，檔小）
 local function appendText(path, text)
-    -- RC4 的 reader 會找到舊 Lua 根，appender 卻只寫私有根；首寫不能遮掉先前的證據。
+    -- reader 會找到舊 Lua 根，appender 卻只寫私有根：整份讀回再存，首寫不會遮掉先前的證據（Files 在 shared，先於本檔載入）。
     local F = MVM.Files
     local old, why = F.resume(path, function(contents) return contents ~= nil end)
     if old == nil and why ~= "missing" then return false end

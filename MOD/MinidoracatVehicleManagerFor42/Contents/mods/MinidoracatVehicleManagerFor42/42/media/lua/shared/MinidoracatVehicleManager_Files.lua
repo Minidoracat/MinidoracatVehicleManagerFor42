@@ -1,28 +1,17 @@
--- 只傳相對檔名。新版各 MOD 的讀取有舊檔退路，寫入沒有；顯示的是寫入目的地。
+-- 只傳相對檔名。42.23 起各 MOD 的讀取依序找私有根、舊 Zomboid/Lua 根，寫入只到私有根；顯示的是寫入目的地。
 require "MinidoracatVehicleManager_API"
 local MVM = MinidoracatVehicleManager
 local F = {}
 MVM.Files = F
 
-function F.display(path)
-    if getModStorage ~= nil then return "Zomboid/mod_storage/minidoracatvehiclemanagerfor42/" .. path end
-    -- compat-4222: 穩定後刪 Lua 顯示根，保留 MOD 私有根。
-    return "Zomboid/Lua/" .. path
-end
+function F.display(path) return "Zomboid/mod_storage/minidoracatvehiclemanagerfor42/" .. path end
 
 local function reader(path)
-    if getModStorage ~= nil then
-        local store = getModStorage()
-        if not store then return nil, "unreadable" end
-        local r = store:reader(path)
-        if r then return r end
-        if store:exists(path) == false then return nil, "missing" end
-    -- compat-4222: 穩定後刪全域 reader／exists，保留私有根讀取和三態判斷。
-    else
-        local r = getFileReader(path, false)
-        if r then return r end
-        if cacheFileExists(path) == false then return nil, "missing" end
-    end
+    local store = getModStorage()
+    if not store then return nil, "unreadable" end
+    local r = store:reader(path)
+    if r then return r end
+    if store:exists(path) == false then return nil, "missing" end
     return nil, "unreadable"
 end
 
@@ -53,15 +42,10 @@ function F.read(path)
 end
 
 local function write(path, text, append)
+    local store = getModStorage()
+    if not store then return false end
     local w
-    if getModStorage ~= nil then
-        local store = getModStorage()
-        if not store then return false end
-        if append then w = store:appender(path) else w = store:writer(path) end
-    -- compat-4222: 穩定後刪全域 writer，保留私有根與關檔後核對。
-    else
-        w = getFileWriter(path, true, append)
-    end
+    if append then w = store:appender(path) else w = store:writer(path) end
     if not w then return false end
     local ok = pcall(w.write, w, text .. "\n")
     w:close()

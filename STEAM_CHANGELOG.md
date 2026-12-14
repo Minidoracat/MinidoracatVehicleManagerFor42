@@ -1,4 +1,4 @@
-[h1]Minidoracat Vehicle Manager for B42 42.22.2-0.19.0[/h1]
+[h1]Minidoracat Vehicle Manager for B42 42.23.0-0.19.0[/h1]
 [i]2026-12-15[/i]
 
 [b]English summary[/b]
