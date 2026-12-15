@@ -1,6 +1,6 @@
 -- Economy 選用整合：付費名額（Economy API rev 2 通用權益＋rentals 與 setPlan 能力，付款即生效）。同一來源兩個產品：
 -- vehicle_slot（綁定名額）與 guard_slot（停車保全名額，只在保全模式 SLOTS 時可購買）。
--- 只在 dedicated server、Economy 在場且宣告 entitlements、rentals、setPlan 能力時啟用；不 require Economy（它不在 mod.info require=）。
+-- 只在 dedicated server、Economy 在場且宣告 loginNameOnly、entitlements、rentals、setPlan 能力時啟用；不 require Economy（它不在 mod.info require=）。
 -- 分工：Economy 管錢包、幣別與收費流程（報價、扣款、退款、租約、自動續租）；方案（價格、幣別、上限、天數、開關）歸 VM，
 -- 由 PaidSlots.lua 從設定檔與管理指令經 setPlan 送進 Economy。玩家付款由 client 直接走 Economy 的 quote／purchase。
 -- 本檔：註冊來源與產品、把綁定名額的可用數（entitlement.usable）加到綁定上限、提供保全付費名額（MVM.Parked 用），
@@ -13,7 +13,7 @@ require "MinidoracatVehicleManager_Server"
 
 local MVM = MinidoracatVehicleManager
 local O, S = MVM.Own, MVM.Srv
--- status：OFF（SP，免費核心不串 Economy）／ABSENT（沒裝）／UNSUPPORTED（缺 rev 2 權益、rentals 或 setPlan 能力）／FAILED／READY
+-- status：OFF（SP，免費核心不串 Economy）／ABSENT（沒裝）／UNSUPPORTED（缺必要能力）／FAILED／READY
 local E = { status = "OFF", src = nil, error = nil, currencies = {} }
 MVM.Econ = E
 
@@ -25,11 +25,13 @@ E.DEFAULTS = {
 }
 E.REASON_CODES = { "entitlement_purchase", "entitlement_renewal", "entitlement_refund" }
 
--- Economy server facade；舊版（rev 1）、缺權益能力、還是單一租約（沒有 rentals）或方案仍歸 Economy（沒有 setPlan）回 nil
+-- 不接受使用舊帳號規則的 Economy，以免讀到另一個帳號的名額。
 function E.api()
-    local api = MinidoracatEconomy and MinidoracatEconomy.v1
-    local caps = api and api.CAPABILITIES
-    if api and api.API_MAJOR == 1 and (api.API_REVISION or 0) >= 2 and type(caps) == "table"
+    local api = type(MinidoracatEconomy) == "table" and MinidoracatEconomy.v1
+    if type(api) ~= "table" then return nil end
+    local caps = api.CAPABILITIES
+    if api.API_MAJOR == 1 and MVM.isInt(api.API_REVISION) and api.API_REVISION >= 2
+        and type(caps) == "table" and caps.loginNameOnly == true
         and caps.entitlements == true and caps.rentals == true and caps.setPlan == true and type(api.registerSource) == "function" then
         return api
     end
@@ -43,6 +45,8 @@ function E.validatePurchase(username, productId, kind, quantity, projected)
     local ok, reason = O.ready()
     if not ok then return false, reason end
     if O.configBlocked() then return false, "CONFIG_BLOCKED" end
+    if E.status ~= "READY" then return false, "NOT_READY" end
+    if O.nameBlocked(username) then return false, "IDENTITY_UNVERIFIED" end
     if productId == MVM.GUARD_PRODUCT and MVM.guardMode() ~= MVM.GUARD.SLOTS then return false, "GUARD_NOT_SLOTS" end
     return true
 end
@@ -51,6 +55,11 @@ end
 -- 綁定名額 → RentLock 重算到期鎖定；保全名額 → 超出名額的保全暫停時通知車主。之後該玩家在線且有車隊串流時重送快照
 function E.onChanged(username, productId)
     if type(username) ~= "string" or O.state() == nil then return end
+    if O.nameBlocked(username) then
+        local act = O.state().ownerActivity[username]
+        if productId == MVM.ECON_PRODUCT and act then act.rentRecheck = true end
+        return
+    end
     if productId == MVM.ECON_PRODUCT then
         if MVM.RentLock then MVM.RentLock.evaluate(username) end
     elseif productId == MVM.GUARD_PRODUCT then
@@ -74,15 +83,26 @@ function E.init()
     if O.maintenance then return end
     E.src, E.error = nil, nil
     if not isServer() then E.status = "OFF"; return end
-    if MinidoracatEconomy == nil then E.status = "ABSENT"; return end
+    if MinidoracatEconomy == nil then
+        -- 已列入 Mods 但載入失敗時，可能既沒有全域表也不在啟用清單。只有確知未裝才解鎖。
+        local id = "MinidoracatEconomyFor42"
+        local active = getActivatedMods and getActivatedMods()
+        local options = getServerOptions and getServerOptions()
+        local mods = options and options:getOption("Mods")
+        if not active or active:contains(id) ~= false or type(mods) ~= "string" then return failed("economy_unavailable") end
+        if (";" .. mods .. ";"):find(";%s*\\?" .. id .. "%s*;") then return failed("economy_unavailable") end
+        E.status = "ABSENT"
+        return
+    end
     local api = E.api()
     if api == nil then
         E.status = "UNSUPPORTED"
-        MVM.log("Economy found without entitlement API rev 2 with rentals and setPlan: paid slots disabled.")
+        MVM.log("Economy requires loginNameOnly, entitlements, rentals and setPlan: paid slots disabled.")
         return
     end
+    if type(MinidoracatEconomy.CURRENCIES) ~= "table" then return failed("invalid_currencies") end
     local currencies = {}
-    for id in pairs(MinidoracatEconomy.CURRENCIES or {}) do currencies[#currencies + 1] = id end
+    for id in pairs(MinidoracatEconomy.CURRENCIES) do currencies[#currencies + 1] = id end
     E.currencies = currencies
     local ok, src, err = pcall(api.registerSource, { modId = MVM.ECON_SOURCE, nameKey = "IGUI_MVM_SourceName",
         displayName = { EN = "Vehicle Manager" }, currencies = currencies, reasonCodes = E.REASON_CODES })

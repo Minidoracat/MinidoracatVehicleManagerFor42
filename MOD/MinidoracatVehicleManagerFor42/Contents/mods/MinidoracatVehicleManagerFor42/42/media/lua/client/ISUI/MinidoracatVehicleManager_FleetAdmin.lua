@@ -1,6 +1,6 @@
 -- 車隊視窗的管理員分頁：頂列（子頁「玩家與車輛／伺服器設定」、總數、重新整理、越權開關，兩個子頁都在）、
 -- 玩家與車輛（左欄篩選籤與批次開關；右欄選到的玩家的名額或車的解除、刪除、地圖、傳送，批次設定名額）、
--- 伺服器設定（左欄 NavList 分組；右欄全服名額與閒置天數、防破壞、付費名額、身分驗證與 MVCK 匯入）。
+-- 伺服器設定（左欄 NavList 分組；右欄全服名額與閒置天數、防破壞、付費名額、與 MVCK 匯入）。
 -- 管理員資格與每個指令都由伺服器判定；殼（清單、分頁、排版工具、送出與確認）在 FleetWindow.lua
 require "ISUI/MinidoracatVehicleManager_FleetWindow"
 
@@ -86,8 +86,7 @@ function FW:buildAdmin()
     self.releaseEntry = self:adopt(self:field(80, "0-365", true), false)
     self.btnReleaseDays = self:adopt(self:button(getText("IGUI_MVM_Btn_Apply"), FW.onReleaseDays, nil, nil), true)
     self.btnMigrate = self:adopt(self:button(getText("IGUI_MVM_Btn_ImportMVCK"), FW.onImportMVCK, nil, nil), true)
-    self.btnIdentity = self:adopt(self:button(getText("IGUI_MVM_Btn_ImportIdentity"), FW.onImportIdentity, nil, nil), true)
-    self.btnRebind = self:adopt(self:button("", FW.onRebindIdentity, "danger", nil), true)
+    self.btnReleaseName = self:adopt(self:button(getText("IGUI_MVM_Btn_ReleaseName"), FW.onReleaseName, "danger", nil), true)
     self.btnPaidSlots = self:adopt(self:button(getText("IGUI_MVM_Btn_PaidSettings"), FW.onPaidSlots, "normal", "settings"), false)
     self.btnPaidGuard = self:adopt(self:button(getText("IGUI_MVM_Btn_PaidGuardSettings"), FW.onPaidGuard, "normal", "settings"), false)
     -- 防破壞模式：三顆 chip（框架 rev 11），亮起的是伺服器現在的值；按別顆先確認
@@ -170,25 +169,22 @@ function FW:layoutAdminTop(y)
     return ry + h + PAD
 end
 
--- 伺服器設定的分組：規則（名額與閒置、防破壞）、付費（付費名額）、資料（身分驗證與匯入：Steam 伺服器或有 MVCK 舊資料時）。
--- 衝突數放在標籤文字裡（NavList 沒有徽章）；組成變了才重建（setGroups 會重設鍵盤游標）
+-- setGroups 會重設鍵盤游標，只在 MVCK 分組增減時重建。
 function FW:navGroups(b)
-    local data = b ~= nil and (b.identitySteam == true or b.migrationAvailable == true)
-    local n = data and b.identityConflicts and #b.identityConflicts or 0
-    local key = tostring(data) .. ":" .. n
-    if key == self.navKey then return end
-    self.navKey = key
+    local data = b ~= nil and b.migrationAvailable == true
+    if data == self.navKey then return end
+    self.navKey = data
     local groups = {
         { title = getText("IGUI_MVM_Set_Group_Rules"), items = {
             { id = "quota", label = getText("IGUI_MVM_Set_Quota") },
             { id = "guard", label = getText("IGUI_MVM_Section_Guard") } } },
         { title = getText("IGUI_MVM_Set_Group_Paid"), items = { { id = "paid", label = getText("IGUI_MVM_Section_PaidSlots") } } } }
     if data then
-        groups[3] = { title = getText("IGUI_MVM_Set_Group_Data"), items = { { id = "identity",
-            label = n > 0 and getText("IGUI_MVM_Set_IdentityN", n) or getText("IGUI_MVM_Set_Identity") } } }
+        groups[3] = { title = getText("IGUI_MVM_Set_Group_Data"), items = { { id = "mvck",
+            label = getText("IGUI_MVM_Section_MVCK") } } }
     end
     self.nav:setGroups(groups)
-    -- 選著的分組不見了（例：MVCK 匯入完、不是 Steam 伺服器）：回到第一組
+    -- MVCK 匯入完：回到第一組
     if self.nav:getSelected() == nil then self.nav:setSelected("quota", true) end
     self.settingsGroup = self.nav:getSelected()
 end
@@ -234,6 +230,11 @@ function FW:layoutAdminPlayers(row, b)
         local info = row.info
         if info then
             self:text(getText("IGUI_MVM_Admin_OnlyUser", row.user), "textMuted", nil, nil)
+            if info.blocked then
+                if info.reserved then self:row({ self.btnReleaseName })
+                else self:text(getText("IGUI_MVM_Reason_TARGET_LOCKED"), "textMuted", nil, nil) end
+                return
+            end
             -- 預填目前基本名額；伺服器值變了（設定／恢復預設後的新快照）才重填，不蓋掉正在輸入的值
             local fill = row.user .. ":" .. info.base
             if self.quotaEntry.forKey ~= fill then self.quotaEntry.forKey = fill; self.quotaEntry:setText(tostring(info.base)) end
@@ -318,39 +319,9 @@ function FW:layoutAdminSettings(row, b)
         local paid = { self.btnPaidSlots }
         if mode == MVM.GUARD.SLOTS then paid[2] = self.btnPaidGuard end
         setting(self, getText("IGUI_MVM_Section_PaidSlots"), nil, paid)
-    elseif g == "identity" and b ~= nil then
-        -- 身分驗證只有 Steam 伺服器；匯入前沿用帳號名判定，所以標題寫是否已匯入。衝突帳號全部列出（右欄可捲），
-        -- 改綁的確認框只寫個數（「上面列出的」）
-        if b.identitySteam then
-            setting(self, getText(b.identityImported and "IGUI_MVM_Section_IdentityOn" or "IGUI_MVM_Section_IdentityPending"), nil,
-                { self.btnIdentity })
-            local names = b.identityConflicts or {}
-            if #names > 0 then
-                self:heading(getText("IGUI_MVM_Identity_ConflictList", #names))
-                self:textLines(self:conflictLines(names), "textMuted", 0)
-                self.btnRebind:setTitle(getText("IGUI_MVM_Btn_RebindIdentity", #names))
-                self:row({ self.btnRebind })
-                self:gap(PAD)
-            end
-        end
-        if b.migrationAvailable then setting(self, getText("IGUI_MVM_Section_MVCK"), nil, { self.btnMigrate }) end
+    elseif g == "mvck" and b and b.migrationAvailable then
+        setting(self, getText("IGUI_MVM_Section_MVCK"), nil, { self.btnMigrate })
     end
-end
-
--- 改綁衝突的帳號（可能上千個）：每 CHUNK 個一段各自斷行（一次斷整串，越長越慢），名單與欄寬沒變就沿用上次的結果
-local CHUNK = 20
-function FW:conflictLines(names)
-    local c = self.conflictCache
-    if c and c.names == names and c.w == self.innerW then return c.lines end
-    local sep, lines = getText("IGUI_MVM_ListSep"), {}
-    for i = 1, #names, CHUNK do
-        local last, parts = math.min(i + CHUNK - 1, #names), {}
-        for j = i, last do parts[#parts + 1] = names[j] end
-        local s = table.concat(parts, sep) .. (last < #names and sep or "")
-        for _, l in ipairs(UI.Text.wrap(s, self.innerW, FS)) do lines[#lines + 1] = l end
-    end
-    self.conflictCache = { names = names, w = self.innerW, lines = lines }
-    return lines
 end
 
 function FW:onAdminPage(id)
@@ -527,55 +498,19 @@ end
 function FW:onImportMVCK()
     self:confirm("IGUI_MVM_ConfirmImportMVCK", nil, function(w)
         w:adminSend("adminMigration", { op = "IMPORT" }, function(ack)
-            return getText("IGUI_MVM_MVCKImported", ack.imported or 0, ack.rebound or 0, ack.pending or 0)
+            return getText("IGUI_MVM_MVCKImported", ack.imported or 0, ack.rebound or 0, ack.pending or 0, ack.skipped or 0),
+                (ack.skipped or 0) > 0
         end)
     end, { ok = "IGUI_MVM_Btn_Import" })
 end
 
--- 身分匯入：向伺服器要帳號清單（requestUsers 需 SeeNetworkUsers：RequestNetworkUsersPacket.java:15；沒有能力送出，
--- 伺服器會記成越權封包：PacketTypes.java:294-306，所以先在本機擋），收到後只取 isInWhitelist 的帳號。不在 whitelist 的列是在線的
--- 分割畫面／改名名字，封包配的是該連線的 SteamID（NetworkUsersPacket.java:35-47）。原版管理面板同樣讀 getUsers（ISUsersList.lua:156,268,376）
-local USERS_WAIT_MS = 30000
-function FW:onImportIdentity()
-    local p = getSpecificPlayer(0)
-    local role = p and p:getRole()
-    if not (role and role:hasCapability(Capability.SeeNetworkUsers)) then return self:say("IGUI_MVM_IdentityNeedUsers", nil) end
-    self:confirm("IGUI_MVM_ConfirmImportIdentity", nil, function(w)
-        w.wantUsersAt = getTimestampMs()
-        requestUsers()
-    end, { ok = "IGUI_MVM_Btn_Import" })
-end
-
--- 事件是全域的（原版管理面板也會要清單）：只接自己 30 秒內要的那一次
-local function onUsersReceived()
-    local w = FW.instance
-    if w == nil or w.wantUsersAt == nil then return end
-    local asked = w.wantUsersAt
-    w.wantUsersAt = nil
-    if getTimestampMs() - asked > USERS_WAIT_MS then return end
-    local rows, users = {}, getUsers()
-    for i = 0, users:size() - 1 do
-        local u = users:get(i)
-        if u:isInWhitelist() then
-            local sid = u:getSteamid()
-            if type(sid) ~= "string" or sid:match("^7656119%d%d%d%d%d%d%d%d%d%d$") == nil then sid = "" end
-            rows[#rows + 1] = { u = u:getUsername(), s = sid }
-        end
-    end
-    w:adminSend("adminIdentity", { op = "IMPORT", rows = rows }, function(ack)
-        return getText("IGUI_MVM_IdentityImported", ack.bound or 0, ack.conflicts or 0, ack.reserved or 0, ack.missing or 0)
-    end)
-end
-Events.OnNetworkUsersReceived.Add(onUsersReceived)
-
--- 衝突改綁：帳號全部列在右欄，確認框只寫個數；結果照伺服器實際改綁的數目
-function FW:onRebindIdentity()
-    local b = self:bucket()
-    local names = b and b.identityConflicts or {}
-    if #names == 0 then return end
-    self:confirm("IGUI_MVM_ConfirmRebindIdentity", #names, function(w)
-        w:adminSend("adminIdentity", { op = "REBIND" }, function(ack) return getText("IGUI_MVM_IdentityRebound", ack.rebound or 0) end)
-    end, { ok = "IGUI_MVM_Btn_Rebind", danger = true })
+function FW:onReleaseName()
+    local row = self.current
+    if not (row and row.info and row.info.reserved) then return end
+    local name = row.user
+    self:confirm("IGUI_MVM_ConfirmReleaseName", name, function(w)
+        w:adminSend("adminReleaseName", { username = name }, done("IGUI_MVM_Btn_ReleaseName", name))
+    end, { ok = "IGUI_MVM_Btn_ReleaseName", danger = true })
 end
 
 function FW:onPaidSlots()

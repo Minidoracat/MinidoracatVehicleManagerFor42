@@ -8,7 +8,7 @@
 The mod on Steam Workshop:
 https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 
-Vehicle Manager lets you claim a car to your account so other players can no longer drive it, siphon its fuel, strip its parts or tow it away. You can share it with friends or your faction and manage your cars from a fleet window and the minimap.
+Vehicle Manager lets you claim a car under your server login name so other players can no longer drive it, siphon its fuel, strip its parts or tow it away. You can share it with friends or your faction and manage your cars from a fleet window and the minimap.
 [olist]
 [*] [b]Server setup[/b]: enable this mod and [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3789836701]Minidoracat UI Library[/url].
 [list]
@@ -23,7 +23,7 @@ Vehicle Manager lets you claim a car to your account so other players can no lon
 === 🧰 Claiming and protection
 {{img:03-protected-en.jpg}}
 [list]
-[*] [b]Tied to your account[/b]: you keep your cars when your character dies.
+[*] [b]Keep your vehicles after respawning[/b]: use your original server login name with the same capitalization.
 [*] [b]How many[/b]: the server sets how many cars each player can claim.
 [*] [b]Players without permission cannot[/b]:
 [list]
@@ -96,7 +96,7 @@ Set by admins:
 [list]
 [*] [b]Private by default[/b]: nothing is shared automatically.
 [*] [b]Sharing page[/b]: press "Manage sharing" in vehicle details. The top lists who it's shared with and what each can do; below, add a share by choosing who first (a player, your faction or everyone), then ticking each permission.
-[*] [b]Account name[/b]: use the exact account name; the player must have joined this server at least once.
+[*] [b]Account name[/b]: enter the exact server login name, including capitalization. The player must have joined this server at least once.
 [*] [b]Select all[/b]: the button above the switches turns them all on (including Salvage, Tow and Location) and then becomes "Select none".
 [*] [b]Check before sending[/b]: the line above the button says which permissions are kept, added and removed.
 [*] [b]Edit[/b]: press "Edit" on an existing share to change its permissions.
@@ -257,9 +257,12 @@ This version needs PZ 42.23.0. The mod's server data moves from Zomboid/Lua/Mini
 [*] [b]Stop the server[/b]: stop all writes and keep the full data set and server-console.txt. Follow the README to run check in isolation, read the report and fill out the new case request. Restoring a full backup rolls back world progress. Verifying the data requires a prior inventory. Accepting loss can permanently remove claims, sharing permissions or slots.
 [*] [b]Review before switching[/b]: preview changes with apply, then run confirm with the one-time code. The candidate_ready status means the copy passed two load checks, not that it replaced your world. Keep the original and switch the entire set only after approval. Never mix files from different backups.
 [/olist]
-[h3]Identity check (SteamID)[/h3]
+[h3]Login names and existing servers[/h3]
 [list]
-[*] [b]Run it once after installing[/b]: on a Steam server, press "Import accounts from the whitelist" under "Identity & import" on the Admin tab's "Server settings" page soon after installing this mod, to bind existing accounts to the Steam account they log in with. Until then, accounts that aren't bound yet are matched by name only; players who register later are bound automatically when they create a character, so you don't need to press it again.
+[*] Multiplayer uses the primary player's case-sensitive server login, not a character name or Steam account. No whitelist import or new claim is needed. Vehicles, shares, slots, leases and guards stay with the login. Single-player is unchanged.
+[*] Do not reassign old names. Reconnect after a name change. Vehicle Manager cannot reliably distinguish accounts recreated under the same name or cover every respawn or hosting setup. Servers that delete accounts on death still block new claims and slot purchases.
+[*] Reserved names stay disabled. After verifying the account holder, an admin can select one player under Players & vehicles and confirm “Release reserved name”. This restores the existing rights for that name and logs the action.
+[*] Update Economy at the same time if installed. An incompatible or unavailable Economy does not cause rental locks or claims to be removed. Rental and grace periods still run, so check expiry dates and renewals when service resumes.
 [/list]
 [h3]Split-screen and AllowCoop[/h3]
 [list]
@@ -272,11 +275,11 @@ For admins:
 [olist]
 [*] [b]Back up[/b]: make a full backup of the save (including the world save folder).
 [*] [b]Add this mod[/b]: add it to the server (MVCK can stay for now) and start the server.
-[*] [b]Import[/b]: press "Import all claims from MVCK" in the Admin tab of the fleet window.
+[*] [b]Import[/b]: Press "Import all claims from MVCK" in the Admin tab of the fleet window. Claims under reserved names are imported and protected without releasing the names.
 [list]
 [*] Loaded vehicles move over at once, the rest the next time they load
 [*] Vehicles still on a trailer move over when unloaded
-[*] The window shows how many were imported, bound now and still waiting
+[*] The window shows how many claims were imported, bound now, still waiting or skipped. If any were skipped, leave MVCK installed, check those claims and import again.
 [/list]
 [*] [b]Press it again anytime[/b]: it only picks up claims made in MVCK since, without duplicates, and never deletes MVCK data.
 [*] [b]Remove MVCK[/b]: once you're happy, remove it from the server yourself. While both mods run, both protections apply, and vehicles claimed in MVCK can't be claimed with this mod; the import moves them to their owners.
@@ -308,7 +311,7 @@ MVCK public permissions become "Share with everyone":
 === ❓ FAQ
 [h3]My character died. Is the car still mine?[/h3]
 [list]
-[*] Yes. Claims belong to your account, not your character.
+[*] Multiplayer claims follow your server login name, not your character. Use the same login name after respawning. If the name is reserved, ask an admin to verify it.
 [/list]
 [h3]Are crashes, zombies or gunfire covered?[/h3]
 [list]

@@ -1110,7 +1110,11 @@ function W:startQuote(kind, quantity, rental)
     if E == nil or not self:canPurchase() then return end
     self.busy = "quote"
     self:say(nil)
-    local rid, why = E.quote(SRC, self.product, kind, quantity, function(res) self:onQuote(res) end, rental)
+    local epoch = C.identityEpoch
+    local rid, why = E.quote(SRC, self.product, kind, quantity, function(res)
+        if C.identityEpoch ~= epoch then return end
+        self:onQuote(res)
+    end, rental)
     if rid == nil then self:localRefusal(why) end
 end
 
@@ -1138,7 +1142,11 @@ function W:purchase(q)
     -- 新租約勾了到期自動續租：意圖跟著這筆訂單，直到它有最終結果（付款逾時後查回 paid 也照樣送同意）
     self.order = { quoteId = q.id, orderId = q.orderId,
         auto = s and s.kind == "rental" and s.auto and { terms = q.termsRevision } or nil }
-    local rid, why = E.purchase(SRC, q.id, function(res) self:onPurchase(res) end)
+    local epoch = C.identityEpoch
+    local rid, why = E.purchase(SRC, q.id, function(res)
+        if C.identityEpoch ~= epoch then return end
+        self:onPurchase(res)
+    end)
     if rid == nil then
         self.order = nil
         self:localRefusal(why)
@@ -1180,7 +1188,11 @@ function W:onCheckOrder()
     local id = o.orderId or o.quoteId
     self.busy = "order"
     self:say(nil)
-    local rid, why = E.getOrder(SRC, self.product, id, function(res) self:onOrder(res, id) end)
+    local epoch = C.identityEpoch
+    local rid, why = E.getOrder(SRC, self.product, id, function(res)
+        if C.identityEpoch ~= epoch then return end
+        self:onOrder(res, id)
+    end)
     if rid == nil then self:localRefusal(why) end
 end
 
@@ -1225,7 +1237,9 @@ function W:sendAutoRenew(enabled, revision, termsRevision, rental, paidKey)
     local function failed(text)
         self:say(paidKey and getText("IGUI_MVM_Slots_PaidAutoFailed", text) or text, "errorText")
     end
+    local epoch = C.identityEpoch
     local rid, why = E.setAutoRenew(SRC, self.product, enabled, revision, termsRevision, function(res)
+        if C.identityEpoch ~= epoch then return end
         self.busy, self.dirty = nil, true
         if res.unknown then
             E.requestState(SRC, self.product)
@@ -1247,7 +1261,9 @@ function W:requestState()
     if E == nil or not self.live then return end
     self:say(nil)
     self.requested, self.stateError = true, nil
+    local epoch = C.identityEpoch
     local rid, why = E.requestState(SRC, self.product, function(res)
+        if C.identityEpoch ~= epoch then return end
         if res.unknown or not res.ok then
             self.stateError = BU.reasonText(res.error or "timeout", E)
             self:say(self.stateError, "errorText")

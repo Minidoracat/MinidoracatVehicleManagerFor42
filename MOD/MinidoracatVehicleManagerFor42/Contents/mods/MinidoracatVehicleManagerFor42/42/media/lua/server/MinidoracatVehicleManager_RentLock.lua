@@ -45,13 +45,12 @@ function O.graceSlots(owner)
     return r and r.grace or 0
 end
 
--- 確認得到、能拿來綁新車的付費名額（同一份權益的 usable 扣掉寬限）：沒裝或不支援＝0；註冊失敗、查詢失敗或租約欄位不合＝nil。
+-- 確認得到、能拿來綁新車的付費名額（同一份權益的 usable 扣掉寬限）：確定沒裝＝0；註冊失敗、查詢失敗或租約欄位不合＝nil。
 -- 會解除綁定的路徑用（O.transferStored）；O.claimBlocked 的「讀不到算 0」只適合擋新增
 function O.paidSlotsNow(owner)
-    if E.status == "FAILED" then return nil end
-    if E.status ~= "READY" then return 0 end
+    if E.status == "ABSENT" or (E.status == "OFF" and not isServer()) then return 0 end
     local r = rentals(owner)
-    if r == nil then return nil end
+    if not r or r.unsettled then return nil end
     return r.usable - r.grace
 end
 
@@ -97,8 +96,21 @@ local DAY_MS = 86400000
 -- 鎖定數＝deficit 夾在 0 到 max(現有鎖定, 寬限＋到期＋保留中)：超額下降才解鎖，租約移除不解鎖
 function RL.evaluate(owner)
     if type(owner) ~= "string" or O.R.status ~= "READY" then return end
+    local act = O.state().ownerActivity[owner]
+    if O.nameBlocked(owner) or (act and act.transferPaused) then
+        if act then act.rentRecheck = true end
+        return
+    end
+    -- 名額是整個車主一起排名，不能跳過凍結的車而改鎖下一台。
+    for _, rec in ipairs(O.R.byOwner[owner] or {}) do
+        if rec.transferPaused then
+            if act then act.rentRecheck = true end
+            return
+        end
+    end
     local r = rentals(owner)
     if r == nil then return end
+    if act then act.rentRecheck = nil end
     RL.watch[owner] = r.hold or nil
     local list, locked, kept = {}, 0, 0
     for _, rec in ipairs(O.R.byOwner[owner] or {}) do
@@ -185,13 +197,17 @@ function RL.minute()
     local st = O.state()
     if E.status == "ABSENT" then
         for _, rec in pairs(st.recordsByOid) do
-            if rec.lock then unlock(rec, "ECONOMY_ABSENT") end
+            local act = st.ownerActivity[rec.ownerUser]
+            if rec.lock and not rec.transferPaused and not (act and act.transferPaused) and not O.nameBlocked(rec.ownerUser) then
+                unlock(rec, "ECONOMY_ABSENT")
+            end
         end
         return
     end
     if E.status ~= "READY" then return end
     local owners = {}
     for owner in pairs(RL.watch) do owners[owner] = true end
+    for owner, act in pairs(st.ownerActivity) do if act.rentRecheck then owners[owner] = true end end
     for _, rec in pairs(st.recordsByOid) do
         if rec.lock and rec.ownerUser then owners[rec.ownerUser] = true end
     end

@@ -3,7 +3,7 @@
 
 [hr][/hr]
 
-Vehicle claiming and protection for multiplayer servers: claim a car to your account and nobody else can touch it. Share it with friends or your faction and manage it from the fleet window.
+Claim vehicles under your server login name in multiplayer. Share them with friends or your faction and manage them from the fleet window.
 
 [h2]📦 Requirements[/h2]
 [list]
@@ -24,7 +24,7 @@ Vehicle claiming and protection for multiplayer servers: claim a car to your acc
 
 [h2]✨ Features[/h2]
 [list]
-[*] [b]Account-bound claims[/b]: you keep your cars even when your character dies
+[*] [b]Keep your vehicles[/b]: use the same server login name after respawning
 [*] [b]Protection[/b]: players without permission cannot drive, siphon fuel, strip parts or tow
 [*] [b]Damage guard[/b]: while no one is inside, weapons cannot damage a claimed car, and damage and broken windows are repaired; you are notified when someone attacks it, even while offline (the server picks the mode)
 [*] [b]Claim the trailer too[/b]: claimed vehicles can only be loaded onto a claimed trailer or tow truck, which also uses a claim slot

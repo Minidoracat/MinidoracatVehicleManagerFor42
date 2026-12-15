@@ -109,7 +109,6 @@ function M.importAll(actor)
             if st.ownerActivity[e.OwnerPlayerID] == nil then
                 O.mapSet("ownerActivity", e.OwnerPlayerID, { lastSuccessfulLoginAtMs = t })
             end
-            O.reserveUnbound(e.OwnerPlayerID) -- 身分已匯入但這個名字沒綁定：帳號已刪或是分割畫面名，別讓同名新帳號接收
             out.imported = out.imported + 1
         else
             out.skipped = out.skipped + 1
@@ -191,7 +190,8 @@ function M.rebind(vehicle)
         S.pushPublic(rec)
     end
     -- 安全屋共享不帶入。陣營：車主此刻有陣營才開，權限為管理以外的全部；沒有陣營就不開
-    local f = e.factionShare == true and MVM.sandbox("AllowFactionShare", true) and S.findFactionOf(rec.ownerUser) or nil
+    -- 保留的是登入名，不是車籍；停用名下的車也要轉正，否則移除 MVCK 後會成為無主車。
+    local f = e.factionShare == true and MVM.sandbox("AllowFactionShare", true) and S.findFactionOf(e.ownerUser) or nil
     if f then
         S.applyFactionShare(rec, f, MVM.SHAREABLE_MASK) -- 內含推送
         O.audit("INFO", "ACL_CHANGE", { oid = rec.oid, owner = rec.ownerUser,
@@ -252,17 +252,29 @@ function M.cancel(who, rowOid)
 end
 
 -- 逾期未對上車的待轉項刪除並寫入報告（audit）
-function M.expire(force)
+function M.expire(force, resuming)
     local t = now()
     if not force and MVM.recent(t, M.lastMaintMs, 60000) then return end
-    M.lastMaintMs = t
+    if not resuming then M.lastMaintMs = t end
     local st = O.state()
     if st == nil or not O.ready() then return end
     local limit = MVM.sandbox("RebindDeadlineDays", 30) * DAY_MS
     local drop = {}
     for id, e in pairs(st.pendingRebindByLegacyKey) do
-        if t - (e.importedAtMs or t) > limit then drop[#drop + 1] = id end
+        local paused = O.nameBlocked(e.ownerUser)
+        if paused then
+            local from = st.lastRebindCheckAtMs or st.lastMaintAtMs or t
+            e.transferPausedAtMs = e.transferPausedAtMs or math.max(e.importedAtMs or t, from)
+        end
+        if not paused or e.ownerUser == resuming then
+            if e.transferPausedAtMs then
+                e.holdMs = (e.holdMs or 0) + math.max(0, t - e.transferPausedAtMs)
+                e.transferPausedAtMs = nil
+            end
+            if not resuming and t - (e.importedAtMs or t) - (e.holdMs or 0) > limit then drop[#drop + 1] = id end
+        end
     end
+    st.lastRebindCheckAtMs = t
     for _, id in ipairs(drop) do
         local e = st.pendingRebindByLegacyKey[id]
         O.mapSet("pendingRebindByLegacyKey", id, nil)
@@ -277,4 +289,4 @@ O.rebindHook = M.rebind
 O.pendingCount = M.pendingCount
 S.extraRows = M.pendingRows
 
-Events.EveryOneMinute.Add(function() M.expire(false) end)
+Events.EveryOneMinute.Add(function() M.expire(false, nil) end)

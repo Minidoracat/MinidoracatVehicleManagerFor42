@@ -240,20 +240,10 @@ end
 local serverOpts = {}
 function getServerOptions()
     return { getBoolean = function(_, k) return serverOpts[k] == true end,
-        getOption = function(_, k) if serverOpts[k] ~= nil then return tostring(serverOpts[k]) end end } -- 字串（ServerOptions.java:328）
+        getOption = function(_, k) if serverOpts[k] ~= nil then return tostring(serverOpts[k]) end return nil end }
 end
 Capability = { ManipulateVehicle = "ManipulateVehicle" }
 function checkPermissions(p, cap) return p.admin == true and cap == "ManipulateVehicle" end
-local steamActive = false -- true＝Steam 伺服器（身分要對上綁定的 SteamID）
-function getSteamModeActive() return steamActive end
--- Kahlua 的數字都是 double：tonumber 是 Double.parseDouble（KahluaUtil.java:293），Long 轉 Lua 也是 double。
--- Lua 5.4 對整數字串回 64 位元整數，SteamID 這種超過 2^53 的值要照 Kahlua 捨入，身分比對才測得到捨入
-local rawTonumber = tonumber
-function tonumber(v, base)
-    local n = rawTonumber(v, base)
-    if math.type(n) == "integer" and (n > 2 ^ 53 or n < -2 ^ 53) then return n + 0.0 end
-    return n
-end
 
 -- 陣營
 local factions = {}
@@ -273,8 +263,8 @@ Faction = { getFaction = function(name) for _, f in ipairs(factions) do if f.nam
 local online, outbox = {}, {}
 local function player(name, x, y, opts)
     local p = { _cls = "IsoPlayer", name = name, x = x or 0, y = y or 0, z = 0, num = 0, admin = opts and opts.admin,
-        sid = opts and opts.sid or 0, onlineId = #online * 4 } -- 每個 mock 各自一條連線（slot*4）
-    function p:getSteamID() return self.sid + 0.0 end
+        onlineId = #online * 4 }
+    function p:isAnimal() return self.animal == true end
     function p:getUsername() return self.name end
     function p:getX() return self.x end
     function p:getY() return self.y end
@@ -554,12 +544,12 @@ local function boot(diskState, keepGmd, keepGos)
     if not keepGos then GOS.disk = {} end
     GOS.live = {}
     online, outbox, world, vehicleList, factions, logLines = {}, {}, {}, {}, {}, {}
-    serverOpts, transmits = {}, 0
+    serverOpts, transmits = { Mods = "" }, 0
     for k in pairs(O.R.denyAgg) do O.R.denyAgg[k] = nil end
     O.R.factionRefs, O.R.suspectKeys, O.R.lastMaintMs, O.R.lastScanMs, O.R.overrides = {}, {}, 0, 0, {}
     S.R.acks, S.R.rate, S.R.attempts, S.R.streams, S.R.unverified, S.R.recheck = {}, {}, {}, {}, {}, {}
     S.R.pub, S.R.sandboxSeen = nil, nil
-    O.R.identityConflicts, steamActive = nil, false
+    O.R.loginNames = {}
     G.R.intents, G.R.due, G.R.seen, G.R.rvAt, G.R.lastRun, G.R.lastPrune = {}, {}, {}, {}, 0, 0
     MVM.Tracking.last, MVM.Tracking.seat, MVM.Tracking.who, MVM.Tracking.seen, MVM.Tracking.lastRun = {}, {}, {}, {}, 0
     for k in pairs(MVM.Parked.R) do
@@ -1630,6 +1620,7 @@ GOS.disk = { [NAME .. "2"] = deepcopy(files[NAME .. "2"]) }
 boot(nil, false, true)
 check(O.state() == nil and next(GOS.live) == nil and O.Ledger.instance.state == nil and GOS.why("ledger NOT LOADED"),
     "查不了、沒有主檔：不建帳本、不開第 1 片、主檔不寫 state")
+check(cmd(player("recover"), "adminList").reason == "RECOVERY_REQUIRED", "未能讀取存檔不誤報帳號被保留")
 checkSaveFileExists = GOS.check
 boot(nil, false, true)
 check(O.ready() == false and O.R.loadFault == "LEDGER_MAIN_MISSING", "查得了之後重開：照樣認出主檔不在而分片在")
@@ -1880,6 +1871,16 @@ do -- 伺服器會回給玩家的每個原因碼，四語都有 IGUI_MVM_Reason_
     check(n >= 47 and codes.NOT_CLAIMABLE_TOWED and codes.RECIPIENT_QUOTA and codes.INVALID_PLAN and #missing == 0,
         "伺服器回給玩家的原因碼（" .. n .. " 個）四語都有 IGUI_MVM_Reason_*" .. (#missing > 0 and (" 缺 " .. table.concat(missing, " ")) or ""))
 end
+do
+    local who = getSpecificPlayer(0):getUsername()
+    MVM.clientReceive("fleetSnapshot", { to = who, streamId = "first", rows = { { oid = "private" } } })
+    Cl.pending.prior = function() error("stale callback") end
+    MVM.clientReceive("mutationAck", { to = who, ok = false, reason = "IDENTITY_UNVERIFIED", identityDenied = true })
+    check(Cl.buckets[who].denied and not Cl.buckets[who].rows.private and not Cl.pending.prior and not Cl.buckets[who].streamId,
+        "拒絕登入名：撤回舊快照和待回覆動作")
+    MVM.clientReceive("fleetSnapshot", { to = who, streamId = "fresh", rows = {} })
+    check(not Cl.buckets[who].denied and Cl.buckets[who].streamId == "fresh", "解除保留後可重新收到車隊")
+end
 MVM.clientReceive("mutationAck", { to = "alice", requestId = "r", ok = false, reason = "PROTOCOL_MISMATCH" })
 clientSent = {}
 Cl.request(getSpecificPlayer(0), "reportLost", { expectedOid = "o2" })
@@ -1978,6 +1979,25 @@ do -- 越權狀態（client）＋車上容器依權限開放（ClientGuards 包 
     MVM.clientReceive("adminSnapshot", { to = "carl", id = "snap-c", part = 1, parts = 1, ok = true, rows = {}, players = {}, override = true })
     check(MVM.clientOverride(0) and dirty > d0 and can(bound, "TruckBed") and MVM.clientCanUse(me, bound, "DRIVE"),
         "越權中（adminSnapshot）：容器與動作都放行、重列物品欄")
+    Cl.buckets.carl.denied = "IDENTITY_UNVERIFIED"
+    check(not MVM.clientIsAdmin(me) and not MVM.clientOverride(0) and not MVM.clientCanUse(me, bound, "MANAGE"),
+        "停用登入名不沿用原先管理員選單與越權狀態")
+    do
+        local real = getText
+        getText = function(key, ...) if key:find("^IGUI_MVM_Reason_") then return "T:" .. key end return real(key, ...) end
+        for _, reason in ipairs({ "IDENTITY_UNVERIFIED", "RECOVERY_REQUIRED", "NOT_READY" }) do
+            Cl.buckets.carl.denied = reason
+            local entry = { character = me, vehicle = bound, seat = 0 }
+            check(not ISEnterVehicle.isValid(entry) and entry._mvmText == "T:IGUI_MVM_Reason_" .. reason,
+                "駕駛受阻提示實際帳號或帳本狀態：" .. reason)
+            bound.seats[1], me.vehicle = me, bound
+            check(not hot("make") and lastHot._mvmText == "T:IGUI_MVM_Reason_" .. reason,
+                "配鑰匙受阻不誤報車主資格：" .. reason)
+            bound.seats[1], me.vehicle = nil, nil
+        end
+        getText = real
+    end
+    Cl.buckets.carl.denied = false
     local toast
     HaloTextHelper.addBadText = function(_, t) toast = t end
     HaloTextHelper.addGoodText = HaloTextHelper.addBadText
@@ -2029,14 +2049,16 @@ check(r.recordState == "ACTIVE", "期間觀測到車 → 取消回 ACTIVE（look
 cmd(A, "reportLost", { expectedOid = r.oid })
 world[1], vehicleList = nil, {}
 nowMs = nowMs + 23 * 3600000
-O.maintain(true)
+O.maintain(true, nil)
 check(r.recordState == "PENDING_RELEASE", "未到 ReleaseFinalizeHours 維持 PENDING_RELEASE")
 nowMs = nowMs + 2 * 3600000
-O.maintain(true)
+O.maintain(true, nil)
 check(r.recordState == "RELEASED" and O.quotaUsed("alice") == 0, "到期未觀測 → RELEASED 釋放 quota")
+O.mapSet("identityBindings", "alice", { reserved = true })
 nowMs = nowMs + 15 * 86400000
-O.maintain(true)
+O.maintain(true, nil)
 check(rec(r.oid) == nil, "tombstone 保留期到 → 清除")
+O.state().identityBindings.alice.reserved = false
 -- cancelRelease
 car = vehicle(2, 102, 5002, "Base.CarNormal", 1, 1)
 ack = claim(A, car)
@@ -2048,7 +2070,7 @@ SB.InactivityReleaseDays = 10
 local function running(days) -- 伺服器一直在跑：上一次維護在一分鐘前
     nowMs = nowMs + days * 86400000
     O.state().lastMaintAtMs = nowMs - 60000
-    O.maintain(true)
+    O.maintain(true, nil)
 end
 online = {}
 O.state().ownerActivity.alice.lastSuccessfulLoginAtMs = nowMs
@@ -2066,7 +2088,7 @@ r = rec(claim(A, car).oid)
 O.state().ownerActivity.alice.lastSuccessfulLoginAtMs = nowMs
 O.state().lastMaintAtMs = nowMs
 nowMs = nowMs + 20 * 86400000
-O.maintain(true)
+O.maintain(true, nil)
 check(r.recordState == "ACTIVE" and O.state().ownerActivity.alice.lastSuccessfulLoginAtMs == nowMs,
     "伺服器停機 20 天（兩次維護相隔很久）：停機時間不算，最後在線一起往後移")
 SB.InactivityReleaseDays = 0
@@ -2339,6 +2361,8 @@ do -- 保留期限：天數 0 不顯示；日期照語系排列、月日補零
     check(line(own, "IGUI_MVM_KeptUntil") ~= nil and line(shared, "IGUI_MVM_KeptUntil") == nil and line(shared, "IGUI_MVM_YourActions") ~= nil,
         "詳情卡：車主看得到保留期限，被分享的人看到你能做什麼")
     local empty = FU.cardLines(nil, "OWNED", b, "", at)
+    check(FU.cardLines(nil, "OWNED", { denied = "RECOVERY_REQUIRED" }, "", at)[1].text == "IGUI_MVM_Reason_RECOVERY_REQUIRED",
+        "帳本需復原時車隊卡顯示實際原因，不誤報登入名問題")
     check(empty[1].text == "IGUI_MVM_Empty" and empty[2].text == "IGUI_MVM_EmptyHint" and FU.cardLines(nil, "SHARED", b, "", at)[1].text == "IGUI_MVM_EmptyShared",
         "空清單：我的車指出怎麼綁定，分享給我另一句")
     local loc = FU.cardLines({ role = "OWNER", state = "ACTIVE", name = "", script = "Base.CarNormal", lastKnownX = 8184.7,
@@ -2797,110 +2821,129 @@ check(pend[L.stored] == nil and got ~= nil and got.ownerUser == "gina" and moved
     "卸下後下一個 tick 自行轉正（規則 2），不必等有人碰車或 10 分鐘掃描")
 end
 
-do
-out("情境 44：SteamID 身分——改名與分割畫面不能冒用；綁定只來自 OnNewGame、管理員匯入與確認改綁")
+;(function()
+out("情境 44：42.23 舊服登入名、保留與單名解除")
 boot()
-local SID = { alice = 76561198000000016, alice2 = 76561198000000080, bob = 76561198000000032,
-    eve = 76561198000000048, admin = 76561198000000064 }
-local function newGame(name, sid) -- CreatePlayerPacket 的暫時物件：名字＝登入名、SteamID＝連線，不在線上名單
-    local p = { name = name, sid = sid }
-    function p:getUsername() return self.name end
-    function p:getPlayerNum() return 0 end
-    function p:getSteamID() return self.sid + 0.0 end
-    fire("OnNewGame", p)
-end
-local function bind(name) return O.state().identityBindings[name] end
-local function audited(text) for _, l in ipairs(logLines) do if l:find(text, 1, true) then return true end end return false end
-local A = player("alice", 1, 1, { sid = SID.alice })
-local AD = player("admin", 1, 1, { admin = true, sid = SID.admin })
-local GH = player("ghost", 1, 1, { sid = SID.eve })
-local v, gv = vehicle(1, 101, 5001, "Base.CarNormal", 1, 1), vehicle(2, 102, 5002, "Base.CarNormal", 1, 1)
-local c = claim(A, v)
-check(O.principal(A) == "alice" and c.ok and claim(GH, gv).ok, "no-steam：帳號名即身分")
-newGame("alice", SID.alice)
-check(bind("alice") == nil, "no-steam：OnNewGame 不綁定（沒有驗證因子）")
-steamActive = true
-check(O.principal(A) == "alice" and O.principal(GH) == "ghost", "Steam 模式、第一次匯入前：沒綁定的名字照舊，既有玩家不失去身分")
-newGame("alice", SID.alice)
-check(bind("alice") ~= nil and bind("alice").sid == SID.alice and bind("alice").src == "NEWGAME", "OnNewGame 以登入名與連線 SteamID 綁定")
-newGame("alice", SID.eve)
-check(bind("alice").sid == SID.alice and audited("BIND_CONFLICT"), "已綁定的名字換 SteamID 再進場：不改綁，記 BIND_CONFLICT")
-local spoof = player("alice", 1, 1, { sid = SID.eve }) -- 重生後改名成 alice，SteamID 仍是自己的
-check(O.principal(spoof) == nil and not O.canUse(spoof, v, "DRIVE"), "改名成 alice、SteamID 不符：沒有身分，不能開 alice 的車")
-check(O.principal(A) == "alice" and O.canUse(A, v, "DRIVE") and S.online().alice == A, "本尊照常；在線名單只有本尊，推播不會送給冒名者")
-local real = O.principal
-O.principal = function(p) if p:getPlayerNum() ~= 0 then return nil end return p:getUsername() end
-check(O.canUse(spoof, v, "DRIVE") == true, "（預期）植入只看名字的舊判定讓冒名者通過——證明斷言能分辨")
-O.principal = real
-local epoch = rec(c.oid).epoch
-local deny = cmd(spoof, "unclaim", { vehicleId = v.id, expectedOid = c.oid, expectedEpoch = epoch })
-check(deny ~= nil and deny.reason == "IDENTITY_UNVERIFIED" and deny.to == "alice" and rec(c.oid).recordState == "ACTIVE",
-    "冒名者的命令被拒並收到「身分未確認」，車照舊")
-check(cmd(spoof, "unclaim", { vehicleId = v.id, expectedOid = c.oid, expectedEpoch = epoch }) == nil, "一分鐘內不重複通知")
-local coop = player("carl", 1, 1, { sid = SID.alice })
-coop.num = 1
-check(O.principal(coop) == nil and cmd(coop, "prepareClaim", { vehicleId = 2 }) == nil, "分割畫面玩家（序號 1）沒有身分，也不回")
-
-rec(c.oid).grants = { { user = "friend", bits = 1 } }
-O.mapSet("pendingRebindByLegacyKey", 1700000000999, { legacyVehicleId = 1700000000999, ownerUser = "mvckOld", vehicleScript = "Base.Van" })
-local rows = { { u = "alice", s = "76561198000000016" }, { u = "bob", s = "76561198000000030" },
-    { u = "dan", s = "76561198000000031" }, { u = "carol", s = "" }, { u = "admin", s = "76561198000000064" } }
-check(cmd(A, "adminIdentity", { op = "IMPORT", rows = rows }).reason == "NOT_ADMIN", "一般玩家不能匯入")
-check(cmd(AD, "adminIdentity", { op = "IMPORT", rows = { { u = "bob", s = "7.6561198E16" } } }).reason == "BAD_ARGS"
-    and cmd(AD, "adminIdentity", { op = "IMPORT", rows = { { u = "bob", s = " 76561198000000030" } } }).reason == "BAD_ARGS",
-    "SteamID 不是 17 位數字字串就拒收（tonumber 會吃科學記號與空白）")
-local im = cmd(AD, "adminIdentity", { op = "IMPORT", rows = rows })
-check(im.ok and im.bound == 3 and im.same == 1 and im.missing == 1 and im.conflicts == 0 and im.collisions == 2,
-    "匯入：新綁 3、相同 1、沒有 SteamID 1；bob 與 dan 精確值不同卻捨入成同一個數，列為碰撞")
-check(bind("bob").sid == SID.bob and O.principal(player("bob", 1, 1, { sid = 76561198000000030 })) == "bob",
-    "精確字串 tonumber 後等於連線 SteamID 進 Lua 的值（同樣捨入到 16 的倍數）")
-check(im.reserved == 3 and bind("ghost").reserved and bind("friend").reserved and bind("mvckOld").reserved,
-    "帳本有車、有分享或 MVCK 待轉，卻不在 whitelist 的名字鎖定")
-check(O.principal(GH) == nil and O.principal(player("carol", 1, 1, { sid = SID.eve })) == nil
-    and O.principal(player("zed", 1, 1, { sid = SID.eve })) == nil, "匯入後：鎖定、沒有 SteamID、從沒出現過的名字都沒有身分")
-newGame("ghost", SID.eve)
-check(bind("ghost").reserved and bind("ghost").sid == nil, "鎖定的名字不會被 OnNewGame 綁走（同名新帳號拿不到舊車）")
-newGame("zed", SID.eve)
-check(bind("zed") ~= nil and bind("zed").sid == SID.eve and O.principal(player("zed", 1, 1, { sid = SID.eve })) == "zed",
-    "匯入後的新帳號由 OnNewGame 綁定，立刻有身分")
-
-local im2 = cmd(AD, "adminIdentity", { op = "IMPORT", rows = { { u = "alice", s = "76561198000000080" }, { u = "ghost", s = "76561198000000048" },
-    { u = "admin", s = "76561198000000064" } } })
-check(im2.ok and im2.conflicts == 2 and bind("alice").sid == SID.alice and bind("ghost").reserved,
-    "whitelist 的 SteamID 變了、或鎖定的名字出現在 whitelist：列為衝突，確認前不改")
-cmd(AD, "adminList", {}, false)
-local meta = lastOf(AD, "adminSnapshot")
-check(meta.identitySteam == true and meta.identityImported == true and #meta.identityConflicts == 2, "管理頁總表帶身分狀態與衝突名單")
-local A2 = player("alice", 1, 1, { sid = SID.alice2 })
-check(O.principal(A2) == nil, "換了 Steam 帳號的 alice 在確認前沒有身分")
-local rb = cmd(AD, "adminIdentity", { op = "REBIND" })
-check(rb.ok and rb.rebound == 2 and O.principal(A2) == "alice" and O.principal(A) == nil and bind("ghost").sid == SID.eve,
-    "確認改綁：新 Steam 帳號取得 alice、舊的失去；鎖定的名字解除並綁定")
-check(cmd(AD, "adminIdentity", { op = "REBIND" }).reason == "IMPORT_FIRST", "沒有待確認的匯入結果時不能改綁")
-
-nowMs = nowMs + 61000
-local AD2 = player("admin", 1, 1, { admin = true, sid = SID.alice2 }) -- 管理員換 Steam 帳號登入
-cmd(AD2, "adminList", {}, false)
-local snap = lastOf(AD2, "adminSnapshot")
-check(O.principal(AD2) == nil and snap.ok and snap.to == "admin", "身分不符的管理員仍可看總表（角色來自連線、不看名字）")
-check(cmd(AD2, "adminIdentity", { op = "IMPORT", rows = { { u = "admin", s = "76561198000000080" } } }).ok
-    and cmd(AD2, "adminIdentity", { op = "REBIND" }).ok and O.principal(AD2) == "admin", "也能匯入並確認改綁，修好自己")
-local notice = cmd(spoof, "adminIdentity", { op = "REBIND" })
-check(notice and notice.reason == "IDENTITY_UNVERIFIED", "沒通過驗證的一般玩家送管理命令：只收到身分未確認")
-steamActive = false
-check(cmd(AD2, "adminIdentity", { op = "REBIND" }).reason == "NOT_STEAM", "no-steam 伺服器不收身分匯入")
-steamActive = true
-
+local st, api = O.state(), MinidoracatVehicleManagerAPI
+local a, reader = player("Owner", 1, 1), player("reader", 1, 1)
+local car = vehicle(1, 101, 5001, "Base.CarNormal", 1, 1)
+local oid = claim(a, car).oid
+check(cmd(a, "addMember", { expectedOid = oid, username = "reader", actionBits = MVM.ACTIONS.TRACK }).ok,
+    "舊服基準：只分享追蹤")
+st.identityImportedAtMs, st.transferLog = nowMs, { marker = "old" }
+O.mapSet("identityBindings", "Owner", { sid = 123, src = "IMPORT", move = 7 })
+O.mapSet("identityBindings", "reader", { reserved = true, src = "IMPORT", atMs = nowMs })
+O.mapSet("identityBindings", "alone", { reserved = true })
+O.mapSet("identityBindings", "bad", { reserved = "unknown" })
+O.mapSet("identityBindings", "broken", 1)
+O.mapSet("quotaOverrides", "Owner", 7)
+O.mapSet("guardOverrides", "Owner", 4)
+local flat = GOS.snapshot()
+boot(deepcopy(flat), true)
 GOS.save()
 boot(deepcopy(O.R.meta), true, true)
-steamActive = true
-check(O.principal(player("alice", 1, 1, { sid = SID.alice2 })) == "alice" and O.principal(player("alice", 1, 1, { sid = SID.alice })) == nil
-    and O.state().identityImportedAtMs ~= nil, "綁定與「已匯入」存檔後重啟仍在")
-local AD3 = player("admin", 1, 1, { admin = true, sid = SID.alice2 })
-gmd.MVCKByVehicleSQLID = { [1700000000777] = { OwnerPlayerID = "mvckNew", CarModel = "Base.Van", ClaimDateTime = 1700000000 } }
-local mi = cmd(AD3, "adminMigration", { op = "IMPORT" })
-check(mi.ok and mi.imported == 1 and bind("mvckNew") ~= nil and bind("mvckNew").reserved, "身分匯入後才匯入 MVCK：沒綁定的車主名稱鎖定")
+st = O.state()
+check(O.ready() and st.identityImportedAtMs == flat.identityImportedAtMs and GOS.same(flat.transferLog, st.transferLog),
+    "單檔轉分片重開：匯入時間與舊私有紀錄原樣留存")
+for _, k in ipairs(O.SHARDED_MAPS) do check(GOS.same(flat[k], st[k]), "舊服重開逐表核對：" .. k) end
+local ad = player("admin", 1, 1, { admin = true })
+a, reader = player("Owner", 1, 1), player("reader", 1, 1)
+local function tracks(p) return api.canTrackKeyId(p, car.keyId, car.script) end
+check(O.principal(a) == "Owner" and tracks(a) and O.isAdmin(ad) and st.identityBindings.admin == nil,
+    "舊綁定與匯入標記不參與登入、管理權和 Tesla 追蹤")
+check(not tracks(player("owner")) and O.principal(player(" spaced ")) == " spaced ", "大小寫與空格保留原值")
+local pet, split = player("pet"), player("other")
+pet.animal, split.num = true, 1
+check(not O.principal(pet) and not O.principal(split) and not O.principal(player(" 	")) and not O.principal(player("")),
+    "動物、分割座位、空白和空登入名一律拒絕")
+serverMode = false
+check(O.principal(split) == "local:1" and not O.isAdmin(ad), "單機仍以本機欄位辨識，沒有多人管理員權限")
+serverMode = true
+a.name = "changed"
+local denied = not O.principal(a)
+a.name = "Owner"
+local newer = player("Owner")
+newer.onlineId = a.onlineId
+check(denied and not O.principal(a) and not tracks(a) and O.principal(newer) == "Owner" and tracks(newer),
+    "同物件改名後改回仍拒絕，同 onlineID 的新物件獨立判定")
+check(not O.principal(reader) and not tracks(reader) and not O.principal(player("bad")) and not O.principal(player("broken")),
+    "保留名、異常標記與損毀項目不放行")
+local args = { username = "reader" }
+check(cmd(newer, "adminReleaseName", args).reason == "NOT_ADMIN" and not O.principal(reader), "玩家不能解除保留")
+cmd(ad, "adminList", {}, false)
+local shown = {}
+for _, row in ipairs(lastOf(ad, "adminSnapshot").players) do if row.reserved then shown[row.user] = true end end
+check(shown.reader and shown.alone and not shown.bad and not shown.Owner, "管理頁列出沒有車的保留名，異常資料不顯示解除")
+local picked = {}
+FU.pickShown(picked, FU.adminItems({}, lastOf(ad, "adminSnapshot").players, "", {}))
+check(picked.Owner and not picked.reader and not picked.alone, "管理頁全選保留正常車主，略過停用名稱")
+check(cmd(ad, "adminSetQuota", { usernames = { "Owner", "alone" }, amount = 9 }).reason == "TARGET_LOCKED"
+    and O.quotaBase("Owner") == 7 and O.R.denyAgg["admin|adminSetQuota||TARGET_LOCKED"]
+    and O.R.denyAgg["Owner|adminReleaseName||NOT_ADMIN"], "過期的批次選取不部分改寫；拒絕更動及無管理權均有稽核")
+check(cmd(ad, "adminReleaseName", { username = "bad" }).reason == "STALE_TARGET" and not O.principal(player("bad")),
+    "不能把異常資料當作已知保留解除")
+local rev = st.ledgerRevision
+local ack = cmd(ad, "adminReleaseName", { username = "reader" })
+local logged = false
+for _, l in ipairs(logLines) do
+    if l:find("NAME_RELEASE", 1, true) and l:find("admin", 1, true) and l:find("reader", 1, true) then logged = true end
 end
+check(ack.ok and logged and st.ledgerRevision == rev + 1 and st.identityBindings.reader.src == "IMPORT"
+    and st.identityBindings.alone.reserved and lastOf(reader, "fleetSnapshot").rows[1].oid == oid,
+    "單名解除留存原欄位、寫入稽核、更新在線者，不影響另一保留名")
+check(tracks(reader) and not O.allowsRecord(reader, rec(oid), "DRIVE") and not O.allowsRecord(reader, rec(oid), "MANAGE")
+    and GOS.same(flat.recordsByOid, st.recordsByOid), "解除後只有原分享的追蹤權，無駕駛或管理權，車籍逐欄相同")
+check(cmd(ad, "adminReleaseName", { username = "reader" }).reason == "STALE_TARGET" and st.ledgerRevision == rev + 1,
+    "舊畫面再確認不能重做解除")
+GOS.save()
+boot(deepcopy(O.R.meta), true, true)
+check(O.ready() and tracks(player("reader")) and not O.principal(player("alone")), "分片重開後單名解除與其他保留仍生效")
+local e = { ownerUser = "alone", importedAtMs = nowMs - 30 * 86400000, transferPausedAtMs = nowMs, legacyVehicleId = 42 }
+O.mapSet("pendingRebindByLegacyKey", 42, e)
+nowMs = nowMs + 120000
+MVM.Migration.expire(true, nil)
+O.state().identityBindings.alone.reserved = false
+MVM.Migration.expire(true, nil)
+check(O.state().pendingRebindByLegacyKey[42] and e.holdMs == 120000 and not e.transferPausedAtMs,
+    "舊待轉跨過期限，解除保留後補 120000 ms，期限當下仍保留")
+nowMs = nowMs + 1
+MVM.Migration.expire(true, nil)
+check(not O.state().pendingRebindByLegacyKey[42], "待轉還原後超過期限 1 ms 才到期")
+do
+    boot()
+    O.ready()
+    local t, st0 = nowMs, O.state()
+    local admin = player("adm", 1, 1, { admin = true })
+    local function due(id, user)
+        local v = vehicle(id, id + 10, id + 100, "Base.CarNormal", 1, 1)
+        local r = O.createRecord(user, v, O.hostPart(v, nil))
+        O.beginRelease(r, "REPORT_LOST")
+        r.releaseDueAtMs = t + 60000
+        return r
+    end
+    local hold, other = due(1, "reserved"), due(2, "other")
+    hold.lockKeepUntilMs = t + 80000
+    O.mapSet("identityBindings", "reserved", { reserved = true })
+    st0.lastMaintAtMs = t
+    local pending = { ownerUser = "reserved", importedAtMs = t - 30 * 86400000, legacyVehicleId = 96 }
+    O.mapSet("pendingRebindByLegacyKey", 96, pending)
+    nowMs = t + 86400000 - 300
+    local unlock = cmd(admin, "adminReleaseName", { username = "reserved" })
+    check(unlock.ok and hold.releaseDueAtMs == nowMs + 60000 and hold.lockKeepUntilMs == nowMs + 80000
+        and not hold.transferPaused and st0.ownerActivity.reserved.lastSuccessfulLoginAtMs == nowMs
+        and pending.holdMs == 86400000 and not pending.transferPausedAtMs and other.recordState == "PENDING_RELEASE",
+        "舊服開機首輪前解保留：補足停機 1 天，租約保留／待釋出／閒置／MVCK 期限各順延一次，不釋出其他車")
+    O.maintain(true, nil)
+    MVM.Migration.expire(true, nil)
+    check(hold.recordState == "PENDING_RELEASE" and hold.releaseDueAtMs == nowMs + 60000 and other.recordState == "RELEASED"
+        and st0.pendingRebindByLegacyKey[96] and pending.holdMs == 86400000, "例行維護不重複補時、正常清理其他帳號")
+end
+local broken = GOS.snapshot()
+broken.identityBindings = "unreadable"
+boot(broken, true)
+check(not O.ready() and not O.principal(player("Owner")) and O.R.meta.identityBindings == "unreadable",
+    "舊單檔保留表讀不出來時鎖定，不能清空當無保留")
+end)();
 
 out("情境 13c：管理員總表分段（引擎送出緩衝區 1 MB）")
 do
@@ -3132,12 +3175,10 @@ intent(OW, "ISSmashVehicleWindow", car, "DoorFrontLeft")
 a = A("ISSmashVehicleWindow", { character = OW, part = car.parts.DoorFrontLeft, vehicle = car })
 check(stage(a, "complete") == true and calls("ISSmashVehicleWindow.complete") == 1, "車主有 intent 時照原版砸自己的車窗")
 do -- 分割畫面第 2～4 位玩家的名稱由客戶端自由填：與車主同名也不是車主
-    local coop = { num = 1 }
-    function coop:getUsername() return "owner" end
-    function coop:getPlayerNum() return self.num end
+    local coop = player("owner")
+    coop.num = 1
     check(O.principal(coop) == nil and O.canUse(coop, car, "DRIVE") == false, "分割畫面玩家沒有身分：與車主同名也不能駕駛")
-    coop.num = 0
-    check(O.principal(coop) == "owner" and O.canUse(coop, car, "DRIVE") == true, "同名的主玩家（序號 0）才是車主")
+    check(O.principal(OW) == "owner" and O.canUse(OW, car, "DRIVE") == true, "同名的主玩家（序號 0）才是車主")
 end
 
 out("情境 P2-6：虛擬鑰匙三個 adapter")
@@ -3785,7 +3826,7 @@ local function fake(rev, caps)
                 end }
         end } }
 end
-local RICH = { entitlements = true, subscriptions = true, rentals = true, setPlan = true }
+local RICH = { entitlements = true, subscriptions = true, rentals = true, setPlan = true, loginNameOnly = true }
 boot()
 SB.ClaimsPerPlayer = 1
 fake(2, RICH)
@@ -3796,6 +3837,24 @@ serverMode = true
 MinidoracatEconomy = nil
 E.init()
 check(E.status == "ABSENT" and E.src == nil, "沒裝 Economy：ABSENT，不報錯")
+check(O.paidSlotsNow("alice") == 0, "已確認沒裝 Economy：沒有付費名額")
+activeMods.MinidoracatEconomyFor42 = true
+E.init()
+check(E.status == "FAILED" and O.paidSlotsNow("alice") == nil, "Economy 啟用但載入失敗：未確認，不當成沒裝")
+activeMods.MinidoracatEconomyFor42 = nil
+for _, value in ipairs({ "MinidoracatEconomyFor42", "a;\\MinidoracatEconomyFor42;b" }) do
+    serverOpts.Mods = value
+    E.init()
+    check(E.status == "FAILED" and O.paidSlotsNow("alice") == nil, "Mods 指定但未啟用：" .. value)
+end
+serverOpts.Mods = nil
+E.init()
+check(E.status == "FAILED", "無法取得 Mods 設定：保留原有權益")
+serverOpts.Mods = ""
+fake(2, { entitlements = true, rentals = true, setPlan = true })
+E.init()
+check(E.status == "UNSUPPORTED" and H.calls == 0 and O.paidSlotsNow("alice") == nil
+    and not E.validatePurchase("alice", MVM.ECON_PRODUCT), "混版缺 loginNameOnly：不註冊、不收費、不將付費名額視為零")
 fake(1, { post = true })
 E.init()
 check(E.status == "UNSUPPORTED" and H.calls == 0, "舊版 rev 1（無 entitlements 能力）：不註冊")
@@ -4465,6 +4524,21 @@ check(w:canPurchase() and w.order == nil and w.message == "IGUI_MVM_Slots_PaidDo
 w:purchase(quote)
 purchaseReply({ ok = false, error = "insufficient_funds" })
 check(w:canPurchase() and w.messageToken == "errorText", "server 明確拒絕購買時解除付款鎖並以紅字顯示原因")
+local function resetBillingIdentity()
+    local BW, original = MVM.BillingWindow, getSpecificPlayer
+    getSpecificPlayer = function() return {} end
+    local liveShell, panes = BW.shell, BW.instances
+    BW.shell, BW.instances = {win={setVisible=function() end}}, { w }
+    MVM.clientReceive("mutationAck", {to = "local:0", identityDenied = true, reason = "IDENTITY_UNVERIFIED"})
+    getSpecificPlayer = original
+    BW.shell, BW.instances = liveShell, panes
+end
+w:purchase(quote)
+resetBillingIdentity()
+purchaseReply({ ok = true, orderId = "order-1" })
+check(not w.busy and not w.sheet and not w.order and not w.env and not w.message,
+    "身分重置後舊帳付款回覆不能回填舊資料或提示")
+w.env = { ok = true, entitlement = {}, plan = {} }
 w:say("old")
 w:syncMessage("1/3")
 w:syncMessage("1/3")
@@ -4564,6 +4638,13 @@ w:onCheckOrder()
 orderReply({ ok = true, known = true, order = { orderId = "o-r4", status = "unsubmitted", paid = false, final = true } })
 check(consent == nil and w.order == nil and w.message == "IGUI_MVM_Slots_NoOrder",
     "付款逾時後查回未付款：解除付款鎖、不送自動續租同意")
+rentTimedOut("old-rental")
+w:onCheckOrder()
+resetBillingIdentity()
+orderReply({ ok = true, known = true, order = { orderId = "old-rental", status = "paid" },
+    snapshot = { entitlement = { revision = 12 } } })
+check(consent == nil and not w.order and not w.busy and not w.message,
+    "身分停用：原帳勾自動續租、付款逾時、查單中撤權；舊單 paid 晚到，送出同意 0 次")
 
 -- 自動續租開關：關閉直接送；開啟先到確認頁，同意才送
 local box = { internal = "r1", setChecked = function() end }
@@ -4582,6 +4663,23 @@ w:onPay()
 check(consent and consent.enabled == true and consent.rental == "r1" and consent.terms == 3, "同意後才送出該張租約的自動續租")
 consent.cb({ ok = true })
 check(w.sheet == nil and w.message == nil, "同意成功回總覽，狀態以開關顯示（不另留訊息）")
+do
+    local oldConsent, newView = consent, w.env
+    consent = nil
+    w:onAutoRenew(true, box)
+    w:onPay()
+    local delayed = consent
+    resetBillingIdentity()
+    w.env = newView
+    w:onAutoRenew(true, box)
+    delayed.cb({ ok = false, error = "terms_changed" })
+    check(delayed ~= oldConsent and consent == delayed and w.sheet and w.sheet.kind == "auto" and not w.message,
+        "身分停用：停用前已送出的同意回覆晚到，不覆蓋新確認頁，也不代為送出")
+    w:onPay()
+    check(consent ~= delayed and consent.rental == "r1" and consent.terms == 3 and consent.enabled,
+        "恢復後本人再次確認才送續租同意，限 r1、條款版本 3")
+    consent.cb({ ok = true })
+end
 local stateReply
 ENT.requestState = function() return nil, "queue_full" end
 w:requestState()
@@ -4611,7 +4709,7 @@ table.sort(KEYS)
 local function copy(t) local c = {}; for k, v in pairs(t) do c[k] = v end; return c end
 -- 假 Economy：只存一份方案；驗證只模擬兩條（租金 ≥1、幣別已註冊），判斷順序照契約（not_ready → 驗證 → 相同 → 版本）
 local F = { rev = 0, calls = 0 }
-local CAPS = { entitlements = true, rentals = true, setPlan = true }
+local CAPS = { entitlements = true, rentals = true, setPlan = true, loginNameOnly = true }
 MinidoracatEconomy = { CURRENCIES = { survivor = {}, cat = {} }, v1 = { API_MAJOR = 1, API_REVISION = 2, CAPABILITIES = CAPS,
     registerSource = function()
         return { registerProduct = function(p) F.product, F.plan = p, copy(p.defaults); return { ok = true } end,
@@ -5043,6 +5141,27 @@ importWith({ AllowFaction = true }, { [106] = "fo5" })
 SB.AllowFactionShare = true
 local r6 = recOf(c6)
 check(r6 and not r6.factionShare, "VM 沙盒關閉陣營共享：不開")
+do
+    local id = 1700000000107
+    local car = legacyCar(7, 107)
+    O.mapSet("pendingRebindByLegacyKey", id, { legacyVehicleId=id, ownerUser="fo2", vehicleScript="Base.CarNormal",
+        factionShare=true, importedAtMs=nowMs, claimedAtMs=nowMs })
+    O.mapSet("identityBindings", "bo", { reserved = true })
+    local stranger, leader = player("outsider"), player("bo")
+    local restored = recOf(car)
+    check(restored and restored.factionShare and restored.factionName == "Bears" and not O.state().pendingRebindByLegacyKey[id]
+        and not O.canUse(stranger, car, "DRIVE") and not O.canUse(leader, car, "DRIVE") and O.canUse(player("fo2"), car, "DRIVE"),
+        "MVCK 保留名領袖：舊車照常受保護，車主能用，外人和停用領袖不能用")
+    O.state().identityBindings.bo.reserved = false
+    check(O.canUse(leader, car, "DRIVE") and not O.canUse(leader, car, "MANAGE"), "解除保留只恢復原陣營權限")
+    O.mapSet("identityBindings", "held", { reserved = true })
+    local result = importWith(nil, { [108] = "held" })
+    local held = legacyCar(8, 108)
+    local heldRec = recOf(held)
+    check(result.imported == 1 and heldRec and heldRec.ownerUser == "held" and O.nameBlocked("held")
+        and not O.canUse(stranger, held, "DRIVE") and not O.canUse(player("held"), held, "DRIVE"),
+        "MVCK 停用車主也會匯入，原 MOD 不在時仍保有車籍，沒有自動解除保留")
+end
 
 out("情境 T2：拖車裝走（移出世界）與依見證接回")
 boot()
@@ -6666,10 +6785,10 @@ check(cmd(AD, "adminRecover", { expectedOid = L.rbt.oid, op = "RELEASE" }).reaso
     "管理員釋出：載著受保護紀錄 → CARRIER_HAS_CARGO（開越權卸下再釋出）")
 O.beginRelease(L.rbt, "REPORT_LOST")
 nowMs = nowMs + 25 * 3600000
-O.maintain(true)
+O.maintain(true, nil)
 check(L.rbt.recordState == "PENDING_RELEASE", "待釋放到期但仍載著受保護紀錄：先不結束")
 back(L.c, L.rc)
-O.maintain(true)
+O.maintain(true, nil)
 check(L.rc.removedAtMs == nil and L.rbt.recordState == "RELEASED", "卸下（接回）之後：待釋放到期照常結束")
 local M = loaded.msw
 check(cmd(OW, "unclaim", { vehicleId = M.bt.id, expectedOid = M.rbt.oid, expectedEpoch = M.rbt.epoch }).reason == "CARRIER_HAS_CARGO",
@@ -6684,10 +6803,10 @@ send(OW, "msw", "loadVehicle", { trailer = bt9.id, vehicle = c9.id, slot = 1 })
 SB.InactivityReleaseDays = 1
 O.state().ownerActivity.uow.lastSuccessfulLoginAtMs = nowMs - 2 * 86400000
 O.state().lastMaintAtMs = nowMs - 60000
-O.maintain(true)
+O.maintain(true, nil)
 local carrierFirst = rbt9.recordState == "RELEASED" and rc9.recordState ~= "RELEASED"
 nowMs = nowMs + 60000
-O.maintain(true)
+O.maintain(true, nil)
 check(c9.removed and rc9.carrierSqlId == nil and not carrierFirst and rc9.recordState == "RELEASED" and rbt9.recordState == "RELEASED",
     "閒置釋放：被載的車先解除，拖車不會在仍載著受保護紀錄時被放")
 SB.InactivityReleaseDays = 0
@@ -7074,10 +7193,12 @@ do
     local function box() return { on = false, setChecked = function(self, v) self.on = v end } end
     local typed = "bob"
     local rows = { a = { oid = "a", role = "OWNER", name = "Alpha" }, b = { oid = "b", role = "OWNER", name = "Bravo" } }
-    local bucket = { rows = rows, notices = {} }
+    local bucket = { rows = rows, notices = {}, streamId = "fleet" }
+    local visible = {}
     local f = setmetatable({ tab = "OWNED", query = "", selectedOid = "a", checks = { box(), box() },
         userEntry = { setText = function(_, s) typed = s end },
-        tabs = { setItemVisible = function() end, setItemLabel = function() end, setSelected = function() end },
+        btnSlots = { setVisible = function(_, v) visible.slots = v end },
+        tabs = { setItemVisible = function(_, id, v) visible[id] = v end, setItemLabel = function() end, setSelected = function() end },
         list = { setItems = function() end, setSelectedIndex = function() end },
         pane = { setYScroll = function() end }, placeColumns = function() end,
         bucket = function() return bucket end, layoutDetail = function() end }, MVM.FleetWindow)
@@ -7095,6 +7216,7 @@ do
     f.share = nil
     f:rebuild()
     check(f.selectedOid == "a" and f.share == nil, "清單重建：分享頁沒開時照舊改選")
+    check(visible.slots and visible.LOG, "本人可開名額與紀錄")
 end
 
 -- 分享頁「目前分享給」：框架按鈕以 onclick(btn.target, btn) 回呼，停止鈕的 target 必須還是視窗（三種停止都要送得出去）；
@@ -8215,7 +8337,7 @@ out("情境 G5：租用名額到期鎖定與釋出（RentLock）")
 local E, RL = MVM.Econ, MVM.RentLock
 local ENT, H = {}, {}
 MinidoracatEconomy = { CURRENCIES = { survivor = {} }, v1 = { API_MAJOR = 1, API_REVISION = 2,
-    CAPABILITIES = { entitlements = true, rentals = true, setPlan = true },
+    CAPABILITIES = { entitlements = true, rentals = true, setPlan = true, loginNameOnly = true },
     registerSource = function()
         return { registerProduct = function() return { ok = true } end,
             getEntitlement = function(user, product)
@@ -8371,7 +8493,32 @@ RL.lastMs = 0
 RL.minute()
 check(recs[4].recordState == "ACTIVE" and recs[4].lockKeepUntilMs == tKeep + KD and next(noticesSince(box0)) == nil,
     "保留截止前 1 ms 的每分鐘重算：不釋出、截止不變、不重發通知")
-nowMs = tKeep + KD
+do
+    local st, r, status = O.state(), recs[4], E.status
+    local act = st.ownerActivity.rown
+    st.lastMaintAtMs = nowMs
+    r.transferPaused, act.transferPaused = true, true
+    nowMs = tKeep + KD
+    for _, mode in ipairs({ "ABSENT", "FAILED", "UNSUPPORTED", "READY" }) do
+        E.status, RL.lastMs = mode, 0
+        RL.minute()
+        check(r.lock == "RENT" and r.recordState == "ACTIVE" and r.lockKeepUntilMs == tKeep + KD,
+            "舊服移轉暫停未還原，不得提前解鎖或釋出：" .. mode)
+    end
+    E.status = status
+    nowMs = nowMs + 59999
+    O.maintain(true, nil)
+    local first = r.lockKeepUntilMs
+    check(not r.transferPaused and not act.transferPaused and first == tKeep + KD + 60000,
+        "車籍與帳號都標為移轉暫停：同一段 60000 ms 只順延一次")
+    r.transferPaused = true
+    nowMs = nowMs + 60000
+    O.maintain(true, nil)
+    RL.minute()
+    check(r.lockKeepUntilMs == first + 60000 and r.recordState == "ACTIVE" and r.lock == "RENT" and not act.rentRecheck,
+        "舊服只有車籍暫停：再補 60000 ms，剩 1 ms 仍鎖車、不釋出")
+end
+nowMs = nowMs + 1
 H.fail = "x"
 RL.evaluate("rown")
 H.fail = nil
@@ -8584,7 +8731,7 @@ local GP = MVM.GUARD_PRODUCT
 local function copy(t) local c = {}; for k, v in pairs(t) do c[k] = v end; return c end
 local REG, PLANS, REV, CALLS, ENT, H = {}, {}, {}, {}, { [MVM.ECON_PRODUCT] = {}, [GP] = {} }, {}
 MinidoracatEconomy = { CURRENCIES = { survivor = {} }, v1 = { API_MAJOR = 1, API_REVISION = 2,
-    CAPABILITIES = { entitlements = true, rentals = true, setPlan = true },
+    CAPABILITIES = { entitlements = true, rentals = true, setPlan = true, loginNameOnly = true },
     registerSource = function()
         return { registerProduct = function(p)
                 REG[#REG + 1] = p
@@ -8632,6 +8779,9 @@ ENT[GP].gp1 = { usable = 2, permanent = 2, rental = 0, rentals = {} }
 local sc, sg = E.summary("gp1"), E.summary("gp1", GP)
 check(sc.paid == 3 and sc.rental == 2 and sg.paid == 2 and sg.permanent == 2 and sg.rental == 0 and O.quotaLimit("gp1") == 3 + 3,
     "摘要分產品：綁定名額加到綁定上限，保全名額另計")
+O.mapSet("identityBindings", "gp1", { reserved = true })
+check(E.guardPaid("gp1") == 2 and not E.validatePurchase("gp1", GP), "保留名仍有原付費保全，暫不准新增購買")
+O.state().identityBindings.gp1.reserved = false
 check(E.guardPaid("gp1") == 2, "guardPaid：保全產品的 usable")
 ENT[GP].gp1.usable = 3
 local cachedGP = E.guardPaid("gp1")
@@ -9212,6 +9362,12 @@ check(r4.factionState == "SUSPENDED" and r5.factionState == "SUSPENDED" and GH.c
     "陣營改名：任何人組車隊清單時就整批暫停（不必等成員碰車），車主收到「解散、改名或重建」通知")
 
 -- 一鍵恢復
+do
+    O.mapSet("identityBindings", "fpn", { reserved = true })
+    local denied = cmd(L, "restoreFactionShare", { oids = { r1.oid, r2.oid } })
+    check(not denied.ok and denied.reason == "TARGET_LOCKED" and r1.factionState == "SUSPENDED", "陣營新領袖為保留名，批次恢復不得先寫入")
+    O.state().identityBindings.fpn.reserved = false
+end
 l0 = #logLines
 local ack = cmd(L, "restoreFactionShare", { oids = { r1.oid, r2.oid } })
 check(ack.ok and ack.restored == 2 and ack.failed == 0 and r1.factionState == "GRANTED" and r1.factionOwnerUser == "fpn"
@@ -10519,6 +10675,19 @@ c1.x, c1.y = 333, 444
 local s1 = pack(c1)
 check(r1.removedAtMs ~= nil and type(API.canTransferStored) == "function" and type(API.transferStored) == "function",
     "收進膠囊：紀錄移出世界；兩個介面掛在公開 API 表上")
+do
+    O.mapSet("identityBindings", SE.name, { reserved = true })
+    local before = deepcopy(s1)
+    local ok, reason = API.transferStored(s1, BU)
+    check(not API.canTransferStored(SE, s1) and ok == nil and reason == "IDENTITY_UNVERIFIED" and GOS.same(before, s1)
+        and r1.recordState == "ACTIVE", "代售：賣家處理中禁止上架和離線交車，不清見證")
+    O.state().identityBindings[SE.name].reserved = false
+    O.mapSet("identityBindings", BU.name, { reserved = true })
+    ok, reason = API.transferStored(s1, BU)
+    check(not ok and reason == "IDENTITY_UNVERIFIED" and GOS.same(before, s1) and r1.recordState == "ACTIVE",
+        "代售：買家處理中不得以名額不足為由釋出原車")
+    O.state().identityBindings[BU.name].reserved = false
+end
 check(select(2, API.canTransferStored(SE, nil)) == "BAD_TARGET" and select(2, API.canTransferStored(nil, s1)) == "BAD_TARGET"
     and select(2, API.canTransferStored(SE, { script = "Base.CarNormal", keyId = 1.5, parts = {} })) == "BAD_TARGET"
     and select(2, API.transferStored(s1, nil)) == "BAD_TARGET" and select(2, API.transferStored({ script = 5, keyId = 1, parts = {} }, BU)) == "BAD_TARGET"
@@ -10548,13 +10717,11 @@ check(ok and why == "OWNER", "不看租用鎖定（同轉讓）")
 SE.num = 1
 local split = { API.canTransferStored(SE, s1) }
 SE.num = 0
-steamActive = true
-O.state().identityImportedAtMs = nowMs
+O.state().identityBindings[SE.name].reserved = true
 local unver = { API.canTransferStored(SE, s1) }
-steamActive = false
-O.state().identityImportedAtMs = nil
+O.state().identityBindings[SE.name].reserved = false
 check(split[1] == false and split[2] == "NOT_OWNER" and unver[1] == false and unver[2] == "NOT_OWNER",
-    "車主的分割畫面玩家、Steam 名字沒綁定的車主：false, NOT_OWNER")
+    "車主的分割畫面玩家、保留名稱的車主：false, NOT_OWNER")
 local live, rLive = claimed(SE, 203, 7603, 76003)
 local inWorld = { script = live.script, keyId = live.keyId, parts = { Engine = deepcopy(live.parts.Engine.md) } }
 ok, why = API.canTransferStored(ST, inWorld)
@@ -10696,13 +10863,11 @@ local trBare = API.transferStored(bare, BU)
 Ledger.instance = inst
 check(not ok and why == "NOT_READY" and tr == nil and tw == "NOT_READY" and not okBare and whyBare == "NOT_READY" and trBare == "UNCLAIMED"
     and untouched(), "帳本讀不到：上架一律 NOT_READY（查不到同一台的紀錄）；有見證的換手 NOT_READY，沒見證的照樣 UNCLAIMED")
-steamActive = true
-O.state().identityImportedAtMs = nowMs
+O.mapSet("identityBindings", BU.name, { reserved = true })
 n0 = #logLines
 tr, tw = API.transferStored(s4, BU)
-steamActive = false
-O.state().identityImportedAtMs = nil
-check(tr == nil and tw == "IDENTITY_UNVERIFIED" and untouched() and r4.revision == rv0, "買家身分未確認（Steam 名字沒綁定）：nil, IDENTITY_UNVERIFIED")
+O.state().identityBindings[BU.name].reserved = false
+check(tr == nil and tw == "IDENTITY_UNVERIFIED" and untouched() and r4.revision == rv0, "保留名稱的買家：nil, IDENTITY_UNVERIFIED")
 -- 拖車載著受保護的車再收進膠囊
 local trl, rT = claimed(SE, 215, 7615, 76015, "Base.Trailer")
 local cargo, rC = claimed(SE, 216, 7616, 76016)
@@ -10956,7 +11121,7 @@ out("情境 PT2：收著的車換手後重算租用鎖定")
 local E, RL = MVM.Econ, MVM.RentLock
 local ENT = {}
 MinidoracatEconomy = { CURRENCIES = { survivor = {} }, v1 = { API_MAJOR = 1, API_REVISION = 2,
-    CAPABILITIES = { entitlements = true, rentals = true, setPlan = true },
+    CAPABILITIES = { entitlements = true, rentals = true, setPlan = true, loginNameOnly = true },
     registerSource = function()
         return { registerProduct = function() return { ok = true } end,
             getEntitlement = function(user, product)
@@ -11024,10 +11189,16 @@ cars[4] = vehicle(234, 7634, 76034, "Base.CarNormal", 1, 1)
 local r4 = rec(claim(BU, cars[4]).oid)
 local s4 = stored(4)
 local src0 = E.src
-E.src, E.status = nil, "FAILED"
-res, why = MinidoracatVehicleManagerAPI.transferStored(s4, B5, { mod = "PT" })
+for _, status in ipairs({ "FAILED", "UNSUPPORTED", "OFF" }) do
+    E.src, E.status = nil, status
+    res, why = MinidoracatVehicleManagerAPI.transferStored(s4, B5, { mod = "PT" })
+    check(res == nil and why == "PAID_SLOTS_UNREADABLE" and r4.recordState == "ACTIVE",
+        "Economy " .. status .. "：nil, PAID_SLOTS_UNREADABLE，不解除")
+end
 E.src, E.status = src0, "READY"
-check(res == nil and why == "PAID_SLOTS_UNREADABLE" and r4.recordState == "ACTIVE", "Economy 註冊失敗：nil, PAID_SLOTS_UNREADABLE，不解除")
+ENT.lbuyer5 = { usable = 0, rentals = { { state = "paused_system", quantity = 1 } } }
+res, why = MinidoracatVehicleManagerAPI.transferStored(s4, B5, { mod = "PT" })
+check(res == nil and why == "PAID_SLOTS_UNREADABLE" and r4.recordState == "ACTIVE", "待確認的系統暫停售車不釋出")
 -- 同一次交付裡第一次查詢失敗、之後查得到：照查得到的名額判
 ENT.lbuyer5 = "flaky"
 res = MinidoracatVehicleManagerAPI.transferStored(s4, B5, { mod = "PT" })
@@ -11088,6 +11259,10 @@ end)();
         boot(meta, true, true)
         check(run("inspect", steam) and not O.ready() and sn.recovery and meta.recovery and sn.ledgerRevision == rev,
             "維護讀取不能建基準、解除鎖或放行日常維護")
+        O.state().identityBindings.safe.reserved = "bad"
+        check(run("inspect", steam) and table.concat(files["vm-maintenance.json"]):find("INVALID_RESERVATION", 1, true)
+            and not run("verify", steam) and meta.recovery, "異常名單仍可檢視，不准解除復原鎖")
+        O.state().identityBindings.safe.reserved = nil
         local emptyTail = deepcopy(meta)
         emptyTail.shardCount, emptyTail.sizes[2] = 2, { 0, 0 }
         boot(emptyTail, true, true)
@@ -11116,9 +11291,7 @@ end)();
         GOS.save()
         O.maintenance = nil
         boot(deepcopy(meta), true, true)
-        steamActive = steam
-        local p = player("owner", 1, 1, { sid = 555 })
-        O.onNewGame(p)
+        local p = player("owner", 1, 1)
         check(O.ready() and O.canUse(p, v, "DRIVE") == (not steam),
             "接受後同名帳號不可在 Steam 服認領，非 Steam 照常")
         local holds = O.state().recoveryOrphans

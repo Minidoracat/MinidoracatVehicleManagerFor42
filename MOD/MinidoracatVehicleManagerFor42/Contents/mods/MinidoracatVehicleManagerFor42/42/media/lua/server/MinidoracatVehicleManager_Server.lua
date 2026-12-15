@@ -20,8 +20,7 @@ S.R = R
 local function now() return getTimestampMs() end
 
 -- ------------------------------------------------------------- delivery ---
--- 沒通過 SteamID 驗證的主玩家也要收得到「身分未確認」與管理員身分匯入的回覆：以本機帳號名定址（客戶端依它分桶）。
--- 內容一律依 principal 產生，沒有身分就不會拿到任何車隊資料。who＝呼叫端這一 tick 剛解出的 principal（可省略，省略就重解）
+-- 未驗證時只用本機帳號名定址拒絕通知；受保護資料由當下的 principal 選取。
 function S.send(player, command, payload, who)
     payload.to = who or O.principal(player) or (isServer() and player:getPlayerNum() == 0 and player:getUsername() or nil)
     if isServer() then
@@ -233,6 +232,7 @@ end
 -- factionPaused＝分享給我（陣營成員）但陣營分享暫停中的車 { { name＝陣營名, oids }, ... }：只有陣營名與 oid，
 -- 不給車名、車主、位置（「分享給我」的暫停提示列與上車被擋的原因用）
 function S.snapshot(player, who)
+    if not who or O.principal(player) ~= who then return end
     local ledger = O.state()
     -- 組清單前先把失效的陣營分享（換領袖、改名、解散）整批暫停：會通知車主並重送受影響玩家的快照，
     -- 所以放在建立這次的 stream 之前（巢狀重送的那份先到，這份最後到、stream 也是這份）
@@ -375,7 +375,7 @@ end
 -- 已載入、三欄位相符的車給這次掃描到的座標與時間（詳情卡寫「剛剛」，「傳送過去」用它），只改送出的列、不寫帳本
 function S.adminSnapshot(player)
     local st = O.state()
-    if not O.isAdmin(player) or st == nil then
+    if not O.isAdmin(player) or st == nil or O.principal(player) == nil then
         return S.sendAdminParts(player, { ok = false, migrationAvailable = false, override = false }, {}, {})
     end
     local rows, used, live, t = {}, {}, {}, now()
@@ -407,12 +407,18 @@ function S.adminSnapshot(player)
     for user in pairs(st.guardOverrides) do used[user] = used[user] or 0 end
     local slots = MVM.Parked and MVM.guardMode() == MVM.GUARD.SLOTS
     for user in pairs(st.knownUsers) do used[user] = used[user] or 0 end
+    for user, binding in pairs(st.identityBindings) do
+        if type(user) == "string" and type(binding) == "table" and binding.reserved == true then used[user] = used[user] or 0 end
+    end
     local players = {}
     for user, n in pairs(used) do
         local base = O.quotaBase(user)
         local act = st.ownerActivity[user]
         local p = { user = user, used = n, base = base, limit = base + (O.paidSlots and O.paidSlots(user) or 0),
             custom = MVM.isInt(st.quotaOverrides[user]), lastSeenAtMs = act and act.lastSuccessfulLoginAtMs or nil }
+        local binding = st.identityBindings[user]
+        if O.nameBlocked(user) then p.blocked = true end
+        if type(binding) == "table" and binding.reserved == true then p.reserved = true end
         if slots then
             p.guardBase, p.guardPaid, p.guardCustom, p.guardUsed = MVM.Parked.slots(user)
             p.guardLimit = p.guardBase + p.guardPaid
@@ -421,10 +427,8 @@ function S.adminSnapshot(player)
     end
     O.audit("INFO", "ADMIN_VIEW", { actor = O.principal(player), role = "ADMIN", count = #rows })
     local migrationAvailable = MVM.Migration ~= nil and MVM.Migration.available()
-    local conflicts = O.R.identityConflicts
     S.sendAdminParts(player, { ok = true, status = O.R.status, migrationAvailable = migrationAvailable,
-        override = O.overrideActive(player), defaultQuota = S.defaultQuota(), releaseDays = S.releaseDays(), identitySteam = O.steamMode(),
-        identityImported = st.identityImportedAtMs ~= nil, identityConflicts = conflicts and conflicts.names or nil,
+        override = O.overrideActive(player), defaultQuota = S.defaultQuota(), releaseDays = S.releaseDays(),
         guardMode = MVM.guardMode(), guardSlots = MVM.guardSlotsDefault() }, rows, players)
 end
 
@@ -444,8 +448,7 @@ local TYPES = {
     defaultAmount = function(v) return MVM.isInt(v) and v >= 0 and v <= 20 end, -- 同沙盒 ClaimsPerPlayer 範圍
     releaseDays = function(v) return MVM.isInt(v) and v >= 0 and v <= 365 end, -- 同沙盒 InactivityReleaseDays 範圍
     op = function(v) return v == "RELEASE" or v == "ACTIVATE" end,
-    migrationOp = function(v) return v == "IMPORT" end,
-    identityOp = function(v) return v == "IMPORT" or v == "REBIND" end,
+    importOp = function(v) return v == "IMPORT" end,
     name = function(v) return type(v) == "string" and #v >= 1 and #v <= 64 and v:match("^[%w_]+$") ~= nil end,
     paidOp = function(v) return v == "GET" or v == "PREVIEW" or v == "SET" end,
     revision = function(v) return MVM.isInt(v) and v >= 0 and v <= 2147483647 end,
@@ -475,26 +478,6 @@ S.BATCH_MAX, S.RESTORE_MAX = 500, 200
 function TYPES.users(v) return uniqueList(v, S.BATCH_MAX, TYPES.user) end
 function TYPES.oids(v) return uniqueList(v, S.RESTORE_MAX, TYPES.uuid) end
 
--- 身分匯入列：1..IDENTITY_ROWS_MAX 列的連續陣列，每列 { u＝合法帳號（不重複）, s＝"" 或 SteamID64 字串 }。
--- 先驗格式才交給 tonumber：它就是 Double.parseDouble，也吃 7.6E16、前後空白、0x1p56（KahluaUtil.java:293）。
--- 上限只是防呆：伺服器送出的 whitelist 封包（NetworkUsersPacket）每帳號 34 bytes＋8 個字串，寫進 1,000,000 bytes 緩衝
--- （NetworkUser.java:163-180、UdpConnection.java:40），每帳號約 90 bytes 時約 1.1 萬帳號才會撞上限
-S.IDENTITY_ROWS_MAX = 10000
-function TYPES.identityRows(v)
-    if type(v) ~= "table" then return false end
-    local n = 0
-    for _ in pairs(v) do n = n + 1 end
-    if n < 1 or n > S.IDENTITY_ROWS_MAX then return false end
-    local seen = {}
-    for i = 1, n do
-        local r = v[i]
-        if type(r) ~= "table" or not TYPES.user(r.u) or seen[r.u] or type(r.s) ~= "string" then return false end
-        if r.s ~= "" and r.s:match("^7656119%d%d%d%d%d%d%d%d%d%d$") == nil then return false end
-        seen[r.u] = true
-    end
-    return true
-end
-
 -- 欄位 → 型別；? 結尾＝選填。未列出的欄位一律拒收（不讓 client 夾帶 ownerUser 之類）
 local SCHEMA = {
     prepareClaim = { vehicleId = "id" },
@@ -523,8 +506,8 @@ local SCHEMA = {
     fleetResync = {},
     prepareAction = { class = "name", vehicleId = "id", ["partId?"] = "name" },
     adminList = {},
-    adminMigration = { op = "migrationOp" },
-    adminIdentity = { op = "identityOp", ["rows?"] = "identityRows" },
+    adminMigration = { op = "importOp" },
+    adminReleaseName = { username = "user" },
     setAdminOverride = { enabled = "bool" },
     adminPaidSlots = { op = "paidOp", ["values?"] = "paidPlan", ["expectedRevision?"] = "revision", ["reason?"] = "text",
         ["product?"] = "product" },
@@ -849,6 +832,7 @@ H.setFactionShare = function(player, who, a)
     if a.enabled then
         f = S.findFactionOf(who)
         if f == nil then return fail("NO_FACTION") end
+        if O.nameBlocked(f:getOwner()) then return fail("TARGET_LOCKED") end
         -- 分享頁寫的是哪個陣營就只套到那個陣營：車主換了陣營，畫面還是舊的
         if a.expectedFaction ~= nil and f:getName() ~= a.expectedFaction then return fail("STALE_TARGET") end
         -- 編輯權限（帶 expectedLeader）只改原本那份分享：還有效、綁的仍是畫面上那位領袖。換了領袖要車主恢復或重新分享，
@@ -887,6 +871,9 @@ H.restoreFactionShare = function(player, who, a)
     for _, oid in ipairs(a.oids) do
         local rec = st.recordsByOid[oid]
         local f, reason = restorable(rec, who)
+        if f and O.nameBlocked(f:getOwner()) then
+            f, reason = nil, "TARGET_LOCKED"
+        end
         if f == nil then
             failed, why = failed + 1, why or reason
         else
@@ -942,6 +929,7 @@ H.addMember = function(player, who, a)
     if rec == nil then return fail(reason) end
     if a.username == who then return fail("BAD_MEMBER") end
     if a.actionBits == 0 then return fail("BAD_ARGS") end
+    if O.nameBlocked(a.username) then return fail("UNKNOWN_PLAYER") end
     local existing = nil
     for _, g in ipairs(rec.grants) do if g.user == a.username then existing = g end end
     if existing == nil and not O.knownUser(a.username, S.online()) then return fail("UNKNOWN_PLAYER") end
@@ -1217,47 +1205,43 @@ H.adminPaidSlots = function(player, who, a)
     return MVM.PaidSlots.admin(who, a)
 end
 
--- 身分匯入（whitelist → 綁定表）與確認改綁衝突；no-steam 沒有 SteamID，不收
-H.adminIdentity = function(player, who, a)
+H.adminReleaseName = function(player, who, a)
     if not O.isAdmin(player) then return fail("NOT_ADMIN") end
-    if not O.steamMode() then return fail("NOT_STEAM") end
-    local out
-    if a.op == "IMPORT" then
-        if a.rows == nil then return fail("BAD_ARGS") end
-        local res = O.importIdentities(a.rows, who)
-        out = { ok = true, bound = res.bound, same = res.same, missing = res.missing, reserved = res.reserved,
-            conflicts = #res.conflicts, collisions = #res.collisions }
-    else
-        local n = O.rebindConflicts(who)
-        if n == nil then return fail("IMPORT_FIRST") end
-        out = { ok = true, rebound = n }
-    end
-    S.resnapshot(nil) -- 剛通過驗證的線上玩家拿到自己的車隊
-    return out
+    local binding = O.state().identityBindings[a.username]
+    if type(binding) ~= "table" or binding.reserved ~= true then return fail("STALE_TARGET") end
+    -- 可能在開服第一次每分鐘維護前解除，先補回停用至今的保留時間。
+    O.maintain(true, a.username)
+    MVM.Migration.expire(true, a.username)
+    binding.reserved = false
+    O.bump(nil)
+    O.audit("WARN", "NAME_RELEASE", { actor = who, role = "ADMIN", owner = a.username })
+    S.resnapshot({ a.username })
+    return { ok = true }
 end
 
 -- -------------------------------------------------------------- dispatch ---
--- 主玩家沒通過 SteamID 驗證（principal 回 nil）：管理員仍可看總表、匯入身分修好自己（角色來自連線、不看名字：
--- GameServer.java:2869），以 "?帳號" 記稽核；其他命令聚合進 DENY，每分鐘最多回一次原因。分割畫面玩家不回
-local UNVERIFIED_ADMIN = { adminList = true, adminIdentity = true }
 local function unverified(command, player, args)
-    if not isServer() or player == nil or player:getPlayerNum() ~= 0 then return nil end
-    local name = tostring(player:getUsername())
-    if UNVERIFIED_ADMIN[command] and O.isAdmin(player) then return "?" .. name end
-    local known = H[command] ~= nil or QUERIES[command] ~= nil
-    O.deny("?" .. name, known and command or "UNKNOWN_COMMAND", nil, "IDENTITY_UNVERIFIED")
+    if not isServer() or not instanceof(player, "IsoPlayer") or player:isAnimal() or player:getPlayerNum() ~= 0 then return end
+    local name = player:getUsername()
+    if type(name) ~= "string" or not name:find("%S") then return end
     local t = now()
-    if not MVM.recent(t, R.unverified[name], 60000) then
-        R.unverified[name] = t
-        S.send(player, "mutationAck", { ok = false, reason = "IDENTITY_UNVERIFIED", requestKind = command,
-            requestId = type(args) == "table" and args.requestId or nil })
+    if MVM.recent(t, R.unverified[player], 60000) then return end
+    R.unverified[player] = t
+    local reason = "IDENTITY_UNVERIFIED"
+    local st = O.state()
+    if O.R.status == "RECOVERY_REQUIRED" or O.R.checkBroken or O.R.loadFault or O.R.gosLimit or (st and st.recovery) then
+        reason = "RECOVERY_REQUIRED"
+    elseif not st then
+        reason = "NOT_READY"
     end
-    return nil
+    O.deny("?" .. name, SCHEMA[command] and command or "UNKNOWN_COMMAND", nil, reason)
+    S.send(player, "mutationAck", { ok = false, reason = reason, requestKind = command,
+        identityDenied = true, requestId = type(args) == "table" and args.requestId or nil }, name)
 end
 
 function S.handle(command, player, args)
-    local who = O.principal(player) or unverified(command, player, args)
-    if who == nil then return end
+    local who = O.principal(player)
+    if not who then return unverified(command, player, args) end
     local requestId = type(args) == "table" and args.requestId or nil
     local function ack(result)
         result.requestKind, result.requestId = command, requestId
@@ -1265,6 +1249,14 @@ function S.handle(command, player, args)
         S.send(player, "mutationAck", result)
     end
     local bad = validate(command, args)
+    -- 管理回覆重播前也要重驗當下權限；前置拒絕一樣要做限流和稽核。
+    if not bad and (command:sub(1, 5) == "admin" or command == "setAdminOverride") and command ~= "adminList"
+        and not O.isAdmin(player) then bad = "NOT_ADMIN" end
+    if not bad and args.usernames then
+        for _, name in ipairs(args.usernames) do
+            if O.nameBlocked(name) then bad = "TARGET_LOCKED"; break end
+        end
+    end
     if bad then
         -- 未知命令名是 client 任意字串：先吃限流，且不進 deny 聚合鍵，免得撐大 denyAgg
         local known = H[command] ~= nil or QUERIES[command] or command == "prepareAction" or command == "adminList"
@@ -1315,12 +1307,15 @@ end)
 function S.minute()
     if O.state() == nil then return end
     local online = S.online()
+    for p in pairs(O.R.loginNames) do
+        if getPlayerByOnlineID(p:getOnlineID()) ~= p then O.R.loginNames[p] = nil end
+    end
     if O.R.status == "READY" then for who in pairs(online) do O.observeLogin(who); O.noteUser(who) end end
     local t = now()
     for who, att in pairs(R.attempts) do if t > att.expiresAtMs then R.attempts[who] = nil end end
     for who in pairs(R.streams) do if online[who] == nil then R.streams[who] = nil end end
     for name, at in pairs(R.unverified) do if not MVM.recent(t, at, 60000) then R.unverified[name] = nil end end
-    O.maintain(false)
+    O.maintain(false, nil)
     O.scanLoaded(false)
     S.watchSandbox()
 end

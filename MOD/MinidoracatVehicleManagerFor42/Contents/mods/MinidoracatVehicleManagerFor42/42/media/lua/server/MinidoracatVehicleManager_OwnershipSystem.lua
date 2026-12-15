@@ -74,127 +74,41 @@ local function flushDenies()
 end
 
 -- ------------------------------------------------------------- identity ---
--- 家族約定 pz-family-docs/conventions.md「玩家身分」。MP：登入名；SP：本機 slot（SP 的 username 是角色姓名，換角色即變，§4.4）。
--- 伺服器上的 getUsername() 由客戶端決定（重生與分割畫面加入時設成 username，ConnectCoopPacket.java:72-97、
--- GameServer.java:2876），不能單獨當身分。所以分割畫面第 2～4 位玩家一律沒有身分；Steam 模式下名字要對上綁定表的
--- SteamID（連線驗證過的 Steam 帳號，GameServer.java:2871-2872）。
--- 第一次管理員匯入前，沒有綁定的名字沿用名字判定（既有玩家不會在匯入前全部失去身分）；no-steam 沒有驗證因子。
--- getSteamID 進 Lua 會捨入到 16 的倍數（Long→Double，KahluaNumberConverter.java:103-116）：只拿 number 比對，不轉字串
-O.steamMode = function() return getSteamModeActive() == true end -- E2E 在 no-steam 伺服器覆寫
-O.sidOf = function(player) return player:getSteamID() end
+-- 多人只認同一個主玩家物件一直使用的原登入名。Kahlua 的表會強留物件，S.minute 負責清掉離線者。
+R.loginNames = {}
+
+-- 舊帳本只沿用保留標記；名單讀不全或標記無法辨認，不能當成沒有保留。
+function O.nameBlocked(name)
+    if type(name) ~= "string" or not name:find("%S") then return true end
+    if not isServer() then return false end
+    local st = O.state()
+    if not st or type(st.identityBindings) ~= "table" or st.recovery
+        or R.loadFault or R.checkBroken or R.gosLimit then return true end
+    local b = st.identityBindings[name]
+    return b ~= nil and (type(b) ~= "table" or (b.reserved ~= nil and b.reserved ~= false))
+end
 
 function O.principal(player)
-    if player == nil then return nil end
+    if not player then return nil end
     if not isServer() then return "local:" .. tostring(player:getPlayerNum()) end
-    if player:getPlayerNum() ~= 0 then return nil end
+    if not instanceof(player, "IsoPlayer") or player:isAnimal() ~= false or player:getPlayerNum() ~= 0 then return nil end
+    local first = R.loginNames[player]
+    if first == false then return nil end
     local name = player:getUsername()
-    if type(name) ~= "string" or name == "" then return nil end
-    if not O.steamMode() then return name end
-    local st = O.state()
-    if st == nil then return nil end
-    local b = st.identityBindings[name]
-    if b == nil then return st.identityImportedAtMs == nil and name or nil end
-    if b.reserved or b.sid ~= O.sidOf(player) then return nil end
+    if first == nil then
+        if type(name) ~= "string" or not name:find("%S") then name = false end
+        R.loginNames[player] = name
+    elseif first ~= name then
+        R.loginNames[player] = false
+        return nil
+    end
+    if not name or O.nameBlocked(name) then return nil end
     return name
 end
 
--- 伺服器上 OnNewGame 只由 CreatePlayerPacket 觸發（首次進場、重生、分割畫面加入都會送），觸發前名字＝連線登入名、
--- SteamID＝連線（CreatePlayerPacket.java:296-301）→ 可信的綁定來源。已綁定（或保留）的名字不改，只記 BIND_CONFLICT
-function O.onNewGame(player)
-    if not isServer() or player == nil or not O.steamMode() or not O.ready() then return end
-    local name, sid = player:getUsername(), O.sidOf(player)
-    if type(name) ~= "string" or name == "" or type(sid) ~= "number" or sid <= 0 then return end
-    local b = O.state().identityBindings[name]
-    if b == nil then
-        O.mapSet("identityBindings", name, { sid = sid, atMs = now(), src = "NEWGAME" })
-        O.bump(nil)
-        O.audit("INFO", "BIND", { actor = name, reason = "NEWGAME" })
-    elseif b.reserved or b.sid ~= sid then
-        O.audit("WARN", "BIND_CONFLICT", { actor = name, reason = b.reserved and "RESERVED" or "SID_MISMATCH" })
-    end
-end
-Events.OnNewGame.Add(O.onNewGame)
-
--- 第一次匯入後，帳本要記一個還沒綁定的名字（MVCK 匯入的車主）→ 保留，日後同名新帳號不會被 OnNewGame 自動綁上
-function O.reserveUnbound(name)
-    local st = O.state()
-    if name == nil or st.identityImportedAtMs == nil or st.identityBindings[name] ~= nil then return false end
-    O.mapSet("identityBindings", name, { reserved = true, atMs = now(), src = "IMPORT" })
-    O.audit("WARN", "BIND_RESERVED", { owner = name })
-    return true
-end
-
--- 管理員匯入 whitelist：rows＝{ u＝帳號, s＝精確 SteamID 字串或 "" }（Server.lua 已驗格式）。
--- tonumber 就是 Double.parseDouble（KahluaUtil.java:293），和 Long→Double 同為就近捨入，得到同一個數。
--- 沒綁定的新增；SteamID 不同或保留中的列成衝突（記在記憶體，管理員確認後 rebindConflicts）；
--- 帳本裡有車、有分享或 MVCK 待轉，卻不在 whitelist 的名字（帳號已刪，或分割畫面／改名留下的）→ 保留
-function O.importIdentities(rows, actor)
-    local st, t = O.state(), now()
-    local res = { bound = 0, same = 0, missing = 0, reserved = 0, conflicts = {}, collisions = {} }
-    local listed, bySid, sids = {}, {}, {}
-    for _, row in ipairs(rows) do
-        local name = row.u
-        listed[name] = true
-        if row.s == "" then
-            res.missing = res.missing + 1
-        else
-            local sid = tonumber(row.s)
-            local first = bySid[sid]
-            if first == nil then
-                bySid[sid] = row
-            elseif first.s ~= row.s then -- 兩個 Steam 帳號捨入成同一個數：彼此無法區分，列給管理員
-                if not first.collided then first.collided = true; res.collisions[#res.collisions + 1] = first.u end
-                res.collisions[#res.collisions + 1] = name
-            end
-            sids[name] = sid
-            local b = st.identityBindings[name]
-            if b == nil then
-                O.mapSet("identityBindings", name, { sid = sid, atMs = t, src = "IMPORT" })
-                res.bound = res.bound + 1
-            elseif not b.reserved and b.sid == sid then
-                res.same = res.same + 1
-            else
-                res.conflicts[#res.conflicts + 1] = name
-            end
-        end
-    end
-    st.identityImportedAtMs = t
-    local function reserve(name)
-        if name ~= nil and not listed[name] and O.reserveUnbound(name) then res.reserved = res.reserved + 1 end
-    end
-    for _, rec in pairs(st.recordsByOid) do
-        if O.AUTHORIZABLE[rec.recordState] then
-            reserve(rec.ownerUser)
-            for _, g in ipairs(rec.grants or {}) do reserve(g.user) end
-        end
-    end
-    for _, e in pairs(st.pendingRebindByLegacyKey) do reserve(e.ownerUser) end
-    R.identityConflicts = { names = res.conflicts, sids = sids }
-    O.bump(nil)
-    O.audit("WARN", "IDENTITY_IMPORT", { actor = actor, role = "ADMIN", count = #rows, reason = "bound=" .. res.bound
-        .. " same=" .. res.same .. " missing=" .. res.missing .. " reserved=" .. res.reserved
-        .. " conflicts=" .. #res.conflicts .. " collisions=" .. #res.collisions })
-    for _, name in ipairs(res.conflicts) do O.audit("WARN", "BIND_CONFLICT", { actor = actor, owner = name, reason = "IMPORT" }) end
-    for _, name in ipairs(res.collisions) do O.audit("WARN", "BIND_CONFLICT", { actor = actor, owner = name, reason = "COLLISION" }) end
-    return res
-end
-
--- 管理員確認：上次匯入列出的衝突全部改綁成 whitelist 的 SteamID（保留名解除保留）。回改綁數；沒有匯入結果回 nil
-function O.rebindConflicts(actor)
-    local c = R.identityConflicts
-    if c == nil then return nil end
-    R.identityConflicts = nil
-    for _, name in ipairs(c.names) do
-        O.mapSet("identityBindings", name, { sid = c.sids[name], atMs = now(), src = "REBIND" })
-        O.audit("WARN", "BIND_MOVE", { actor = actor, role = "ADMIN", owner = name })
-    end
-    if #c.names > 0 then O.bump(nil) end
-    return #c.names
-end
-
 function O.isAdmin(player)
-    if not isServer() or player == nil or Capability == nil then return false end
-    return checkPermissions(player, Capability.ManipulateVehicle) == true
+    return isServer() and Capability ~= nil and O.principal(player) ~= nil
+        and checkPermissions(player, Capability.ManipulateVehicle) == true
 end
 
 -- 管理員越權（面板開關）：只存記憶體，帳號 → 開啟當時的 IsoPlayer。重新登入（或死亡重生）換成新物件、
@@ -207,6 +121,7 @@ end
 function O.setOverride(player, enabled)
     if not O.isAdmin(player) then return false end
     local who = O.principal(player)
+    if not who then return false end
     R.overrides[who] = enabled and player or nil
     O.audit("WARN", "ADMIN_OVERRIDE", { actor = who, role = "ADMIN", reason = enabled and "ON" or "OFF" })
     return true
@@ -496,6 +411,9 @@ local function loadLedger(saved)
     end
     R.loadFault = (fresh and top > 0 and "LEDGER_MAIN_MISSING") or (lost and "LEDGER_RECORDS_MISSING")
         or (hole and "LEDGER_SHARD_MISSING") or (dup and "LEDGER_DUPLICATE_KEY") or nil
+    if legacy and legacy.identityBindings ~= nil and type(legacy.identityBindings) ~= "table" then
+        R.loadFault = "LEDGER_RECORDS_MISSING"
+    end
     if legacy and R.loadFault == nil and not R.gosLimit and not R.checkBroken then
         for _, m in ipairs(O.SHARDED_MAPS) do
             local t = legacy[m]
@@ -1122,6 +1040,7 @@ function O.claimBlocked(owner)
     local ok, reason = O.ready()
     if not ok then return reason end
     if O.configBlocked() then return "CONFIG_BLOCKED" end
+    if O.nameBlocked(owner) then return "IDENTITY_UNVERIFIED" end
     if O.quotaUsed(owner) >= O.quotaLimit(owner) - (O.graceSlots and O.graceSlots(owner) or 0) then return "QUOTA_EXCEEDED" end
     return nil
 end
@@ -1274,6 +1193,7 @@ function O.allowsRecord(actor, rec, action, context)
     if rec.quarantineReason == "RECOVERY_ORPHAN" then return false, "QUARANTINED", rec end
     local who = O.principal(actor)
     local query = context ~= nil and context.query == true
+    if not who then return false, "NOT_AUTHORIZED", rec end
     -- 鎖定的車連車主也不能用（解除綁定、改名、分享等車主管理命令不經這裡）；越權中的管理員照常，記成越權
     local locked = rec.lock ~= nil and action ~= "MANAGE"
     if locked and not O.overrideActive(actor) then
@@ -1645,7 +1565,7 @@ function O.canTransferStored(player, stored)
     end
     if rec.recordState == "QUARANTINED" then return false, "QUARANTINED" end
     local who = O.principal(player)
-    if who == nil or who ~= rec.ownerUser then return false, "NOT_OWNER" end
+    if not who or who ~= rec.ownerUser then return false, "NOT_OWNER" end
     if carrying(rec) then return false, "CARRIER_HAS_CARGO" end
     return true, "OWNER"
 end
@@ -1661,7 +1581,7 @@ local function storedReplay(list, stored, toPlayer)
             if fresh.storedFrom == e.w.oid and fresh.storedFromEpoch == e.w.epoch and fresh.vehicleScript == stored.script
                 and fresh.keyIdHint == stored.keyId and O.AUTHORIZABLE[fresh.recordState] then
                 local to = O.principal(toPlayer)
-                if to == nil then return nil, "IDENTITY_UNVERIFIED" end
+                if not to then return nil, "IDENTITY_UNVERIFIED" end
                 if fresh.ownerUser == to then
                     if fresh.recordState == "QUARANTINED" then return nil, "QUARANTINED" end
                     rawset(e.md, WITNESS_KEY, witnessFor(fresh))
@@ -1688,11 +1608,12 @@ function O.transferStored(stored, toPlayer, ...)
     end
     if rec.recordState == "QUARANTINED" then return nil, "QUARANTINED" end
     local to = O.principal(toPlayer)
-    if to == nil then return nil, "IDENTITY_UNVERIFIED" end
+    if not to or O.nameBlocked(rec.ownerUser) then return nil, "IDENTITY_UNVERIFIED" end
     if to == rec.ownerUser then return "SAME_OWNER" end
     if carrying(rec) then return nil, "CARRIER_HAS_CARGO" end
     local mod, from = s(type(context) == "table" and context.mod or nil), rec.ownerUser
     local blocked = O.claimBlocked(to)
+    if blocked == "IDENTITY_UNVERIFIED" then return nil, blocked end
     if blocked == "QUOTA_EXCEEDED" and O.paidSlotsNow then
         -- claimBlocked 把讀不到的付費名額算成 0（只適合擋新增）。要解除賣家的綁定前用同一份權益重判（usable 扣寬限），確認不了就等下次重問
         local free = O.paidSlotsNow(to)
@@ -1753,38 +1674,65 @@ end
 -- 顯示的「保留到」就是這個時間）。伺服器停機或空服暫停（EveryOneMinute 不跑）的時間不算：兩次維護間隔超過 DOWNTIME_MS，
 -- 所有車主的最後在線一起往後移，免得長時間停機後一開服就把所有人的車放掉
 local DOWNTIME_MS = 10 * 60000
-function O.maintain(force)
+-- 單名解除也先結算共用時鐘，但不做下方的釋出及清理。
+function O.maintain(force, resuming)
     local t = now()
     if not force and MVM.recent(t, R.lastMaintMs, 60000) then return end
-    R.lastMaintMs = t
-    flushDenies()
+    if not resuming then
+        R.lastMaintMs = t
+        flushDenies()
+    end
     if not O.ready() then return end
     local st = O.state()
     local gap = t - (st.lastMaintAtMs or t)
-    if gap > DOWNTIME_MS then
-        for _, act in pairs(st.ownerActivity) do act.lastSuccessfulLoginAtMs = (act.lastSuccessfulLoginAtMs or t) + gap end
-    end
+    local downtime = gap > DOWNTIME_MS
+    -- 舊檔沒有獨立的待轉時鐘；這裡可能比 Migration.expire 先跑。
+    st.lastRebindCheckAtMs = st.lastRebindCheckAtMs or st.lastMaintAtMs
     st.lastMaintAtMs = t
     local retention = MVM.sandbox("TombstoneRetentionDays", 14) * DAY_MS
     local idleMs = MVM.sandbox("InactivityReleaseDays", 30) * DAY_MS
     local expired = {}
-    if idleMs > 0 then
-        for owner, act in pairs(st.ownerActivity) do
-            if t - (act.lastSuccessfulLoginAtMs or t) > idleMs then expired[owner] = true end
+    for owner, act in pairs(st.ownerActivity) do
+        local paused = O.nameBlocked(owner)
+        if paused or act.transferPaused then
+            act.rentRecheck = true
+            for _, rec in ipairs(R.byOwner[owner] or {}) do
+                if rec.lockKeepUntilMs or rec.recordState == "PENDING_RELEASE" then rec.transferPaused = true end
+            end
         end
+        -- 包含舊版已暫停的最後一段時間，與停機重疊時只順延一次。
+        if (downtime or paused or act.transferPaused) and gap > 0 then
+            act.lastSuccessfulLoginAtMs = math.min(t, (act.lastSuccessfulLoginAtMs or t) + gap)
+        end
+        act.transferPaused = paused and owner ~= resuming or nil
+        if idleMs > 0 and t - (act.lastSuccessfulLoginAtMs or t) > idleMs then expired[owner] = true end
     end
     local drop = {}
     for _, rec in pairs(st.recordsByOid) do
         local state = rec.recordState
-        if expired[rec.ownerUser] and (state == "ACTIVE" or state == "WITNESS_STALE" or state == "PENDING_RELEASE") then
-            -- 載著受保護紀錄的拖車先不放（CARRIER_HAS_CARGO）：同一位車主的被載車這一輪放掉後，下一輪再放拖車
-            if not O.hasCargo(rec) then O.setState(rec, "RELEASED", "INACTIVITY") end
-        elseif state == "PENDING_RELEASE" and t >= (rec.releaseDueAtMs or 0) then
-            if not O.hasCargo(rec) then O.setState(rec, "RELEASED", "RELEASE_FINALIZED") end
-        elseif O.TOMBSTONE[state] and t - (rec.endedAtMs or t) > retention then
-            drop[#drop + 1] = rec
+        local blocked = rec.ownerUser and O.nameBlocked(rec.ownerUser)
+        -- 舊版也可能因分享對象暫停單台車，即使車主沒有暫停標記也要補回這一段。
+        if blocked or rec.transferPaused then
+            if gap > 0 then
+                if rec.lockKeepUntilMs then rec.lockKeepUntilMs = rec.lockKeepUntilMs + gap end
+                if state == "PENDING_RELEASE" and (rec.releaseDueAtMs or 0) > 0 then
+                    rec.releaseDueAtMs = rec.releaseDueAtMs + gap
+                end
+            end
+            rec.transferPaused = blocked and rec.ownerUser ~= resuming and (rec.lockKeepUntilMs ~= nil or state == "PENDING_RELEASE") or nil
+        end
+        if not resuming then
+            if O.TOMBSTONE[state] and t - (rec.endedAtMs or t) > retention then
+                drop[#drop + 1] = rec
+            elseif not blocked and expired[rec.ownerUser] and (state == "ACTIVE" or state == "WITNESS_STALE" or state == "PENDING_RELEASE") then
+                -- 載著受保護紀錄的拖車先不放（CARRIER_HAS_CARGO）：同一位車主的被載車這一輪放掉後，下一輪再放拖車
+                if not O.hasCargo(rec) then O.setState(rec, "RELEASED", "INACTIVITY") end
+            elseif not blocked and state == "PENDING_RELEASE" and t >= (rec.releaseDueAtMs or 0) then
+                if not O.hasCargo(rec) then O.setState(rec, "RELEASED", "RELEASE_FINALIZED") end
+            end
         end
     end
+    if resuming then return end
     for _, rec in ipairs(drop) do O.removeRecord(rec) end
     -- ownerActivity 只留仍有紀錄的 owner（§4.1 容量上界）
     local idle = {}
@@ -1815,6 +1763,7 @@ end
 
 -- 分享／轉讓對象是否存在：在線、曾登入過、或本來就是車主
 function O.knownUser(who, online)
+    if O.nameBlocked(who) then return false end
     local st = O.state()
     return (online and online[who] ~= nil) or (st ~= nil and (st.knownUsers[who] ~= nil or st.ownerActivity[who] ~= nil))
 end

@@ -25,7 +25,7 @@ do
         and UI.CAPABILITIES and UI.CAPABILITIES.whatsNew and UI.WhatsNew then
         UI.WhatsNew.register({
             modId = "MinidoracatVehicleManagerFor42",
-            since = "0.18.1",
+            since = "0.20.0",
             name = "IGUI_MVM_SourceName",
             text = "IGUI_MVM_WhatsNew",
         })
@@ -95,7 +95,7 @@ function C.request(player, command, args, onAck)
     end
     args = args or {}
     args.protocol = MVM.PROTOCOL
-    if command ~= "fleetSubscribe" and command ~= "fleetResync" then
+    if command ~= "fleetSubscribe" and command ~= "fleetResync" and command ~= "adminList" then
         args.requestId = getRandomUUID()
         C.pending[args.requestId] = onAck or true
     end
@@ -185,7 +185,34 @@ end
 function MVM.clientReceive(command, payload)
     if type(payload) ~= "table" or type(payload.to) ~= "string" then return end
     local b = bucket(payload.to)
-    if command == "fleetSnapshot" then
+    if command == "mutationAck" and payload.identityDenied then
+        local mine = principal(0) == payload.to
+        b = { rows = {}, rev = b.rev, denied = payload.reason }
+        C.buckets[payload.to] = b
+        if mine then
+            C.pending, C.noticeHinted = {}, nil
+            local paid = MVM.PaidSlotsWindow
+            if paid then
+                for _, w in pairs(paid.instances) do
+                    w.busy, w.data, w.base, w.draft, w.review, w.opener = nil, nil, nil, nil, nil, nil
+                    w.opened = (w.opened or 0) + 1
+                    w.win:setVisible(false)
+                end
+            end
+            local billing = MVM.BillingWindow
+            if billing and billing.shell then
+                billing.shell.win:setVisible(false)
+                for _, w in pairs(billing.instances) do
+                    w.requested, w.dirty, w.sheet, w.env, w.quota, w.admin = false, true, nil, nil, nil, nil
+                    w.busy, w.order, w.message, w.stateError = nil, nil, nil, nil
+                end
+            end
+            C.identityEpoch = (C.identityEpoch or 0) + 1
+            MVM.notify(getSpecificPlayer(0), MVM.reasonText(payload.reason), true)
+        end
+        accessChanged()
+    elseif command == "fleetSnapshot" then
+        b.denied = nil
         b.streamId, b.seq, b.rows, b.track = payload.streamId, payload.seq, {}, {}
         for _, row in ipairs(payload.rows or {}) do b.rows[row.oid] = row end
         b.quotaUsed, b.quotaLimit, b.quota, b.status = payload.quotaUsed, payload.quotaLimit, payload.quota, payload.status
@@ -236,9 +263,11 @@ function MVM.clientReceive(command, payload)
             if b.quota then b.quota.used = payload.quotaUsed end
         end
     elseif command == "mutationAck" then
-        if payload.reason == "PROTOCOL_MISMATCH" then C.protocolMismatch = true end
+        if payload.reason == "PROTOCOL_MISMATCH" then
+            C.protocolMismatch = true
+        end
         local cb = C.pending[payload.requestId]
-        C.pending[payload.requestId] = nil
+        if payload.requestId ~= nil then C.pending[payload.requestId] = nil end
         if type(cb) == "function" then cb(payload) end
         local p = getSpecificPlayer(0)
         local mine = p ~= nil and principal(0) == payload.to
@@ -268,9 +297,6 @@ function MVM.clientReceive(command, payload)
         b.adminGuardSlots = ok and meta.guardSlots or nil
         b.migrationAvailable = ok and meta.migrationAvailable == true
         b.adminOverride = ok and meta.override == true
-        b.identitySteam = ok and meta.identitySteam == true
-        b.identityImported = ok and meta.identityImported == true
-        b.identityConflicts = ok and type(meta.identityConflicts) == "table" and meta.identityConflicts or nil
     elseif command == "sandboxSync" then
         local ok, err = pcall(syncSandbox, payload)
         if not ok then MVM.log("sandbox sync failed: " .. tostring(err)) end
@@ -420,6 +446,9 @@ function MVM.clientCanUse(actor, vehicle, action)
     local n = actor:getPlayerNum()
     local row = MVM.clientProjection(n, vehicle)
     if row == nil then return true, "UNCLAIMED" end
+    local who = principal(n)
+    local b = who and C.buckets[who]
+    if b and b.denied then return false, b.denied end
     -- 租用名額到期鎖住的車：管理以外的動作只有越權能用（同 server O.allowsRecord，排在車主之前）
     if row.lock ~= nil and action ~= "MANAGE" then
         if MVM.clientOverride(n) then return true, "ADMIN" end
@@ -434,8 +463,6 @@ function MVM.clientCanUse(actor, vehicle, action)
     end
     if MVM.clientOverride(n) then return true, "ADMIN" end
     -- 陣營分享暫停中的車（快照的 factionPaused）：提示換領袖後要車主恢復，不是一般的「沒有分享」
-    local who = principal(n)
-    local b = who and C.buckets[who]
     if action ~= "MANAGE" and b and b.pausedOids and b.pausedOids[row.oid] then return false, "FACTION_PAUSED" end
     return false, "NOT_AUTHORIZED"
 end
@@ -444,6 +471,8 @@ end
 -- Role.hasCapability：Role.java:185；原版 ISChat.lua:469 同法）。client 的 checkPermissions 一律回 true（LuaManager.java:3075-3084），不能用
 function MVM.clientIsAdmin(player)
     if not (isClient() and player and Capability) then return false end
+    local b = C.buckets[player:getUsername()]
+    if b and b.denied then return false end
     local role = player:getRole()
     return role ~= nil and role:hasCapability(Capability.ManipulateVehicle) == true
 end
@@ -587,9 +616,14 @@ function ISVehicleMenu.FillMenuOutsideVehicle(playerNum, context, vehicle, test)
     local sub = ISContextMenu:getNew(context)
     context:addSubMenu(option, sub)
     local row = MVM.clientProjection(playerNum, vehicle)
+    local b = bucket(principal(playerNum) or "")
+    if b.denied then
+        sub:addOption(MVM.reasonText(b.denied), nil, nil).notAvailable = true
+        return result
+    end
     if row == nil or row.role == "OTHER" then
         -- 見證不見或對錯時，自己的 WITNESS_STALE 車看起來會像未綁定／別人的：提供重新核發，由 server 以 native 欄位驗證
-        for _, r in pairs(bucket(principal(playerNum) or "").rows) do
+        for _, r in pairs(b.rows) do
             if r.role == "OWNER" and r.state == "WITNESS_STALE" and r.script == vehicle:getScriptName() then
                 sub:addOption(getText("ContextMenu_MVM_Reissue"), player, reissue, vehicle, r)
                 break

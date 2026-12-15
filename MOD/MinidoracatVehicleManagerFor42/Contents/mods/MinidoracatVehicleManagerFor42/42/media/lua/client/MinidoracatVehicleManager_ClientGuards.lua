@@ -18,7 +18,6 @@ require "Vehicles/TimedActions/ISHotwireVehicle"
 require "Vehicles/TimedActions/ISConfigHeadlight"
 
 local MVM = MinidoracatVehicleManager
-local C = MVM.Client
 
 -- ------------------------------------------------------------------ intent ---
 -- 受保護的車（本機投影看得到見證）各送一筆；spec.also 的車（例：拖吊的拖車）也要各送一筆
@@ -77,7 +76,9 @@ local function guardValid(cls, check)
         if self._mvmOk == nil then
             lastReason, lastVehicle, lastAct = nil, nil, nil
             self._mvmOk = check(self)
-            if not self._mvmOk and (lastReason == "RENT_LOCKED" or lastReason == "FACTION_PAUSED") and self._mvmText == nil then
+            if not self._mvmOk and (lastReason == "RENT_LOCKED" or lastReason == "FACTION_PAUSED"
+                or lastReason == "IDENTITY_UNVERIFIED" or lastReason == "RECOVERY_REQUIRED" or lastReason == "NOT_READY")
+                and self._mvmText == nil then
                 self._mvmText = MVM.reasonText(lastReason)
             elseif not self._mvmOk and lastVehicle ~= nil then
                 local row = MVM.clientProjection(self.character:getPlayerNum(), lastVehicle)
@@ -105,7 +106,7 @@ guardValid(ISHotwireVehicle, function(a)
     local act = MVM.requiredActions(MVM.adapterFor("ISHotwireVehicle"), a)[1]
     if act ~= "MANAGE" or allowed(a.character, a.character:getVehicle(), act) then return true end
     -- 管理權限不能分享：不說「要車主的分享」；沒開越權的管理員照舊提示開越權
-    if not MVM.clientIsAdmin(a.character) then a._mvmText = getText("IGUI_MVM_KeyOwnerOnly") end
+    if lastReason == "NOT_AUTHORIZED" and not MVM.clientIsAdmin(a.character) then a._mvmText = getText("IGUI_MVM_KeyOwnerOnly") end
     return false
 end)
 

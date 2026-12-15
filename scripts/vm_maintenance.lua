@@ -76,6 +76,11 @@ local function validate(st, sn)
         st.ledgerRevision ~= sn.ledgerRevision or not MVM.isInt(sn.recordCount) or sn.recordCount < 0 or R.checkBroken or R.gosLimit then
         return "INVALID_BASELINE"
     end
+    for name, binding in pairs(st.identityBindings) do
+        if type(name) ~= "string" or type(binding) ~= "table" or (binding.reserved ~= nil and type(binding.reserved) ~= "boolean") then
+            return "INVALID_RESERVATION"
+        end
+    end
     local sql = {}
     for id, rec in pairs(st.recordsByOid) do
         if type(rec) ~= "table" or rec.oid ~= id or type(id) ~= "string" or type(rec.epoch) ~= "string" then return "INVALID_RECORD" end
@@ -141,16 +146,20 @@ local function run()
                 st.recoveryOrphans = st.recoveryOrphans or {}
                 st.lossAcceptedRevision = st.ledgerRevision + 1
                 if steam then
-                    -- 只保留既有名稱；不能匯入新身分或重綁任何人。
-                    st.identityImportedAtMs = st.identityImportedAtMs or getTimestampMs()
-                    for _, rec in pairs(st.recordsByOid) do
-                        O.reserveUnbound(rec.ownerUser)
-                        O.reserveUnbound(rec.factionOwnerUser)
-                        for _, g in ipairs(rec.grants or {}) do O.reserveUnbound(g.user) end
+                    -- 接受損失時仍保留舊服的關聯名稱，不改寫已知項目。
+                    local function reserve(name)
+                        if name and st.identityBindings[name] == nil then
+                            O.mapSet("identityBindings", name, { reserved = true, src = "RECOVERY", atMs = getTimestampMs() })
+                        end
                     end
-                    for _, pending in pairs(st.pendingRebindByLegacyKey) do O.reserveUnbound(pending.ownerUser) end
+                    for _, rec in pairs(st.recordsByOid) do
+                        reserve(rec.ownerUser)
+                        reserve(rec.factionOwnerUser)
+                        for _, g in ipairs(rec.grants or {}) do reserve(g.user) end
+                    end
+                    for _, pending in pairs(st.pendingRebindByLegacyKey) do reserve(pending.ownerUser) end
                     for _, map in ipairs({ "quotaOverrides", "guardOverrides", "ownerActivity", "knownUsers", "rvStays" }) do
-                        for name in pairs(st[map]) do O.reserveUnbound(name) end
+                        for name in pairs(st[map]) do reserve(name) end
                     end
                 end
             else error("unknown action") end
@@ -168,7 +177,9 @@ local function run()
     for id, state in pairs(st.recoveryOrphans or {}) do if state == true then orphans[#orphans + 1] = id end end
     orphans = MVM.sortByKey(orphans, identity)
     orphans.__array = true
-    for name, binding in pairs(st.identityBindings) do if binding.reserved then names[#names + 1] = name end end
+    for name, binding in pairs(st.identityBindings) do
+        if type(name) == "string" and type(binding) == "table" and binding.reserved == true then names[#names + 1] = name end
+    end
     names = MVM.sortByKey(names, identity)
     names.__array = true
     local counts = evidence(st, sn)

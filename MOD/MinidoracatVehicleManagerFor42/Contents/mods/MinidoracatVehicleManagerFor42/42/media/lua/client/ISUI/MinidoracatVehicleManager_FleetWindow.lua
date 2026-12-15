@@ -176,7 +176,7 @@ function F.cardLines(row, tab, b, query, now)
     local lines = {}
     local function add(s, token, big) lines[#lines + 1] = { text = s, token = token or "textMuted", big = big } end
     if b == nil or b.streamId == nil then
-        add(getText("IGUI_MVM_Loading"))
+        add(getText(b and b.denied and ("IGUI_MVM_Reason_" .. b.denied) or "IGUI_MVM_Loading"))
     elseif row == nil then
         if query ~= "" then add(getText("IGUI_MVM_NoMatch", query))
         elseif tab == "ADMIN" then add(getText("IGUI_MVM_Admin_Empty"))
@@ -413,7 +413,9 @@ end
 -- 批次名額的選取：picked＝帳號 → true，跨搜尋與重建保留。沒有車主的隔離紀錄組（user＝""）不能選。
 -- 伺服器一次最多收 BATCH_MAX 位（Server.lua S.BATCH_MAX）
 F.BATCH_MAX = 500
-function F.pickable(row) return row ~= nil and row.kind == "PLAYER" and row.user ~= "" end
+function F.pickable(row)
+    return row ~= nil and row.kind == "PLAYER" and row.user ~= "" and not (row.info and row.info.blocked)
+end
 
 function F.togglePick(picked, row)
     if not F.pickable(row) then return false end
@@ -985,9 +987,15 @@ end
 function FleetWindow:rebuild()
     self.dirty = false
     local b = self:bucket()
-    local admin = b ~= nil and b.admin ~= nil
+    local personal = b ~= nil and b.streamId ~= nil
+    local admin = personal and b.admin ~= nil
+    self.btnSlots:setVisible(personal)
+    self.tabs:setItemVisible("LOG", personal)
     self.tabs:setItemVisible("ADMIN", admin)
-    if self.tab == "ADMIN" and not admin then self.tab = "OWNED"; self.tabs:setSelected("OWNED", true) end
+    if (self.tab == "ADMIN" and not admin) or (self.tab == "LOG" and not personal) then
+        self.tab = "OWNED"
+        self.tabs:setSelected("OWNED", true)
+    end
     local rows
     if self.tab == "ADMIN" then
         rows = F.adminItems(b.admin, b.adminPlayers, self.query, self.expanded, self.adminFilter)
@@ -1878,9 +1886,19 @@ syncEntry()
 
 -- 越權沒有專屬事件；會改 adminOverride 的路徑（clientReceive 的 ACK／管理快照、角色被撤的 refreshAdminAccess）都會呼叫
 -- onFleetChanged，入口在這裡重算。代價是每則伺服器車隊訊息多一次查表，換來入口回呼不必每幀問越權
-MVM.onFleetChanged = function(to)
+MVM.onFleetChanged = function(to, ...)
+    local command, payload = ...
     local f = FleetWindow.instance
-    if f and to == f:who() then f.dirty = true end
+    if f and to == f:who() then
+        if payload and payload.identityDenied then
+            if f.modal then UI.Dialog.close(f.modal, false) end
+            f.pending, f.share, f.current = nil, nil, nil
+            f.picked, f.message, f.selectedOid = {}, nil, nil
+            f.readSent, f.copyValue = nil, nil
+            f.tabs:setSelected("OWNED")
+        end
+        f.dirty = true
+    end
     syncEntry()
 end
 

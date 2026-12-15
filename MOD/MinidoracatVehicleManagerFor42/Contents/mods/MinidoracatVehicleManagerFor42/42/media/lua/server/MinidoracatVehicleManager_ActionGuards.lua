@@ -542,17 +542,18 @@ local function occupantCheck(player, t)
     O.seeStay(player)
     local v = player:getVehicle()
     if v == nil then return roomCheck(player, t) end
-    if O.principal(player) == nil then return end
+    if isServer() and player:getPlayerNum() ~= 0 then return end
     local seat = v:getSeat(player)
     local ok, reason, rec = O.canUse(player, v, seat == 0 and "DRIVE" or "PASSENGER", { silent = true })
     if rec ~= nil and not ok then
-        O.deny(O.principal(player), "OCCUPANCY", rec.oid, "DENY_OCCUPANCY")
+        local actor = O.principal(player) or "?"
+        O.deny(actor, "OCCUPANCY", rec.oid, "DENY_OCCUPANCY")
         enforce(player, "OCCUPANCY", reason, rec.oid, seat == 0 and "DRIVE" or "PASSENGER", v)
         if MVM.sandbox("WatchdogAction", 1) >= 2 then
             -- 原版 permanentlyRemove 的順序：先 S2C 讓 client 下車，再 server exit（Phase 0 gate 9）
             player:sendObjectChange(IsoObjectChange.EXIT_VEHICLE)
             v:exit(player)
-            O.audit("WARN", "EJECT_REQUEST", { actor = O.principal(player), oid = rec.oid, owner = rec.ownerUser })
+            O.audit("WARN", "EJECT_REQUEST", { actor = actor, oid = rec.oid, owner = rec.ownerUser })
         end
         return
     end
@@ -562,7 +563,7 @@ local function occupantCheck(player, t)
     if towed ~= nil then
         local tok, treason, trec = O.canUse(player, towed, "TOW", { silent = true })
         if trec ~= nil and not tok then
-            local who = O.principal(player)
+            local who = O.principal(player) or "?"
             v:breakConstraint(true, false)
             O.audit("WARN", "DENY", { actor = who, role = "TOW", oid = trec.oid, owner = trec.ownerUser,
                 reason = "TOW_DETACHED" })
