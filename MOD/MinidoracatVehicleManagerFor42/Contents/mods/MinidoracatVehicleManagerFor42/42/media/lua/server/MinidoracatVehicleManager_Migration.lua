@@ -5,7 +5,7 @@
 --   **不刪 MVCK 的資料**：伺服器之後自行從 Mods= 移除 MVCK 即可；兩個 MOD 並存期間兩邊的保護都會生效。
 -- 陣營：匯入時記下 MVCK 沙盒 AllowFaction（讀不到用預設 true）；轉正當下車主有陣營、VM 沙盒允許陣營共享，
 --   就替該車開陣營共享（管理以外全部權限，同車主在車隊視窗手動開啟）。安全屋共享不帶入。
--- 轉正（車身 SQLID 命中待轉項 E，且車型相同）：
+-- 轉正（車身 SQLID 命中待轉項 E，且車型相同）：舊 ID 拆不出原車號時保留待轉，仍適用原期限。
 --   規則 1：SQLID 內嵌的綁定當時 sqlId 等於此車 server 端 sqlId。
 --   規則 2（換號，稽核 REBOUND_MOVED）：內嵌 sqlId 不同。rSemiTruck 多槽拖車（MSW）裝車時刪車、卸車時
 --     addVehicleDebug 生新車並還原整份 modData：車身 SQLID 與車型保留，sqlId 換新。必須同時：
@@ -33,9 +33,10 @@ end
 -- MVCK 還在 Mods=、車身 SQLID 在 MVCK 車輛表＝MVCK 綁著的車（並存期間 MVCK 仍在保護它）：本 MOD 不給綁，等匯入後
 -- 被看到時轉給原車主。MVCK 拿掉後不再擋（舊表一直留在存檔，沒匯入的伺服器才能照常綁那些車）
 function M.legacyClaimed(vehicle)
-    if not getActivatedMods():contains(MVCK_ID) or not ModData.exists(LEGACY_VEHICLES) then return false end
     local legacy = vehicle:hasModData() and rawget(vehicle:getModData(), "SQLID") or nil
-    return type(legacy) == "number" and ModData.get(LEGACY_VEHICLES)[legacy] ~= nil
+    if type(legacy) ~= "number" then return false end
+    return getActivatedMods():contains(MVCK_ID) and ModData.exists(LEGACY_VEHICLES)
+        and ModData.get(LEGACY_VEHICLES)[legacy] ~= nil
 end
 
 local function now() return getTimestampMs() end
@@ -58,8 +59,9 @@ function M.intStr(n)
 end
 
 -- MVCK 的舊 ID＝tonumber(秒級時間戳 .. 綁定當時 sqlId)。時間戳固定 10 位，拆法唯一；sqlId 不會有前導 0
+local EXACT_LIMIT = 2 ^ 53 -- 從這裡起，舊檔的 double 可能已把相鄰車號存成同一個數字
 function M.embedded(legacyId)
-    if not MVM.isInt(legacyId) or legacyId < 1e10 then return nil end
+    if not MVM.isInt(legacyId) or legacyId < 1e10 or legacyId >= EXACT_LIMIT then return nil end
     local tail = M.intStr(legacyId):sub(11)
     if #tail > 1 and tail:sub(1, 1) == "0" then return nil end
     return tonumber(tail)
@@ -100,7 +102,7 @@ function M.importAll(actor)
     for id, e in pairs(src) do
         if done[id] then
             out.already = out.already + 1
-        elseif MVM.isInt(id) and type(e) == "table" and validOwner(e.OwnerPlayerID) and type(e.CarModel) == "string" then
+        elseif M.embedded(id) ~= nil and type(e) == "table" and validOwner(e.OwnerPlayerID) and type(e.CarModel) == "string" then
             O.mapSet("pendingRebindByLegacyKey", id, { legacyVehicleId = id, ownerUser = e.OwnerPlayerID, vehicleScript = e.CarModel,
                 claimedAtMs = MVM.isInt(e.ClaimDateTime) and e.ClaimDateTime * 1000 or t,
                 lastX = tonumber(e.LastLocationX), lastY = tonumber(e.LastLocationY), importedAtMs = t, factionShare = factionShare,
@@ -136,12 +138,11 @@ function M.importAll(actor)
 end
 
 -- 規則 2 的 (a)(b)：回 nil＝可以轉正，否則回拒絕原因。只在換號時才掃待轉項 O(P) 與已載入的車
-local function movedRefusal(legacy, e, vehicle)
+local function movedRefusal(legacy, e, vehicle, original)
     local sqlId = vehicle:getSqlId()
     for id, other in pairs(O.state().pendingRebindByLegacyKey) do
         if id ~= legacy and other.vehicleScript == e.vehicleScript and M.embeddedSqlId(id, sqlId) then return "REBIND_MOVED_TAKEN" end
     end
-    local original = M.embedded(legacy)
     local it = getCell():getVehicles():iterator()
     while it:hasNext() do
         local v = it:next()
@@ -161,12 +162,14 @@ function M.rebind(vehicle)
     if type(legacy) ~= "number" then return nil end
     local e = pend[legacy]
     if e == nil then return nil end
-    local sqlId = vehicle:getSqlId()
+    -- 兩邊都有車號才能判斷是否換號；剛生的車可能要等下一個 tick 才配號。
+    local original, sqlId = M.embedded(legacy), vehicle:getSqlId()
+    if original == nil or sqlId < 0 then return nil end
     local reason, refused = "REBOUND", nil
     if vehicle:getScriptName() ~= e.vehicleScript then
         refused = "REBIND_MISMATCH"
-    elseif not M.embeddedSqlId(legacy, sqlId) then
-        reason, refused = "REBOUND_MOVED", movedRefusal(legacy, e, vehicle)
+    elseif original ~= sqlId then
+        reason, refused = "REBOUND_MOVED", movedRefusal(legacy, e, vehicle, original)
     end
     if refused then
         local key = tostring(legacy) .. "/" .. tostring(sqlId)

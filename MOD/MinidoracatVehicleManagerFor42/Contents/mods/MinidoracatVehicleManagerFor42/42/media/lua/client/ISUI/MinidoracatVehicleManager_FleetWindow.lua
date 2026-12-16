@@ -1238,12 +1238,8 @@ function FleetWindow:layoutDetail()
     end
     for _, c in ipairs(self.detailControls) do c:setVisible(false) end
     self.headings, self.lines = {}, {}
-    -- 分享頁與伺服器設定子頁沒有詳情卡
-    if self.share or (self.tab == "ADMIN" and self.adminPage == "SETTINGS") then
-        self.card, self.infoH, self.cardY, self.alert, self.y = {}, 0, 0, nil, 0
-    else
-        self:layoutCard(F.cardLines(row, self.tab, b, self.query, getTimestampMs()), row, b)
-    end
+    local noCard = self.share or (self.tab == "ADMIN" and self.adminPage == "SETTINGS")
+    self:layoutCard(noCard and {} or F.cardLines(row, self.tab, b, self.query, getTimestampMs()), row, b)
     self:layoutPage(row, b)
     -- 這次沒排上的輸入框（換頁、關分享頁）交出文字焦點：隱藏不會放掉焦點，按鍵會繼續打進看不到的欄位
     for _, c in ipairs(self.detailControls) do
@@ -1298,6 +1294,10 @@ function FleetWindow:layoutCard(lines, row, b)
         a.h = math.max(y, ch) + 10
         place(lease, w - 12 - lease.width, math.floor((a.h - ch) / 2))
         self.alert, self.cardY = a, a.h + GAP
+    end
+    if #card == 0 then
+        self.card, self.infoH, self.y = card, 0, self.cardY
+        return
     end
     -- 保全開關：勾＝這台現在有保全（伺服器的列 guard＝ON）；名額不夠的車（OVER）不勾，勾下去＝把名額移到這台。
     -- 保全名額視窗在 Economy 可用時才給

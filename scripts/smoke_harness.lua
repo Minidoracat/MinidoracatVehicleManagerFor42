@@ -2663,6 +2663,9 @@ check(claim(bob5, real).reason == "LEGACY_CLAIMED" and claim(alice5, real).reaso
     "MVCK 還在、還沒匯入：MVCK 綁著的車陌生人與原車主都不能綁（LEGACY_CLAIMED）")
 local plain5 = vehicle(5, 105, 7005, "Base.CarNormal", 1, 1)
 check(cmd(bob5, "prepareClaim", { vehicleId = plain5.id }).ok, "沒有 MVCK 舊 ID 的車照常可綁")
+plain5:getModData().SQLID = "1700000000101"
+check(cmd(bob5, "prepareClaim", { vehicleId = plain5.id }).ok, "文字舊 ID 不當成另一台車的數字 ID")
+plain5:getModData().SQLID = nil
 activeMods["Mysterious Vehicle Claim Key"] = nil
 check(cmd(bob5, "prepareClaim", { vehicleId = real.id }).ok, "MVCK 已從 Mods= 拿掉：舊表還在也不擋（沒匯入的伺服器照常綁）")
 activeMods["Mysterious Vehicle Claim Key"] = true -- MVCK 還在也能匯入
@@ -2765,6 +2768,60 @@ nowMs = nowMs + 2 * 86400000
 MG.expire(true)
 check(O.state().pendingRebindByLegacyKey[1700000000104] == nil and O.quotaUsed("alice") == 2, "逾期未對上的待轉項刪除並釋放 quota")
 SB.RebindDeadlineDays = 30
+end
+
+do
+out("情境 P5：無法拆出原車號的舊資料不自動認車")
+boot()
+local rounded = 17000000001234568.0
+local src, bad = {}, { -1, 42, 1700000000, 17000000010047, 1700000000101.5, "1700000000101",
+    9007199254740992.0, rounded, 170000000012345664.0, 90071992547409968.0, 17000000002147477504.0 }
+check(MVM.Migration.embedded(9007199254740991.0) == 740991, "double 仍能區分相鄰整數的上界可辨認")
+gmd.MVCKByVehicleSQLID = src
+for _, id in ipairs(bad) do src[id] = { OwnerPlayerID = "CaseName", CarModel = "Base.Van" } end
+local van = vehicle(1, 1234568, 5001, "Base.Van")
+van:getModData().SQLID = rounded
+local a = player("importer", 0, 0, { admin = true })
+activeMods["Mysterious Vehicle Claim Key"] = true
+check(claim(a, van).reason == "LEGACY_CLAIMED", "舊 MOD 並存且舊表確實有該筆：不因數字失真就開放另綁")
+activeMods["Mysterious Vehicle Claim Key"] = nil
+local result = cmd(a, "adminMigration", { op = "IMPORT" })
+check(result.ok and result.skipped == #bad and result.imported == 0 and result.pending == 0 and O.quotaUsed("CaseName") == 0
+    and O.lookup(van) == "UNCLAIMED" and not O.state().migratedLegacyIds[rounded] and src[rounded].OwnerPlayerID == "CaseName",
+    "無效 ID 一律略過：不認車、不占名額、舊表保留")
+for _, id in ipairs({ 42, rounded }) do
+    O.mapSet("pendingRebindByLegacyKey", id, { legacyVehicleId = id, ownerUser = "CaseName", vehicleScript = "Base.Van", importedAtMs = nowMs })
+end
+boot(GOS.snapshot(), true)
+local other = vehicle(2, 1234568, 5002, "Base.Van")
+for _, id in ipairs({ 42, rounded }) do
+    other:getModData().SQLID = id
+    local pending = O.state().pendingRebindByLegacyKey[id]
+    check(O.lookup(other) == "UNCLAIMED" and pending and pending.ownerUser == "CaseName" and O.quotaUsed("CaseName") == 2,
+        "重載舊帳本：待轉項原樣保留，不配給換號車或捨入後同號車 " .. tostring(id))
+end
+check(cmd(player("CaseName", 1, 1), "cancelRebind", { expectedOid = "legacy-17000000001234568" }).ok
+    and O.quotaUsed("CaseName") == 1, "原車主仍能放棄既有待轉項")
+local big = 1777000123123456
+src[big] = { OwnerPlayerID = "CaseName", CarModel = "Base.Van" }
+other:getModData().SQLID, other.sqlId = big, -1
+local ok, again = MVM.Migration.importAll("importer")
+check(ok and again.imported == 1 and again.rebound == 0 and O.lookup(other) == "UNCLAIMED"
+    and O.state().pendingRebindByLegacyKey[big] ~= nil, "大舊 ID 遇到尚未取得原生車號的車，先留待轉")
+other.sqlId = 123456
+local state, owner = O.lookup(other)
+check(state == "AUTHORIZED" and owner.ownerUser == "CaseName" and O.state().pendingRebindByLegacyKey[big] == nil,
+    "六位車號就緒後照常轉正，保留車主登入名大小寫")
+local zero, decoy = vehicle(3, 0, 5003, "Base.Van"), vehicle(4, 500, 5004, "Base.Van")
+src[17000000000] = { OwnerPlayerID = "Zero", CarModel = "Base.Van" }
+decoy:getModData().SQLID = 17000000000
+local imported, z = MVM.Migration.importAll("importer")
+check(imported and z.imported == 1 and z.rebound == 0 and O.lookup(decoy) == "UNCLAIMED",
+    "原車號為 0 且原車在場：不能歸給另一台同型車")
+zero:getModData().SQLID = 17000000000
+local verdict, record = O.lookup(zero)
+check(verdict == "AUTHORIZED" and record.ownerUser == "Zero" and O.state().pendingRebindByLegacyKey[17000000000] == nil,
+    "原車號為 0 仍有效，原車載入時正常轉正")
 end
 
 do
@@ -7226,7 +7283,7 @@ do
     isClient = function() return true end
     assert(loadfile(MEDIA .. "/client/ISUI/MinidoracatVehicleManager_FleetShare.lua"))()
     isClient = function() return false end
-    getTextManager = function() return { MeasureStringX = function(_, _, s) return #s * 7 end } end
+    getTextManager = function() return { MeasureStringX = function(_, _, s) return #s * 7 end, getFontHeight = function() return 14 end } end
     Faction = { getPlayerFaction = function() return { getName = function() return "North" end } end }
     getSpecificPlayer = function() return {} end
     local W2 = MVM.FleetWindow
@@ -7238,6 +7295,36 @@ do
         function c:setVisible(v) self.visible = v end
         function c:setTooltip(t) self.tip = t end
         return c
+    end
+    do
+        local row = { oid = "o", role = "OWNER", state = "ACTIVE", epoch = "e", script = "Base.Van",
+            lastKnownX = 11, lastKnownY = 12, lastKnownAtMs = nowMs }
+        local b = { streamId = "s", rows = { o = row } }
+        local ui, oldText = MinidoracatUI.v1, MinidoracatUI.v1.Text
+        ui.Text = { wrap = function(text) return { text } end }
+        local w = setmetatable({ current = row, tab = "OWNED", innerW = 400, ch = 24, fh = 14, query = "",
+            btnLease = ctl(), btnCopy = ctl(), detailControls = {}, actionButtons = {}, disclosureMode = MVM.guardModeFor(b),
+            bucket = function() return b end, page = { setHeight = function(self, h) self.height = h end },
+            layoutPage = function(self) self.startY = self.y end }, W2)
+        w:layoutDetail()
+        local h, top = w.infoH, w.startY
+        check(h > 0 and top > h and w.copyValue == "11,12,0", "車隊詳情：卡片下方留出動作列間距，座標可複製")
+        w:layoutCard({ { text = "Locked", alert = true } }, row, b)
+        check(w.alert and w.cardY > w.alert.h and w.infoH == 0 and #w.card == 0 and w.y == w.cardY,
+            "只有提醒：保留提醒和間距，不加空卡")
+        w:layoutCard({}, row, b)
+        check(not w.alert and w.cardY == 0 and #w.card == 0 and w.infoH == 0 and w.y == 0, "清空詳情：提醒和卡片都不占位")
+        for _, page in ipairs({ "share", "settings" }) do
+            w:layoutDetail()
+            if page == "share" then w.share = { oid = "o", epoch = "e" } else w.tab, w.adminPage = "ADMIN", "SETTINGS" end
+            w:layoutDetail()
+            check(#w.card == 0 and w.infoH == 0 and not w.alert and not w.copyValue and w.startY == 0,
+                "不顯示詳情卡時，清除座標並從頂端開始排：" .. page)
+            w.tab, w.adminPage, w.share = "OWNED", nil, nil
+            w:layoutDetail()
+            check(w.infoH == h and w.startY == top and w.copyValue == "11,12,0", "回到同車還原詳情和動作列：" .. page)
+        end
+        ui.Text = oldText
     end
     local function shareRow(stop) local r = { edit = ctl(), stop = ctl() }; r.stop.onclick = stop; return r end
     f.publicRow, f.factionRow, f.memberRows = shareRow(W2.onPublicOff), shareRow(W2.onFactionOff), { shareRow(W2.onRemoveMember) }

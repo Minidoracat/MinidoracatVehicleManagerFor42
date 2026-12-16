@@ -141,12 +141,15 @@ function MVM.guardThirdParty()
     -- Vehicle Repair Overhaul（Workshop 2757712197）：整車拆解（ISVehicleSalvage.lua:163 送 vro_salvage.removeVehicle）移除整台車，要 MANAGE。
     -- 載著車的拖車要先卸下：拆掉會連車一起消失，拆到一半才裝上車也停下（外層的判定每個實例只做一次，這層每 tick 看）。
     -- 車主拆自己綁定的空車要先解除綁定，否則車移除後紀錄留成「不在場」、照算名額
+    local function owns(a)
+        local row = MVM.clientProjection(a.character:getPlayerNum(), a.vehicle)
+        return row and row.role == "OWNER"
+    end
     local function carrying(a)
         if a.vehicle == nil or not MVM.carriesVehicle(a.vehicle) then return false end
         -- 權限照當下看（開拆後才被別人綁定的也一樣，見證重讀）：沒有權限的人只說受保護
         MVM.forgetWitness(a.vehicle)
-        local row = MVM.clientProjection(a.character:getPlayerNum(), a.vehicle)
-        if (row ~= nil and row.role == "OWNER") or allowed(a.character, a.vehicle, "MANAGE") then
+        if owns(a) or allowed(a.character, a.vehicle, "MANAGE") then
             a._mvmText = getText("IGUI_MVM_Reason_CARRIER_NOT_EMPTY")
         end
         return true
@@ -159,8 +162,7 @@ function MVM.guardThirdParty()
         end
     end
     guardOnce(ISVehicleSalvage, function(a)
-        local row = MVM.clientProjection(a.character:getPlayerNum(), a.vehicle)
-        local owner = row ~= nil and row.role == "OWNER"
+        local owner = owns(a)
         if not owner and not allowed(a.character, a.vehicle, "MANAGE") then return false end
         if carrying(a) then return false end
         if owner then
