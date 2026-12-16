@@ -277,12 +277,12 @@ For admins:
 [*] [b]Add this mod[/b]: add it to the server (MVCK can stay for now) and start the server.
 [*] [b]Import[/b]: Press "Import all claims from MVCK" in the Admin tab of the fleet window. Claims under reserved names are imported and protected without releasing the names.
 [list]
-[*] Loaded vehicles move over at once, the rest the next time they load
-[*] Vehicles still on a trailer move over when unloaded
-[*] The window shows how many claims were imported, bound now, still waiting or skipped. If any were skipped, leave MVCK installed, check those claims and import again.
+[*] Vehicles with a recognizable old ID move over immediately if loaded, or when they next load or come off a trailer.
+[*] The window shows how many claims were imported, bound now, still waiting or skipped. Unrecognizable IDs are skipped. Existing pending claims with those IDs still count toward the original owner's slots until the original deadline and won't bind to another vehicle.
+[*] If any claims were skipped or are still pending, keep MVCK installed while you check the vehicles and their owners. Importing again won't fix an unrecognizable ID.
 [/list]
 [*] [b]Press it again anytime[/b]: it only picks up claims made in MVCK since, without duplicates, and never deletes MVCK data.
-[*] [b]Remove MVCK[/b]: once you're happy, remove it from the server yourself. While both mods run, both protections apply, and vehicles claimed in MVCK can't be claimed with this mod; the import moves them to their owners.
+[*] [b]Remove MVCK[/b]: while both mods are active, vehicles claimed in MVCK can't be claimed separately in Vehicle Manager. Once you remove MVCK, it no longer protects vehicles that didn't transfer. Arrange for their original owners to claim them again.
 [/olist]
 [h3]How permissions move over[/h3]
 MVCK public permissions become "Share with everyone":
@@ -296,7 +296,7 @@ MVCK public permissions become "Share with everyone":
 [/table]
 [list]
 [*] [b]Not imported[/b]: other public permissions (taking parts, deflating, smashing windows and so on) and per-player permissions, so owners need to share again.
-[*] [b]Imports that never load[/b]: cleared after the number of days set in sandbox options (30 by default); owners can also press "Unclaim vehicle" on such a row to free the slot right away.
+[*] [b]Imports that never load[/b]: pending claims expire after the number of days set in sandbox options (30 by default). Owners can also press "Unclaim vehicle" in the fleet window to free a slot. If an invalid ID from an older version prevents this, the original expiry rules still apply.
 [/list]
 === ⚠️ What is protected
 [list]
