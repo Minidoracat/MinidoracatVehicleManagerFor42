@@ -102,7 +102,7 @@
       "wid": "3409472393",
       "mod_id": "rSemiTruck",
       "name": "W900 Semi-Truck [B42]",
-      "acked_time_updated": 1790971578,
+      "acked_time_updated": 1797439965,
       "affects": [
         "CG.RULES.msw.loadVehicle／loadContainer／launchVehicle／unloadContainer",
         "CG.RULES.W900.applyArmorRepair／setTrailerPhysicsDisabled／toggleFreezer／toggleFridge／moveVehicleImpulse",
