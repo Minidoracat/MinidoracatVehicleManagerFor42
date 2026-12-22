@@ -251,9 +251,11 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 本版需要 PZ 42.23.0。MOD 的伺服器資料從 Zomboid/Lua/MinidoracatVehicleManager/ 改存到 Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/；本版先讀新位置，沒有才讀舊位置，只寫新位置。
 [olist]
 [*] [b]先停服備份[/b]：正常停服，另存世界存檔與兩個位置中該服的資料夾（有裝 Economy 也一起）。
-[*] [b]核對兩個位置[/b]：在主機下載下面「車籍復原」連結的工具，照 README「資料存在哪裡」用 scripts/vm_files.py 核對備份。從 42.22.2 直接升：同名不同就停下，先比對。[b]已用舊版 MOD 在 42.23 開過服[/b]：加 --continued，工具只在新位置確實接著舊位置寫的時候採用新位置，其他情況照樣停下。
-[*] [b]換檔與開服[/b]：先把工具產生的檔案放進新位置，再把舊位置該服資料夾整個移到別處保存（順序不能反）；兩份付費名額設定也要核對、搬好，新版讀得到舊檔不表示已搬好。不要刪新版的檔案或同時修改兩邊。開服先擋玩家，確認 log 沒有 Position journal stopped；有裝 Economy 的服另確認名額方案的狀態是 ok。重開一次再開放。
+[*] [b]換版後直接開服[/b]：一般不用搬檔。車輛位置、車主紀錄和付費名額設定會自動接著用，舊位置的檔案不會被改動。先擋玩家，確認 log 沒有 Position journal stopped；有裝 Economy 的服另確認名額方案的狀態是 ok，再開放。
+[*] [b]log 出現 Position journal stopped 才用工具[/b]：停服，在主機下載下面「車籍復原」連結的工具，照 README「資料存在哪裡」處理。車輛位置會暫停記錄，其他功能照常。
+[*] [b]付費名額只改新位置那份[/b]：不要刪掉它，刪了會再讀到舊位置的舊價格。
 [/olist]
+[b]清世界但沿用同一個伺服器名稱[/b]：車輛位置每個世界各存一份，不用處理。車主紀錄（notices 資料夾）和付費名額設定仍由同名的伺服器共用，要從頭開始就停服，把兩個位置中該服的資料夾一起移到別處保存，再放回要沿用的名額設定。
 [h3]車籍復原（專用伺服器，不用登入遊戲）[/h3]
 [b]看到 RECOVERY REQUIRED，先暫停讓玩家進場。[/b]伺服器會暫停所有權變更，存檔時略過讀不到的車籍分片，但世界仍會存檔，沒讀回的車可能擋不住別人使用。
 [olist]

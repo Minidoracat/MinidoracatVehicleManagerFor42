@@ -1,6 +1,6 @@
--- 每個世界各一份匯出與位置日誌（目錄見 Files.display）：
+-- 匯出與位置日誌（目錄見 Files.display；同一個服名或單人存檔名共用一個資料夾）：
 -- 1. vehicles.json：給人看的綁定清單。帳本版本號有變才重寫、最多每 10 秒一次；單向輸出，改它不會回寫帳本。
--- 2. positions.txt：車輛位置日誌。帳本只在世界存檔時落盤，但引擎在上下車、車上斷線、區塊卸載時就把車的座標
+-- 2. positions-<帳本 id>.txt：每個世界一份的車輛位置日誌。帳本只在世界存檔時落盤，但引擎在上下車、車上斷線、區塊卸載時就把車的座標
 --    commit 進 vehicles.db（BaseVehicle.java:2496-2498,2555-2557、VehiclesDB2.java:864-880）。這裡在同樣的時機
 --    追加一行，伺服器崩潰重啟時讀一次、把比帳本新的座標補回帳本，讓地圖與車隊清單指向車真正會出現的位置。
 --    啟動時壓縮成每台車一行；還原須與世界及兩個資料根一起還原。
@@ -235,7 +235,7 @@ function X.writeExport()
 end
 
 -- ------------------------------------------------------------ positions ---
-local function journalPath() return X.folder() .. "positions.txt" end
+local function journalPath() return X.folder() .. "positions-" .. O.state().ledgerId .. ".txt" end
 
 local function num(n) return tostring(math.floor(n * 100 + 0.5) / 100) end
 
@@ -263,35 +263,86 @@ local function parseJournal(text, header)
     return latest
 end
 
-local function journalFailed(reason)
+local function journalFailed(reason, where)
     X.journalApplied, X.retryMs = false, now()
-    if X.journalError ~= reason then
-        X.journalError = reason
-        MVM.log("Position journal stopped (" .. tostring(reason) .. "); check " .. F.display(journalPath()))
+    local message = "Position journal stopped (" .. tostring(reason) .. "); check " .. where
+    if X.journalError ~= message then
+        X.journalError = message
+        MVM.log(message)
     end
     return 0
 end
 
+local function sharedWhere()
+    local path = X.folder() .. "positions.txt"
+    return F.display(path) .. " or Zomboid/Lua/" .. path
+end
+
+-- 0.20.1 以前同服名的世界共用 positions.txt。只讀不寫：別的世界的、壞掉的都留在原處，每次冷開再看一次，
+-- 換回那個世界或修好檔案後仍補得回來。回 nil＝暫時讀不到，不能當成沒有檔。
+local function sharedJournal(header)
+    local path = X.folder() .. "positions.txt"
+    local function parse(raw) return parseJournal(raw, header) end
+    local main, unread = F.read(path)
+    if unread == "unreadable" then return nil end
+    local first = main and F.lines(main)()
+    local latest, problem, text, why
+    if first and first:match("^ledger\t[%w%-]+$") and header:sub(1, #first) ~= first then
+        problem = "ledger mismatch" -- 表頭已確定不是本世界（也不是寫到一半的本世界），不必等它的副本讀得到
+    else
+        text, why = F.peek(path, parse)
+        if why == "unreadable" then return nil end
+        if why == "missing" then return {} end
+        text = text or main -- 副本接不上時，主檔本身完整就照用
+        if text then latest, problem = parse(text) end
+    end
+    if not latest then
+        MVM.log("Shared position journal not used (" .. (problem or why or "invalid data") .. "); left unchanged: " .. sharedWhere())
+    elseif why and why ~= "recovered" then
+        MVM.log("Shared position journal read without its pending copy (" .. why .. "); left unchanged: " .. sharedWhere())
+    end
+    return latest or {}
+end
+
+local function ready()
+    if not O.ready() then return false end
+    local key = O.state().ledgerId
+    if key ~= X.world then
+        X.world, X.journalApplied, X.retryMs, X.compacted, X.journalError, X.shared = key, false, nil, false, nil, nil
+        X.exportedRevision, X.lastExportMs = nil, 0
+    end
+    return true
+end
+
 -- 第一筆位置事件可能早於第一個 tick。回放與首寫只走這一條路，不先建檔。
 function X.applyJournal()
-    if not O.ready() or (X.retryMs and MVM.recent(now(), X.retryMs, EXPORT_MS)) then return 0 end
+    if not ready() or (X.retryMs and MVM.recent(now(), X.retryMs, EXPORT_MS)) then return 0 end
     local st, path = O.state(), journalPath()
     local header = "ledger\t" .. st.ledgerId
-    local latest, text = F.load(path, function(raw) return parseJournal(raw, header) end)
-    if not latest then return journalFailed(text) end
-    local applied = 0
+    local own, text = F.load(path, function(raw) return parseJournal(raw, header) end)
+    X.shared = X.shared or sharedJournal(header)
+    -- 其中一份讀不了時仍先補回另一份的位置；兩份都讀得了才寫檔。
+    local latest = own or {}
+    for oid, p in pairs(X.shared or {}) do
+        if not latest[oid] or p.t > latest[oid].t then latest[oid] = p end
+    end
+    local applied, fromShared = 0, 0
     for oid, p in pairs(latest) do
         local rec = st.recordsByOid[oid]
-        if rec and O.AUTHORIZABLE[rec.recordState] and p.t > (rec.lastKnownAtMs or 0) then
+        if not p.replayed and rec and O.AUTHORIZABLE[rec.recordState] and p.t > (rec.lastKnownAtMs or 0) then
             rec.lastKnownX, rec.lastKnownY, rec.lastKnownZ, rec.lastKnownAtMs = p.x, p.y, p.z, p.t
             O.bump(rec)
             applied = applied + 1
+            if X.shared and X.shared[oid] == p then fromShared = fromShared + 1 end
         end
+        p.replayed = true -- 重試期間共用檔的同一列不再套第二次
     end
     if applied > 0 then
-        MVM.log("restored " .. applied .. " newer vehicle positions from positions.txt (server did not save before stopping)")
+        MVM.log("restored " .. applied .. " newer vehicle positions (" .. fromShared .. " from the shared positions.txt; server did not save before stopping)")
         O.audit("WARN", "POSITIONS_RESTORED", { count = applied })
     end
+    if not own then return journalFailed(text, F.display(path)) end
+    if not X.shared then return journalFailed("unreadable", sharedWhere()) end
     local rows = { header }
     for oid, rec in pairs(st.recordsByOid) do
         if rec.lastKnownX and O.AUTHORIZABLE[rec.recordState] then rows[#rows + 1] = positionLine(oid, rec) end
@@ -304,21 +355,11 @@ function X.applyJournal()
     end
     local snapshot = table.concat(rows, "\n", 1, #rows)
     X.compacted = true
-    if not F.save(path, snapshot, text) then return journalFailed("write failed") end
+    if not F.save(path, snapshot, text) then return journalFailed("write failed", F.display(path)) end
     -- 讀回和原文完全相同時，不能據此推斷新根已有檔；下筆變更還是整份切換。
     X.canAppend, X.journalLength = snapshot ~= text, #snapshot
-    X.journalApplied, X.retryMs, X.journalLines, X.journalError = true, nil, 0, nil
+    X.journalApplied, X.retryMs, X.journalLines, X.journalError, X.shared = true, nil, 0, nil, {}
     return applied
-end
-
-local function ready()
-    if not O.ready() then return false end
-    local key = O.state().ledgerId
-    if key ~= X.world then
-        X.world, X.journalApplied, X.retryMs, X.compacted, X.journalError = key, false, nil, false, nil
-        X.exportedRevision, X.lastExportMs = nil, 0
-    end
-    return true
 end
 
 function X.notePosition(rec)
@@ -331,7 +372,7 @@ function X.notePosition(rec)
     local line = positionLine(rec.oid, rec)
     local appended = F.append(journalPath(), line, X.journalLength)
     if appended == nil then X.applyJournal(); return end
-    if not appended then return journalFailed("append failed") end
+    if not appended then return journalFailed("append failed", F.display(journalPath())) end
     X.journalLines, X.journalLength = X.journalLines + 1, X.journalLength + #line + 1
 end
 

@@ -120,6 +120,11 @@ function GOS.why(s) -- 這一場的 log 有沒有這個原因
     for _, l in ipairs(logLines) do if l:find(s, 1, true) then return true end end
     return false
 end
+GOS.console = {}
+function GOS.capture(on) print = on and function(s) GOS.console[#GOS.console + 1] = tostring(s) end or function() end end
+function GOS.said(s) -- 上次清空 GOS.console 之後，console 有沒有這段字
+    return table.concat(GOS.console, "\n"):find(s, 1, true) ~= nil
+end
 -- 引擎：查存檔資料夾裡有沒有這個檔，只看檔在不在（42.23.0 LuaManager.java:5658；分片檔名 gos_<系統名>.bin）。
 -- GOS.lie[系統名]＝這一次查詢改回的值：false（查不到）、
 -- "nil"（查不了：被擋的呼叫回 nil，MethodCaller.java:34-50）、"str"（回了不是布林的東西）。
@@ -3429,7 +3434,7 @@ nowMs = nowMs + 600; P.TK2.tick()
 P.car6.x, P.car6.y = 50, 60               -- 開走後下車：引擎此時把座標寫進 vehicles.db
 P.car6.seats[0] = nil; P.OW6.vehicle = nil
 nowMs = nowMs + 600; P.TK2.tick()
-P.jpath = P.X.folder() .. "positions.txt"
+P.jpath = P.X.folder() .. "positions-" .. O.state().ledgerId .. ".txt"
 check(rec(P.ack6.oid).lastKnownX == 50 and files[P.jpath] ~= nil and table.concat(files[P.jpath]):find(P.ack6.oid, 1, true) ~= nil,
     "下車：帳本最後位置更新，同時追加一行位置日誌")
 -- 伺服器崩潰：帳本回到上次存檔，Lua 目錄的日誌還在
@@ -3492,7 +3497,7 @@ local owner = player("filetest", 1, 1)
 local a = claim(owner, vehicle(1, 101, 5001, "Base.CarNormal", 1, 1)).oid
 local b = claim(owner, vehicle(2, 102, 5002, "Base.CarNormal", 1, 1)).oid
 local save, meta, header = GOS.snapshot(), deepcopy(gmd), "ledger\t" .. O.state().ledgerId .. "\n"
-local path, export = X.folder() .. "positions.txt", X.folder() .. "vehicles.json"
+local path, export = X.folder() .. "positions-" .. O.state().ledgerId .. ".txt", X.folder() .. "vehicles.json"
 local old = header .. a .. "\t37\t2\t0\t" .. MVM.Migration.intStr(nowMs + 10)
 local function cold()
     nowMs = nowMs + 11000
@@ -3715,7 +3720,7 @@ local owner = player("crossver", 1, 1)
 local a = claim(owner, vehicle(1, 111, 5101, "Base.CarNormal", 1, 1)).oid
 local b = claim(owner, vehicle(2, 112, 5102, "Base.CarNormal", 1, 1)).oid
 local save, meta, header = GOS.snapshot(), deepcopy(gmd), "ledger\t" .. O.state().ledgerId
-local path = X.folder() .. "positions.txt"
+local path, own = X.folder() .. "positions.txt", X.folder() .. "positions-" .. O.state().ledgerId .. ".txt"
 local function at(d) return MVM.Migration.intStr(nowMs + d) end
 local function line(oid, x, d) return oid .. "\t" .. x .. "\t3\t0\t" .. at(d) .. "\n" end
 local function cold()
@@ -3723,31 +3728,176 @@ local function cold()
     boot(deepcopy(save), true); gmd = deepcopy(meta)
     X.world, X.journalApplied, X.exportedRevision = nil, false, nil
 end
-local function readNew() return D.disk[path] and table.concat(D.disk[path]) end
+local function readNew(k) return D.disk[k] and table.concat(D.disk[k]) end
 -- 舊根：42.22 最後一場（gone 之後被釋出，帳本已沒有）；新根：舊 MOD 在 42.23 回放、壓縮後再追加
 local oldRoot = header .. "\n" .. line(a, 37, 10) .. line(b, 46, 20) .. line("gone", 9, 15)
 local newRoot = header .. "\n" .. line(a, 37, 10) .. line(b, 46, 20) .. line(b, 50, 30)
 files[path], D.disk[path] = { oldRoot }, { newRoot }
 cold(); X.tick()
-local first = readNew()
+local first = readNew(own)
 check(X.journalApplied and rec(a).lastKnownX == 37 and rec(b).lastKnownX == 50 and table.concat(files[path]) == oldRoot
-    and X.journalError == nil and first:sub(1, #header + 1) == header .. "\n" and not first:find("gone", 1, true),
-    "新根接續舊根：本版直接接手，舊根不動、帳本已沒有的車不帶進新根")
+    and readNew(path) == newRoot and X.journalError == nil and first:sub(1, #header + 1) == header .. "\n" and not first:find("gone", 1, true),
+    "新根接續舊根：本版直接接手寫進自己的檔，兩根的共用檔都不動、帳本已沒有的車不帶過去")
 cold(); X.tick()
-check(X.journalApplied and readNew() == first and rec(b).lastKnownX == 50 and table.concat(files[path]) == oldRoot,
-    "第二次冷開：位置與新根內容不變")
+check(X.journalApplied and readNew(own) == first and rec(b).lastKnownX == 50 and readNew(path) == newRoot
+    and table.concat(files[path]) == oldRoot, "第二次冷開：位置與各檔內容不變")
 -- 42.22 最後一場沒存檔、舊 MOD 首 tick 跳過舊根回放：舊根的 a 比新根新。停服工具合併後部署、舊根移出
-D.disk[path], files[path] = { header .. "\n" .. line(a, 41, 40) .. line(b, 50, 30) }, nil
+D.disk, files[path] = { [path] = { header .. "\n" .. line(a, 41, 40) .. line(b, 50, 30) } }, nil
 cold()
 check(X.applyJournal() == 2 and rec(a).lastKnownX == 41 and rec(b).lastKnownX == 50, "部署合併後的位置檔：補回舊根較新的座標")
 -- 時序 B：新根只有舊 MOD 追加的無表頭列
 local headless = line(b, 50, 30)
-D.disk[path], files[path] = { headless }, { oldRoot }
+D.disk, files[path] = { [path] = { headless } }, { oldRoot }
+GOS.capture(true)
 cold(); X.tick()
-check(not X.journalApplied and X.journalError ~= nil and readNew() == headless and table.concat(files[path]) == oldRoot,
-    "新根沒有表頭：停寫、兩根都不改")
+GOS.capture(false)
+check(X.journalApplied and GOS.said("not used (invalid data)") and readNew(path) == headless and table.concat(files[path]) == oldRoot
+    and readNew(own):sub(1, #header + 1) == header .. "\n", "共用檔沒有表頭：略過並留一行 log、兩根都不改，照常寫自己的檔")
 files[path], D.disk = nil, {}
 GOS.mode("flat")
+end)();
+
+(function()
+out("情境 P6d：每個世界一份位置檔；共用的 positions.txt 只讀不寫")
+local X, D = MVM.Export, GOS.store
+GOS.mode("split")
+GOS.capture(true)
+local intStr = MVM.Migration.intStr
+local shared = X.folder() .. "positions.txt"
+local parts = { shared, shared .. ".pending.txt", shared .. ".restore.txt" }
+local worlds = {}
+for i, name in ipairs({ "A", "B" }) do
+    boot()
+    local w = { oid = claim(player("swap" .. name, 1, 1), vehicle(i, 120 + i, 5200 + i, "Base.CarNormal", 1, 1)).oid }
+    w.save, w.meta, w.header = GOS.snapshot(), deepcopy(gmd), "ledger\t" .. O.state().ledgerId
+    w.own = X.folder() .. "positions-" .. O.state().ledgerId .. ".txt"
+    worlds[name] = w
+end
+local A, B = worlds.A, worlds.B
+local function cold(w) -- 載入世界 w 上次存的檔（沒呼叫 save＝當機）
+    nowMs, GOS.console = nowMs + 11000, {}
+    boot(deepcopy(w.save), true); gmd = deepcopy(w.meta)
+    X.world, X.exportedRevision = nil, nil
+end
+local function save(w) w.save, w.meta = GOS.snapshot(), deepcopy(gmd) end
+local function read(k) local b = D.disk[k] or files[k]; return b and table.concat(b) end
+local function row(w, x, d) return w.oid .. "\t" .. x .. "\t3\t0\t" .. intStr(nowMs + (d or 0)) end
+local function note(w, x)
+    nowMs = nowMs + 1
+    local r = rec(w.oid)
+    r.lastKnownX, r.lastKnownY, r.lastKnownZ, r.lastKnownAtMs = x, 3, 0, nowMs
+    O.bump(r); X.notePosition(r)
+end
+local function x(w) return rec(w.oid).lastKnownX end
+-- 0.20.1 在 A 當機：最後一筆追加寫到一半（restore＝復原又斷一次，主檔更短、整份在 .restore.txt）
+local function crashed(restore)
+    local text, last = A.header .. "\n" .. row(A, 600), row(A, 700, 5)
+    D.disk = { [shared] = { restore and text:sub(1, #A.header + 6) or text .. "\n" .. last:sub(1, 5) },
+        [parts[2]] = { "append\t" .. #text .. "\n" .. last .. "\n!complete\n" },
+        [parts[3]] = restore and { text .. "\n" .. last .. "\n" } or nil }
+end
+local function bytes() local t = {}; for i, k in ipairs(parts) do t[i] = read(k) or "-" end; return table.concat(t, "|") end
+
+for _, restore in ipairs({ false, true }) do
+    crashed(restore)
+    local before = bytes()
+    cold(B); X.tick()
+    check(X.journalApplied and GOS.said("not used (ledger mismatch)") and read(B.own) ~= nil and read(A.own) == nil,
+        "清世界或開錯存檔：別的世界的共用檔與副本不擋，本世界開自己的檔")
+    note(B, 30)
+    cold(B); X.tick()
+    check(x(B) == 30 and bytes() == before, "新世界當機後補回，共用檔與副本一個位元組都沒變")
+    cold(A); X.tick()
+    check(x(A) == 700 and read(A.own):find(row(A, 700, 0):match("^[^\t]+\t700"), 1, true) and bytes() == before,
+        "換回原世界：從中斷的共用檔補回當機前最後一筆，寫進自己的檔")
+    note(A, 800)
+    cold(B); X.tick(); note(B, 40)
+    cold(A); X.tick()
+    check(x(A) == 800, "來回切換後再當機，補回自己檔裡較新的位置，不被共用檔舊列蓋回")
+    -- 讀不到：本世界的要等，確定是別的世界的不必等
+    for _, k in ipairs(restore and parts or { parts[1], parts[2] }) do
+        D.disk[A.own], D.disk[A.own .. ".pending.txt"], D.locked = nil, nil, k
+        cold(A); note(A, 900)
+        local waited = not X.journalApplied and read(A.own) == nil and GOS.said("stopped (unreadable)") and GOS.said("or Zomboid/Lua/" .. shared)
+        cold(A); X.tick()
+        D.locked = nil; nowMs = nowMs + 11000; X.tick()
+        check(waited and x(A) == 700 and read(A.own) ~= nil and bytes() == before, "共用檔讀不到不是沒有檔：等讀得到才接手 " .. k:match("[^/]+$"))
+        if k ~= shared then
+            D.locked = k
+            cold(B); note(B, 50); D.locked = nil
+            cold(B); X.tick()
+            check(x(B) == 50, "已確定是別的世界的檔，它的副本讀不到不擋本世界 " .. k:match("[^/]+$"))
+        end
+    end
+end
+-- 同一份檔案，自己的副本壞了：照舊停寫，共用檔的位置仍補回，而且重試時不再套第二次
+crashed()
+cold(A); X.tick(); note(A, 710)
+D.disk[A.own .. ".pending.txt"] = {}
+D.disk[shared] = { A.header .. "\n" .. row(A, 720, 1e9) .. "\n" }; D.disk[parts[2]] = nil
+local ownText = read(A.own)
+cold(A); X.tick()
+local back = x(A)
+note(A, 730); nowMs = nowMs + 11000; X.tick()
+check(back == 720 and x(A) == 730 and not X.journalApplied and read(A.own) == ownText, "自己的檔不能寫時，仍補回共用檔較新的位置一次")
+-- 第一次建檔每一步都中斷
+for _, cut in ipairs({ { ".pending.txt", 0 }, { ".pending.txt", 9 }, { "", 0 }, { "", 50 } }) do
+    crashed()
+    D.cut, D.bytes = A.own .. cut[1], cut[2]
+    cold(A); X.tick()
+    D.cut = nil
+    cold(A); X.tick()
+    check(X.journalApplied and x(A) == 700, "接手寫到一半中斷，重開仍補回並繼續記錄：" .. cut[1] .. " " .. cut[2])
+end
+-- 副本接不上、內容壞掉的共用檔：主檔完整就照用，否則略過；檔案修好後補回
+crashed()
+D.disk[parts[2]] = { "snapshot\t-1\n" .. B.header .. "\n!complete\n" }
+D.disk[shared] = { A.header .. "\n" .. row(A, 740, 9) .. "\n" }
+cold(A); X.tick()
+check(x(A) == 740 and GOS.said("without its pending copy (recovery failed)") and GOS.said("restored 1 newer vehicle positions (1 from the shared"),
+    "副本是別的世界的、主檔是本世界的：照用主檔並留 log")
+local good = read(shared)
+D.disk = { [shared] = { good:sub(1, -20) } }
+cold(A); X.tick(); note(A, 750); save(A)
+local r2 = rec(A.oid); r2.lastKnownAtMs = 1; save(A)
+D.disk[A.own], D.disk[A.own .. ".pending.txt"], D.disk[shared] = nil, nil, { good }
+cold(A); X.tick()
+check(x(A) == 740, "共用檔修好後重開，仍補得回來")
+for _, only in ipairs({ { "", false }, { "zzz\n", "incomplete backup" } }) do
+    D.disk = { [parts[2]] = { only[1] } }
+    cold(B); X.tick()
+    check(X.journalApplied and GOS.said("Shared position journal") == (only[2] and true or false)
+        and (not only[2] or GOS.said("not used (" .. only[2])), "主檔不在、只剩副本：" .. (only[2] or "零長") .. " 不停寫")
+end
+-- 降版跑過：共用檔比自己的檔新就取它；解除綁定的車不帶回；同一場壓縮不再讀共用檔
+D.disk = {}
+cold(B); X.tick(); note(B, 60); save(B)
+D.disk[shared] = { B.header .. "\n" .. row(B, 70, 50) .. "\ngone\t9\t9\t0\t" .. intStr(nowMs) .. "\n" }
+nowMs = nowMs + 100
+cold(B); X.tick()
+check(x(B) == 70 and not read(B.own):find("gone", 1, true), "降版期間的較新位置補回，帳本沒有的車不帶過去")
+D.locked = shared
+for i = 1, 300 do note(B, i) end
+check(X.journalApplied and select(2, read(B.own):gsub("\n", "")) < 300 and not read(B.own):find("gone", 1, true), "同一場壓縮只看自己的檔")
+D.locked = nil
+cold(B); X.tick()
+check(x(B) == 300, "壓縮後當機補回最後一筆")
+O.setState(rec(B.oid), "RELEASED", "TEST"); save(B)
+cold(B); X.tick()
+check(rec(B.oid).recordState == "RELEASED" and x(B) == 300, "解除綁定的車不因共用檔復活")
+-- 換帳本後直接呼叫 applyJournal：不沿用上一個帳本讀到的共用列
+crashed()
+D.fail = A.own .. ".pending.txt"
+cold(A); X.tick()
+D.fail = nil
+nowMs = nowMs + 11000
+boot(deepcopy(B.save), true); gmd = deepcopy(B.meta)
+D.disk[B.own], D.disk[B.own .. ".pending.txt"] = nil, nil
+X.applyJournal()
+check(not read(B.own):find(A.oid, 1, true), "換帳本不沿用上一個帳本的共用列")
+D.disk = {}
+GOS.mode("flat")
+GOS.capture(false)
 end)();
 
 (function()

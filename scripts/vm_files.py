@@ -112,6 +112,12 @@ def unique(pairs):
     return obj
 
 
+def journal_ledger(name):
+    """每個世界一份 positions-<帳本 id>.txt；回檔名裡的帳本 id，共用的 positions.txt 回 None。"""
+    match = re.fullmatch(r'positions-([A-Za-z0-9-]+)\.txt', name)
+    return match and match[1]
+
+
 def validate(name, raw, seen_positions, header=None):
     text = raw.decode('utf-8')
     require(not text.rstrip('\r\n').endswith('\ufffd'), 'incomplete text')
@@ -119,9 +125,11 @@ def validate(name, raw, seen_positions, header=None):
     if not lines[-1]:
         lines.pop()
     require(lines, 'empty file')
-    if name == 'positions.txt':
+    ledger = journal_ledger(name)
+    if ledger or name == 'positions.txt':
         # 兩版每列都以換行結尾：沒結尾的是寫到一半（時間戳可能被截），不能當完整列
         require(text.endswith('\n'), 'unfinished write')
+        require(not ledger or lines[0] == 'ledger\t' + ledger, 'ledger differs from the file name')
         return positions(lines, seen_positions, header)
     if name.endswith('.json'):
         cfg = json.loads(text.removeprefix('\ufeff'), object_pairs_hook=unique)
@@ -199,6 +207,8 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
     names = {'appearance.txt'} if not world else {'positions.txt', 'paid-slots.json', 'guard-slots.json'}
     if world:
         for root in roots:
+            if present(root):
+                names.update(filter(journal_ledger, (path.name.removesuffix('.pending.txt') for path in root.iterdir())))
             notices = root / 'notices'
             if present(notices):
                 for path in notices.iterdir():
@@ -233,7 +243,9 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
                 parsed.append(validate(path.name, raw, seen_positions, header) if raw is not None else None)
             headless = bool(continued and name == 'positions.txt' and old and new and not new.startswith(b'ledger\t'))
             if old and new and old != new:
-                require(continued or (merge_positions and name == 'positions.txt'), 'conflict; keep both copies')
+                # 帶帳本 id 的位置檔只有新版寫、只寫新根：兩根都有又不同一定要人看過
+                require(continued and not journal_ledger(name) or merge_positions and name == 'positions.txt',
+                        'conflict; keep both copies')
                 candidates[name] = new
                 if name == 'positions.txt' and not continued:
                     candidates[name] = merge(*parsed)
@@ -263,7 +275,9 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
             if continued and name == 'positions.txt' and name in candidates:
                 ledger = exported_ledger(roots[1])
                 header = re.split(rb'\r\n?|\n', candidates[name], maxsplit=1)[0].decode()
-                require(ledger is None or header == 'ledger\t' + ledger, 'positions.txt ledger differs from vehicles.json')
+                # 新版已替現在的世界開了自己的位置檔：共用的這份可以是別的世界的，MOD 會略過它
+                require(ledger is None or header == 'ledger\t' + ledger or present(roots[1] / f'positions-{ledger}.txt'),
+                        'positions.txt ledger differs from vehicles.json')
             if continued and name.endswith('.json') and name in candidates:
                 require(plan_applied(roots[1], name, candidates[name] is new),
                         'cannot confirm the applied plan (status missing or not ok)')
