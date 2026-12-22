@@ -1,14 +1,14 @@
-[h1]Minidoracat Vehicle Manager for B42 42.23.0-0.20.1[/h1]
-[i]2026-12-16[/i]
+[h1]Minidoracat Vehicle Manager for B42 42.23.0-0.20.2[/h1]
+[i]2026-12-23[/i]
 
 [b]English summary[/b]
 [list]
-[*] Vehicle Manager now skips MVCK claims with unrecognizable vehicle IDs instead of assigning them to the wrong car.
-[*] Existing pending claims stay with the original owner and keep their original expiry dates.
-[*] Before removing MVCK, server admins should check the vehicles and owners for any skipped or pending claims.
+[*] In multiplayer, players without the Drive permission can no longer start a claimed car with the forward key (W by default).
+[*] They are now stopped just like with the engine key, with a message showing the missing permission and the owner.
+[*] Owners, players with the Drive permission and unclaimed cars work as before.
 [/list]
 
 [h3]🔧 修正[/h3]
 [list]
-[*] [b]從 MVCK 匯入時，認不出舊車號就不再自動綁車[/b]：新匯入會略過這些車。已在待轉清單的仍留在原車主名下，期限不變。若有略過或待轉的車，請管理員先核對車主再移除 MVCK。
+[*] [b]多人遊戲中，沒有「駕駛」權限的人坐上駕駛座，按前進鍵（預設 W）仍能發動已綁定的車[/b]：現在和按發動鍵一樣會被擋下，並提示缺少的權限和車主。車主、有「駕駛」權限的人和沒綁定的車照常。之前各版都有這個問題。
 [/list]
