@@ -13,7 +13,7 @@ Opening doors, driving, siphoning fuel, stripping parts and towing are all block
 
 [h3]Parked cars shrug off axes and guns[/h3]
 [img]https://images.steamusercontent.com/ugc/10481170294676968990/2AA9C077AB426BF99A0B30384AFDFC100947AD6E/[/img]
-The blue car has no damage guard: two swings break its window and wreck the door. The red one has it, and every part stays at 100%. It works while the car is parked and empty. You're told when someone attacks it, and attacks while you're offline are recorded too.
+The blue car has no damage guard, so its window breaks and its door is nearly destroyed. The red one has it, and every part is still at 100%. It works while the car is parked with nobody who has access inside, and weapon damage is repaired automatically. You're told when someone attacks it, and attacks while you're offline are recorded too.
 
 [h3]You choose what each friend can do[/h3]
 [img]https://images.steamusercontent.com/ugc/16849372991103246288/6DDD03954589BB55565D33AD8C47E33F9FD2B904/[/img]

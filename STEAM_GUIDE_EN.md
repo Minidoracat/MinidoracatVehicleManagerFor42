@@ -56,7 +56,7 @@ They follow permissions; without permission they don't show up in the inventory.
 === 🧰 Damage guard
 Claiming stops other players from driving, opening or stripping your car; damage guard is what keeps a parked car safe from axes and guns.
 {{img:parked-guard-en.gif}}
-[i]The same axe on two cars: the blue one has no damage guard, so the window breaks and the door is wrecked. The red one has it: every part stays at 100%, and the attacker is told why.[/i]
+[i]The same axe on two cars: the blue one has no damage guard, so its window breaks and its door is nearly destroyed. The red one has it: every part stays at 100%, and the attacker is told why.[/i]
 [h3]When it works[/h3]
 [list]
 [*] [b]Active[/b]: while the car is parked and neither the owner nor anyone allowed in their seat is inside, damage from melee weapons and guns is repaired automatically.
