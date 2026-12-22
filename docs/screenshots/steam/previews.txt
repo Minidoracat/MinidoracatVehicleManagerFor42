@@ -1,0 +1,7 @@
+gif/claimed-denied-en.gif
+gif/claim-car-en.gif
+gif/share-car-en.gif
+en/04-fleet-window-en.jpg
+en/05-map-marker-en.jpg
+en/08-claim-slots-en.jpg
+en/09-admin-en.jpg

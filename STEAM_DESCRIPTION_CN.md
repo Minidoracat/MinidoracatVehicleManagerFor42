@@ -1,57 +1,48 @@
-[h1]🚗 Minidoracat Vehicle Manager[/h1]
-[h3]By Minidoracat[/h3]
+[b]把车绑在自己名下，别人打不开门，也开不走。[/b]
+可以分享给朋友或阵营；车停在哪里，车队窗口都能看到。
 
-[hr][/hr]
+[img]https://images.steamusercontent.com/ugc/16788686153043936496/FF405DA8F78836809804908F0D87F0CF6BCFA724/[/img]
+[i]别人想开你绑定的车，门打不开，还会看到这辆车是谁的。[/i]
 
-多人游戏用服务器登录名绑定车辆。你可以共享给好友或阵营，并用车队窗口管理。
+必装：[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3789836701]Minidoracat UI Library[/url]｜以多人为主，单人也能用（不支持分屏第二人）｜可以中途加入
+⚠️ 多人服务器搭配过 W900 Semi-Truck？移除前先看完整说明，旧权限可能还会拦住拖车装车。
 
-[h2]📦 需要安装[/h2]
-[list]
-[*] [b]必装：[/b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3789836701]Minidoracat UI Library[/url]
-[*] [b]选装：[/b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3763913359]Minidoracat MiniMap[/url]（在地图上追踪车辆）
-[*] [b]选装：[/b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3801482125]Minidoracat Economy[/url]（服务器开放时，用游戏币购买或租用更多绑定名额与防破坏名额）
-[*] 以多人为主要用途（单人也能用，但不支持分屏第二位玩家）
-[*] [b]中途加入／移除：[/b]都可以；移除后车辆绑定与保护会失效
-[*] [b]界面语言：[/b]繁體中文、简体中文、English、日本語、한국어、Русский、Español、Português、Türkçe、Français、Polski、Deutsch（翻译有问题请反馈）
-[/list]
+[h2]✨ 三个重点[/h2]
+[h3]没有你的分享，别人用不了你的车[/h3]
+开门、开车、抽油、拆零件、拖走都会被拦下。车跟着服务器登录名，角色死了也还是你的。
 
-[h2]🚀 快速上手[/h2]
+[h3]停着的车不怕斧头和枪[/h3]
+有防破坏的车停着没人坐时，武器造成的损伤会自动修好。有人攻击会通知你，不在线也会留下记录。
+
+[h3]朋友能做什么，你逐项决定[/h3]
+[img]https://images.steamusercontent.com/ugc/10511830945848225659/28A6ACEE50771BE81C73FD39038B5609938E0870/[/img]
+可以分享给玩家、阵营或所有人。「驾驶」也包含「搭乘」。
+
+[h2]🚀 怎么开始[/h2]
 [olist]
-[*] 下车走到能直接碰到车身的一侧，右键选择「车辆管理」→「绑定车辆」
-[*] 点击家族工具栏里的方向盘图标，打开车队窗口
-[*] 在车队窗口把车分享给朋友或阵营，逐项勾选允许的动作
+[*] [b]绑定：[/b]下车走到能碰到车身的一侧，点右键 →「车辆管理」→「绑定车辆」，看完说明再点「绑定车辆」确认
+[*] [b]打开车队窗口：[/b]点 Minidoracat 工具栏的方向盘图标（工具栏收起时按「.」键展开）
+[*] [b]分享：[/b]在车队窗口选车 →「管理分享」，选对象、勾权限，再点右下角的分享按钮
 [/olist]
 
-[h2]✨ 主要功能[/h2]
-[list]
-[*] [b]保留车辆归属[/b]：重生后用原登录名就能继续使用自己的车
-[*] [b]车辆保护[/b]：没有权限的人不能开车、抽油、拆零件或拖车
-[*] [b]防破坏[/b]：车上没人时武器打不坏绑定的车，损伤与破窗自动补回（服务器可设置模式）
-[*] [b]车主通知[/b]：有人用武器打你的车会通知你，不在线时也记在车队窗口的「记录」分页，上线就看得到
-[*] [b]拖车也要绑定[/b]：已绑定的车只能装上已绑定的拖车或拖吊车，拖车也占一个绑定名额
-[*] [b]虚拟钥匙[/b]：车主不需要实体钥匙就能解锁、开门与发动（服务器可关闭）
-[*] [b]逐项分享[/b]：分享给指定玩家、阵营或所有人，默认私有
-[*] [b]车队窗口[/b]：查看自己与分享的车，可改名、转让，车不见时可解除绑定、释放名额
-[*] [b]小地图追踪[/b]（可选）：自己的车与可查看位置的分享车会显示在地图上
-[*] [b]从 MVCK 迁移[/b]：管理员一键导入 MVCK 的既有绑定
-[/list]
-📖 [b]保护范围、分享权限、管理员工具与常见问题：[/b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3817840665]車輛管理 Vehicle Manager MOD 完整說明：車輛綁定、保護與車隊[/url]（繁体中文）
+[h2]❓ 常被问的[/h2]
+[b]服务器装了 Vehicle Repair Overhaul，别人能拆我的车吗？[/b]不能。整辆回收会被拦下，修理也要你分享「安装修理」权限。
+[b]车不见了怎么办？[/b]先看车队窗口的最后位置，真的没了再点「车已遗失，解除绑定」。默认等 24 小时，期间找到就取消。
+[b]很久没上线，车还在吗？[/b]默认 30 天没上线就解除绑定，停服时间不算。
+[b]开车撞坏了会自动修好吗？[/b]不会，开车时照原版受损。
+[b]能绑定的车不够用怎么办？[/b]请服主调高名额；服务器有出售时，也能在「绑定名额」用游戏币买或租。
 
-[h2]🔗 Minidoracat 全系列[/h2]
-其他作品都在[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809297109]Minidoracat 全系列收藏[/url]，按需自选订阅。
-作者的服务器：[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3855020552]Minidoracat B42 PVE 服务器 MOD 合集[/url]（台湾主机、纯 PVE）。
+[h2]➕ 还有这些[/h2]
+车主和有「驾驶」权限的人不用钥匙就能启动（服务器可关）；拖车也能绑定；车可以改名、转让；没有「后车厢」权限就进不了 Project RV Interior 的车内房间；管理员能一键导入 Mysterious Vehicle Claim Key 的绑定。
+📖 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3817840665]完整说明：权限、防破坏、名额、管理员工具、从旧 MOD 迁移[/url]（繁体中文）
 
-[h2]💬 反馈与交流[/h2]
-[list]
-[*] [b]QQ交流群：[/b]1131095572（MOD问题反馈、更新通知）
-[*] [url=https://discord.gg/Gur2V67]Discord[/url]
-[/list]
+[h2]📦 选装与语言[/h2]
+选装：[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3763913359]Minidoracat MiniMap[/url]（在地图上看车）｜[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3801482125]Minidoracat Economy[/url]（用游戏币买或租名额）
+界面语言：繁體中文、简体中文、English、日本語、한국어、Русский、Español、Português、Türkçe、Français、Polski、Deutsch（翻译有问题请反馈）
 
-[h2]☕ 支持作者[/h2]
-MOD 永远免费。喜欢的话可以请我喝杯咖啡，赞助会用在服务器与 MOD 开发上。
-[url=https://ko-fi.com/minidoracat][img]https://raw.githubusercontent.com/Minidoracat/workshop-resources/refs/heads/main/badges/badge_kofi.png[/img][/url]
-
-[b]#Minidoracat[/b]
+🔗 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809297109]Minidoracat 全系列合集[/url]｜[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3855020552]作者的服务器 MOD 合集[/url]（台湾主机、纯 PVE）
+💬 QQ交流群：1131095572（MOD问题反馈、更新通知）｜[url=https://discord.gg/Gur2V67]Discord[/url]
+☕ 觉得有帮助，请在这页点个 👍 赞。MOD 永远免费，也可以[url=https://ko-fi.com/minidoracat]请我喝杯咖啡[/url]。
 
 Workshop ID: 3813972279
 Mod ID: MinidoracatVehicleManagerFor42
