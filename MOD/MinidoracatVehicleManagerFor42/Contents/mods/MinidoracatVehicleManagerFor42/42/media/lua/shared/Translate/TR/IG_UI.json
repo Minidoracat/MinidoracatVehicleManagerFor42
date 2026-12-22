@@ -435,7 +435,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2, senin %1 aracını çeken aracın direksiyonuna geçti; aracın çözüldü.",
     "IGUI_MVM_Notice_AdminDeleted": "Bir yönetici %1 aracını sildi. Sahiplik sona erdi ve yer boşaldı.",
     "IGUI_MVM_Notice_AdminReleased": "Bir yönetici %1 aracının sahipliğini bıraktı. Yer boşaldı.",
-    "IGUI_MVM_WhatsNew": "Araçlarını korumak için sunucuya aynı kullanıcı adıyla giriş yap.",
+    "IGUI_MVM_WhatsNew": "Araçlarını anahtarsız çalıştır: ileri tuşuna bas ya da araç menüsünü kullan.",
     "IGUI_MVM_FactionPaused_Title": "%1 grubunun lideri değişti",
     "IGUI_MVM_FactionPaused_TitleOther": "%1 grubu: paylaşım duraklatıldı",
     "IGUI_MVM_FactionPaused_Count": "Grup paylaşımı duraklatılan araçlar: %1",

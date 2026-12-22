@@ -435,7 +435,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 坐上了拖曳你「%1」那台車的駕駛座，你的車已自動解除拖曳、留在原地",
     "IGUI_MVM_Notice_AdminDeleted": "管理員刪除了你的「%1」，綁定已結束，名額已釋出。",
     "IGUI_MVM_Notice_AdminReleased": "管理員解除了你的「%1」的綁定，名額已釋出。",
-    "IGUI_MVM_WhatsNew": "多人遊戲請用原本的登入名，大小寫要相同。車輛和分享權限都會保留。",
+    "IGUI_MVM_WhatsNew": "沒帶鑰匙也能發動自己綁定的車：按前進鍵，或用車輛環狀選單。",
     "IGUI_MVM_FactionPaused_Title": "陣營「%1」換了領袖",
     "IGUI_MVM_FactionPaused_TitleOther": "陣營「%1」的分享已暫停",
     "IGUI_MVM_FactionPaused_Count": "%1 台車的陣營分享已暫停",
