@@ -278,7 +278,7 @@ local function sharedWhere()
     return F.display(path) .. " or Zomboid/Lua/" .. path
 end
 
--- 0.20.1 以前同服名的世界共用 positions.txt。只讀不寫：別的世界的、壞掉的都留在原處，每次冷開再看一次，
+-- 0.20.2 以前同服名的世界共用 positions.txt。只讀不寫：別的世界的、壞掉的都留在原處，每次冷開再看一次，
 -- 換回那個世界或修好檔案後仍補得回來。回 nil＝暫時讀不到，不能當成沒有檔。
 local function sharedJournal(header)
     local path = X.folder() .. "positions.txt"
