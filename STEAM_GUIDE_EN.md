@@ -96,7 +96,7 @@ Set by admins:
 [/list]
 === 🧰 Sharing
 {{img:share-car-en.gif}}
-[i]Press "Manage sharing", choose who, tick the permissions, then press the button at the bottom right to send it[/i]
+[i]For the same car you can choose who may drive, ride or take parts off[/i]
 [h3]Sharing with players or your faction[/h3]
 [list]
 [*] [b]Private by default[/b]: nothing is shared automatically.

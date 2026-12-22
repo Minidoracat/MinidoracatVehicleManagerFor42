@@ -96,7 +96,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [/list]
 === 🧰 分享
 {{img:share-car-zh.gif}}
-[i]按「管理分享」，選好對象、勾權限，再按右下角的按鈕送出[/i]
+[i]同一台車可以分別指定誰能駕駛、搭乘或拆零件[/i]
 [h3]分享給玩家或陣營[/h3]
 [list]
 [*] [b]預設私人[/b]：不會自動分享給任何人。
