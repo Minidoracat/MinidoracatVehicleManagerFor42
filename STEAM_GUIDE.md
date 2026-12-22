@@ -259,7 +259,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [h3]車籍復原（專用伺服器，不用登入遊戲）[/h3]
 [b]看到 RECOVERY REQUIRED，先暫停讓玩家進場。[/b]伺服器會暫停所有權變更，存檔時略過讀不到的車籍分片，但世界仍會存檔，沒讀回的車可能擋不住別人使用。
 [olist]
-[*] [b]事前準備[/b]：定期停服完整備份。在主機下載[url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.23.0-0.20.1]本版工具與 README 操作說明[/url]（不含在 Workshop 訂閱裡）。需要 Python 3.11 以上。Windows 可雙擊 vm-recovery.cmd。趁資料正常時用 baseline 建立獨立清冊。
+[*] [b]事前準備[/b]：定期停服完整備份。在主機下載[url=https://github.com/Minidoracat/MinidoracatVehicleManagerFor42/tree/v42.23.0-0.20.3]本版工具與 README 操作說明[/url]（不含在 Workshop 訂閱裡）。需要 Python 3.11 以上。Windows 可雙擊 vm-recovery.cmd。趁資料正常時用 baseline 建立獨立清冊。
 [*] [b]查看報告[/b]：在 vehicles.json 旁找 recovery.status.json 和 recovery.request.json。只在鎖定期間約每 5 秒檢查一次申請，空服也能收件。收件不會解鎖或改車籍。
 [*] [b]停服處理[/b]：停止所有寫入，保留整套資料和 server-console.txt。照 README 在隔離環境執行 check，閱讀報告，再填新案件的申請。還原整套備份會退回當時的進度；確認完整需要事前清冊；明確接受損失可能永久失去部分車籍、分享或名額。
 [*] [b]核對後再切換[/b]：用 apply 預覽差異，再用一次性碼執行 confirm。看到 candidate_ready 只表示副本通過兩次驗讀，原世界還沒換掉。請保留原套，另行確認後才整套切換，別混用不同時間的檔案。
