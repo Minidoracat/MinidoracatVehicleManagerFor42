@@ -9,7 +9,8 @@
 --   7. Project RV Interior 的車內房間（要 CARGO）：單人掛它的 preEnter 擋進入（多人的進入由指令防火牆判）；
 --      多人伺服器掛 postEnter 記下綁定車的房間，watchdog 把房間裡沒有權限的人請出去（室內巡查）
 --   8. Trucksmith 的遠距搬運（包 Trucksmith.FarMove.resolve）：沒綁定的車也套原版的安全屋搜刮規則
---   9. 發動引擎（包 BaseVehicle 方法表的 tryStartEngine）：駕駛座上的人要有 DRIVE
+--   9. 發動引擎（包 BaseVehicle 方法表的 tryStartEngine）：駕駛座上的人要有 DRIVE；有 DRIVE 就不用實體鑰匙（虛擬鑰匙）。
+--      單人按前進鍵不經過這個包裝，由 G.keylessStart 補上發動
 -- 未受保護的車（無紀錄）一律照原版走，不要求 intent。
 if isClient() then return end
 require "MinidoracatVehicleManager_API"
@@ -369,16 +370,19 @@ function G.install(reason)
 end
 
 -- ------------------------------------------------------------------ 發動 ---
+-- 放行的駕駛可以當成有鑰匙：受保護的車、虛擬鑰匙開著；管理員越權不算
+local function keyless(reason, rec) return rec ~= nil and reason ~= "ADMIN" and MVM.sandbox("VirtualKey", true) end
+
 -- 按前進鍵發動不經過 timed action（CarController.java:329-345 送 vehicle.startEngine，VehicleCommands.lua:10-26 呼叫
 -- tryStartEngine），指令也沒有參數可以讓指令防火牆消掉，所以在方法表判定（方法表同 O.installRemoveHook）；別的 MOD 直接發動
 -- 也經過這裡。沒有駕駛（自動駕駛召喚、推進器、拖車發電機）、沒綁定、帳本還沒載入都照原版；判定出錯會往外丟，引擎不會發動。
 -- 按一次只記一筆：外層記過越權就 silent（startCar）；已經在發動時再叫一次（別的 MOD 先發動、原版接著再叫）只問，
--- 引擎正常時那一次沒有作用（BaseVehicle.java:7595-7596）
+-- 引擎正常時那一次沒有作用（BaseVehicle.java:7595-7596）。第三個回傳值：可以當成有鑰匙
 function G.mayStart(v)
     local driver = v:getDriver()
     if driver == nil then return true end
     local ok, reason, rec = O.canUse(driver, v, "DRIVE", { op = "tryStartEngine", silent = R.starting == v, query = v:isEngineStarted() })
-    if ok or rec == nil then return true, reason end
+    if ok or rec == nil then return true, reason, keyless(reason, rec) end
     enforce(driver, "tryStartEngine", reason, rec.oid, "DRIVE", v)
     return false
 end
@@ -394,13 +398,35 @@ function G.wrapStart()
     end
     if R.marks[cur] then return end
     local w = function(vehicle, ...)
-        local ok, reason = MVM.Guards.mayStart(vehicle)
-        if ok then return startCar(vehicle, reason, cur, vehicle, ...) end
+        local ok, reason, virtual = MVM.Guards.mayStart(vehicle)
+        if not ok then return end
+        if virtual then return startCar(vehicle, reason, cur, vehicle, true) end
+        return startCar(vehicle, reason, cur, vehicle, ...)
     end
     R.marks[w] = true
     if R.wrapped.tryStartEngine then O.audit("WARN", "ADAPTER_REWRAPPED", { reason = "tryStartEngine" }) end
     R.wrapped.tryStartEngine = true
     methods.tryStartEngine = w
+end
+
+-- 單人按前進鍵（含手把扳機）由車輛控制器在 Java 直接發動（CarController.java:329-345），不經過上面的包裝。沒有鑰匙時它扣完 12V、
+-- 停在熄火，只在駕駛頭上放缺鑰匙圖示（BaseVehicle.java:7609、7622；單人只有這兩處會放）。看到圖示剛出現、虛擬鑰匙成立，就補上
+-- 有鑰匙時原版接著做的那一步：引擎好的 engineDoStarting（不再扣電），壞的走原版的失敗聲。不改車上會存檔的狀態。
+-- OnTick 在玩家與車輛更新之後、同一幀畫面之前（IngameState.java:1535、1645），圖示不會閃出來，按 N 也插不進來再扣一次電
+local NO_KEY = " [img=media/ui/CarKey_none.png]"
+local shown = {}
+function G.keylessStart(p)
+    local was = shown[p]
+    shown[p] = p:getSayLine() == NO_KEY or nil
+    if not shown[p] then return end
+    local v = p:getVehicle()
+    if v == nil or not v:isDriver(p) or v:isEngineRunning() or v:isEngineStarted() then return end
+    local ok, reason, rec = O.canUse(p, v, "DRIVE", { query = true })
+    if not ok or not keyless(reason, rec) then return end
+    p:SayDebug("")
+    shown[p] = nil
+    if was then return end -- 還沒消失的舊圖示（剛從別台車過來）：不是這次按的，只清掉，下次按才看得出來
+    if v:getEngineCondition() > 0 and v:getEngineQuality() > 0 then v:engineDoStarting() else v:tryStartEngine(true) end
 end
 
 -- ------------------------------------------------------------------ AutoDrive ---
@@ -670,3 +696,11 @@ function G.watchdog()
 end
 
 Events.OnTick.Add(G.watchdog)
+if not isServer() then
+    Events.OnTick.Add(function()
+        for i = 0, getNumActivePlayers() - 1 do
+            local p = getSpecificPlayer(i)
+            if p then G.keylessStart(p) end
+        end
+    end)
+end

@@ -189,23 +189,45 @@ local function virtualKeyFor(player, vehicle, act)
     if SandboxVars.VehicleEasyUse or not MVM.sandbox("VirtualKey", true) then return false end
     local row = MVM.clientProjection(player:getPlayerNum(), vehicle)
     if row == nil or (row.role == "OTHER" and not MVM.bitsAllow(row.publicBits or 0, act)) then return false end
-    return MVM.clientCanUse(player, vehicle, act) == true and not player:getInventory():haveThisKeyId(vehicle:getKeyId())
+    local ok, reason = MVM.clientCanUse(player, vehicle, act)
+    return ok == true and not player:getInventory():haveThisKeyId(vehicle:getKeyId()), reason
 end
 
+-- 圓盤的發動格（虛擬鑰匙）：換掉「需要鑰匙…」那格灰的，沒有那格（會短接的人）就加在最後；已經有發動格就不加。
 -- 插在點火孔的鑰匙可以發動（ISVehicleMenu.lua:96），不能從車外解鎖（BaseVehicle.canUnlockDoor）。
-local showRadial = ISVehicleMenu.showRadialMenu
-function ISVehicleMenu.showRadialMenu(playerObj)
-    local result = showRadial(playerObj)
-    local vehicle = playerObj and playerObj:getVehicle()
-    if vehicle == nil or playerObj:getPlayerNum() ~= 0 then return result end
-    local menu = getPlayerRadialMenu(0)
-    if menu:isReallyVisible() and vehicle:isDriver(playerObj) and not vehicle:isEngineStarted() and not vehicle:isHotwired()
-        and not vehicle:isKeysInIgnition() and virtualKeyFor(playerObj, vehicle, "DRIVE") then
-        menu:addSlice(getText("ContextMenu_MVM_StartVirtualKey"), getTexture("media/ui/vehicles/vehicle_ignitionON.png"),
-            ISVehicleMenu.onStartEngine, playerObj)
+local function addStartSlice(playerObj, menu)
+    local vehicle = playerObj:getVehicle()
+    if vehicle == nil or not vehicle:isDriver(playerObj) or not vehicle:isEngineWorking() or vehicle:isEngineStarted()
+        or vehicle:isEngineRunning() or vehicle:isHotwired() or vehicle:isKeysInIgnition() then return end
+    local ok, reason = virtualKeyFor(playerObj, vehicle, "DRIVE")
+    if not ok or reason == "ADMIN" then return end
+    local skill, at = getText("ContextMenu_VehicleHotwireSkill"), nil
+    for i, s in ipairs(menu.slices) do
+        if s.command[1] == ISVehicleMenu.onStartEngine then return end
+        if s.text == skill then at = i end
     end
-    return result
+    local text, tex = getText("ContextMenu_MVM_StartVirtualKey"), getTexture("media/ui/vehicles/vehicle_ignitionON.png")
+    if at == nil then return menu:addSlice(text, tex, ISVehicleMenu.onStartEngine, playerObj) end
+    menu.slices[at].command = { ISVehicleMenu.onStartEngine, playerObj } -- 點下去執行的（ISRadialMenu.lua:18-27、71-76）
+    menu:setSliceText(at, text)
+    menu:setSliceTexture(at, tex)
 end
+
+-- 進遊戲才包：排在載入時就包好的 MOD 外面，看得到它們加的發動格。圓盤剛開的那一刻 isReallyVisible 還是 false，所以看「開之前
+-- 有沒有開著」（再按一次是關掉）；暫停時原版不開（ISVehicleMenu.lua:58-59）
+local showRadial
+Events.OnGameStart.Add(function()
+    if showRadial then return end
+    showRadial = ISVehicleMenu.showRadialMenu
+    function ISVehicleMenu.showRadialMenu(playerObj)
+        if playerObj:getPlayerNum() ~= 0 then return showRadial(playerObj) end
+        local menu = getPlayerRadialMenu(0)
+        local wasOpen = menu:isReallyVisible()
+        local result = showRadial(playerObj)
+        if not wasOpen and getGameSpeed() ~= 0 then addStartSlice(playerObj, menu) end
+        return result
+    end
+end)
 
 -- 這位玩家用虛擬鑰匙解得開的第一扇鎖著的門（駕駛座門優先）：每扇門要開那扇門的權限（doorAction）。
 -- 不列前蓋：原版「車輛資訊」會自己先排解鎖（ISVehicleMenu.lua:997-999）

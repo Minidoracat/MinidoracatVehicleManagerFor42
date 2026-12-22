@@ -5450,8 +5450,13 @@ ISRebuildEngine, EHRRepairHeater = { isValid = function() return true end }, { i
 ELRRepairLightbar, ELRTurnOffLightbar = { isValid = function() return true end }, { isValid = function() return true end }
 handlers.OnGameStart = handlers.OnGameStart or {}
 local nStart = #handlers.OnGameStart
-ISVehicleMenu.showRadialMenu = function() end -- 第二次載入 ClientGuards，從原版圓盤重新包
+-- 圓盤：ringFill 是原版那幾格，ringMod 是載入時就包好圓盤、之後才加格子的別的 MOD（特斯拉）。包裝要等進遊戲才裝，才看得到它加的格
+local ringFill, ringMod = function() end, nil
+ISVehicleMenu.onStartEngine, ISVehicleMenu.onHotwire = function() end, function() end
+ISVehicleMenu.showRadialMenu = function(p) ringFill(p) end
 assert(loadfile(MEDIA .. "/client/MinidoracatVehicleManager_ClientGuards.lua"))()
+local vanillaRing = ISVehicleMenu.showRadialMenu
+ISVehicleMenu.showRadialMenu = function(p) vanillaRing(p); if ringMod then ringMod(p) end end
 -- MSW 的類別在本 MOD 之後才載入：進遊戲時補包
 MSW_ISLoadVehicle = { isValid = function() return true end }
 MSW_ISLaunchVehicle = { isValid = function() return true end }
@@ -5638,21 +5643,79 @@ do -- 右鍵「虛擬鑰匙解鎖」只列這位玩家解得開的門：後車�
     check(unlockOption(myCar) == nil, "車主隨身帶著鑰匙：不重複列虛擬鑰匙解鎖")
     me.hasKey = false
 
-    local savedRadial, starts = getPlayerRadialMenu, 0
-    local radial = { isReallyVisible = function() return true end, addSlice = function(_, label)
-        if label == getText("ContextMenu_MVM_StartVirtualKey") then starts = starts + 1 end
-    end }
+    -- 圓盤的發動格。替身照 ISRadialMenu.lua：剛開的那一幀 isReallyVisible 還是 false（下一幀才成立）
+    local savedRadial, savedSpeed = getPlayerRadialMenu, getGameSpeed
+    local GREY, WIRE, START = "ContextMenu_VehicleHotwireSkill", "ContextMenu_VehicleHotwire", "ContextMenu_MVM_StartVirtualKey"
+    local radial, speed, shownNow = { slices = {} }, 1, false
+    function radial:isReallyVisible() return shownNow end
+    function radial:addSlice(text, texture, command, arg) self.slices[#self.slices + 1] = { text = text, texture = texture, command = { command, arg } } end
+    function radial:setSliceText(i, text) self.slices[i].text = text end
+    function radial:setSliceTexture(i, texture) self.slices[i].texture = texture end
     function getPlayerRadialMenu() return radial end
-    function myCar:isEngineStarted() return false end
-    function myCar:isHotwired() return false end
-    me.vehicle, myCar.seats[0] = myCar, me
-    ISVehicleMenu.showRadialMenu(me)
-    check(starts == 0, "車內點火孔已有鑰匙：不重複列虛擬鑰匙發動")
+    function getGameSpeed() return speed end
+    local function ring(car, keySlice, who) -- 開一次圓盤，回各格的字；原版鑰匙那格是 keySlice，前後各一格
+        for _, m in ipairs({ "isHotwired", "isEngineRunning" }) do car[m] = car[m] or function(self) return self[m .. "Now"] == true end end
+        car.isEngineWorking = function(self) return self.broken ~= true end
+        car.isKeysInIgnition = function(self) return self.ignition == true end
+        who = who or me
+        who.vehicle, car.seats[0] = car, who
+        ringFill = function()
+            radial.slices = {}
+            if shownNow or speed == 0 then return end
+            radial:addSlice("seat", nil, function() end)
+            if keySlice then radial:addSlice(keySlice, nil, keySlice == WIRE and ISVehicleMenu.onHotwire or nil) end
+            radial:addSlice("lights", nil, function() end)
+        end
+        ISVehicleMenu.showRadialMenu(who)
+        who.vehicle, car.seats[0] = nil, nil
+        local t = {}
+        for i, s in ipairs(radial.slices) do t[i] = s.text end
+        return table.concat(t, " ")
+    end
+    local function clicks(i) local c = radial.slices[i].command; return c[1] == ISVehicleMenu.onStartEngine and c[2] == me end
+    local swapped, was = "seat " .. START .. " lights", "seat " .. GREY .. " lights"
+    myCar.ignition = true
+    check(ring(myCar, nil) == "seat lights", "圓盤：點火孔已有鑰匙，不列虛擬鑰匙發動")
     myCar.ignition = false
-    ISVehicleMenu.showRadialMenu(me)
-    check(starts == 1, "駕駛沒帶鑰匙且點火孔為空：列一次虛擬鑰匙發動")
-    myCar:exit(me)
-    getPlayerRadialMenu = savedRadial
+    check(ring(myCar, GREY) == swapped and clicks(2) and radial.slices[2].texture:find("ignitionON", 1, true) ~= nil,
+        "圓盤：車主沒帶鑰匙，灰格換成發動格（格數不變、點下去就是發動）")
+    check(ring(myCar, WIRE) == "seat " .. WIRE .. " lights " .. START and clicks(4) and radial.slices[2].command[1] == ISVehicleMenu.onHotwire,
+        "圓盤：會短接的車主保留短接格，發動格加在最後")
+    ringMod = function() radial:addSlice("tesla", nil, ISVehicleMenu.onStartEngine, me) end
+    local both = ring(myCar, GREY)
+    ringMod = nil
+    check(both == was .. " tesla", "圓盤：別的 MOD（載入時就包好的）已經加了發動格，不再加一格")
+    shownNow = true
+    local closing = ring(myCar, GREY)
+    shownNow, speed = false, 0
+    local paused = ring(myCar, GREY)
+    speed = 1
+    check(closing == "" and paused == "", "圓盤：再按一次關掉、遊戲暫停時不加格子")
+    myCar.broken = true
+    local bad = ring(myCar, GREY)
+    myCar.broken, myCar.isHotwiredNow = nil, true
+    local wired = ring(myCar, nil)
+    myCar.isHotwiredNow, me.hasKey = nil, true
+    local keyed = ring(myCar, nil)
+    me.hasKey = false
+    check(bad == was and wired == "seat lights" and keyed == "seat lights", "圓盤：引擎壞了、已短接、身上有鑰匙時照原版")
+    local function as(bits, seq)
+        MVM.clientReceive("fleetDelta", { to = "kow", streamId = "kt3", seq = seq, removes = {},
+            upserts = { { oid = "kTrunk", role = "MEMBER", state = "ACTIVE", myBits = bits } } })
+        return ring(tv, GREY)
+    end
+    local ride, drive = as(MVM.ACTIONS.PASSENGER, 7), as(MVM.ACTIONS.DRIVE, 8)
+    check(ride == was and drive == swapped, "圓盤：分享了駕駛才有發動格，只有搭乘照原版")
+    local savedOver = MVM.clientOverride
+    MVM.clientOverride = function() return true end
+    local over, own = as(MVM.ACTIONS.PASSENGER, 9), ring(myCar, GREY)
+    MVM.clientOverride = savedOver
+    check(over == was and own == swapped, "圓盤：只有搭乘分享的管理員開著越權，不給免鑰匙；自己的車照樣有")
+    SB.VirtualKey = false
+    local off = ring(myCar, GREY)
+    SB.VirtualKey = true
+    check(off == was and ring(looseC, GREY) == was, "圓盤：沙盒關掉虛擬鑰匙、沒綁定的車照原版")
+    getPlayerRadialMenu, getGameSpeed = savedRadial, savedSpeed
 end
 -- 打到車回報（hitReport）：揮擊當下記下範圍內、自己不能拆零件的綁定車，下一個 tick 零件耐久下降才送；同一台車 2 秒一次
 function me:isLocalPlayer() return true end
@@ -5921,7 +5984,11 @@ end)();
         return v.starts, v.started, denied(L)
     end
     local function blocked(p, hasKey, args) local n, _, d = go(p, pv, args, hasKey); return n == 0 and d end
-    local function runs(p, v, hasKey) local n, k, d = go(p, v, nil, hasKey); return n == 1 and k == hasKey and not d end
+    local function runs(p, v, hasKey, want) -- want＝原版應該收到的鑰匙值，沒給就是原樣
+        local n, k, d = go(p, v, nil, hasKey)
+        if want == nil then want = hasKey end
+        return n == 1 and k == want and not d
+    end
     rp.grants = {}
     check(blocked(ST, true) and blocked(ST, false), "startEngine：陌生人坐在駕駛座，有沒有鑰匙都發動不了、記拒絕")
     local n = 0
@@ -5933,12 +6000,16 @@ end)();
     grant(MVM.SHAREABLE_MASK - MVM.ACTIONS.DRIVE)
     check(blocked(MB, true), "startEngine：有其他全部權限、沒有 DRIVE 的成員擋")
     grant(MVM.ACTIONS.DRIVE)
-    check(runs(MB, pv, true) and runs(MB, pv, false) and runs(OW, pv, true) and runs(OW, pv, false),
-        "startEngine：有 DRIVE 的成員與車主照原版跑一次，鑰匙值原樣交給原版")
+    check(runs(MB, pv, true) and runs(MB, pv, false, true) and runs(OW, pv, true) and runs(OW, pv, false, true),
+        "startEngine：有 DRIVE 的成員與車主跑一次原版，沒帶鑰匙也當成有（虛擬鑰匙）")
+    SB.VirtualKey = false
+    local plain = runs(MB, pv, true) and runs(MB, pv, false) and runs(OW, pv, true) and runs(OW, pv, false)
+    SB.VirtualKey = true
+    check(plain, "startEngine：沙盒關掉虛擬鑰匙，鑰匙值原樣交給原版")
     rp.grants, rp.publicBits = {}, MVM.ACTIONS.DRIVE
-    local pub = runs(ST, pv, true)
+    local pub = runs(ST, pv, true) and runs(ST, pv, false, true)
     rp.publicBits = nil
-    check(pub and blocked(ST, true), "startEngine：公開駕駛時任何人可發動，收回後立刻擋")
+    check(pub and blocked(ST, true), "startEngine：公開駕駛時任何人可發動（不用鑰匙），收回後立刻擋")
     OW.x, OW.z = OW.x + 50, 2
     local far = runs(OW, pv, true)
     OW.x, OW.z = OW.x - 50, 0
@@ -5975,6 +6046,7 @@ end)();
     end
     check(a0 and byW() == 1 and byW(2) == 2 and byN(true) == 1 and byN(false) == 1,
         "startEngine：管理員沒開越權照擋；開了，按 W 與按 N（虛擬鑰匙開或關）都放行、每按一次記一筆 ADMIN_BYPASS")
+    check(runs(AD, pv, false), "startEngine：越權的管理員按 W 不給免鑰匙，鑰匙值原樣交給原版")
     pv.starts, pv.seats[0], pv.starting = 0, AD, true
     local again = bypasses(function() pv:tryStartEngine(false) end) == 0 and pv.starts == 1
     for key in pairs(O.R.denyAgg) do O.R.denyAgg[key] = nil end
@@ -8483,6 +8555,67 @@ local a3 = sp("ISUnlockVehicleDoor", "DoorFrontLeft", true, {})
 stage(a3, "start")
 SB.VirtualKey = true
 check(v.parts.DoorFrontLeft.door.locked == true and a3.stopped == 1, "單機：虛擬鑰匙關閉時照原版（沒鑰匙解不開）")
+do -- 單機按 W：車輛控制器在 Java 直接發動，沒鑰匙只放圖示；看到圖示剛出現才補發動（G.keylessStart）
+    local ICON = " [img=media/ui/CarKey_none.png]" -- BaseVehicle.java:7609、7622
+    local say, cond, quality, starts, fails = nil, 100, 100, 0, 0
+    function ST:getSayLine() return say end
+    function ST:SayDebug(text) say = text end
+    function v:isEngineRunning() return self.running == true end
+    function v:getEngineCondition() return cond end
+    function v:getEngineQuality() return quality end
+    function v:engineDoStarting() starts = starts + 1 end
+    local realStart = v.tryStartEngine
+    function v:tryStartEngine(key) if key == true then fails = fails + 1 end end
+    local seat0 = v.seats[0]
+    v.seats[0], ST.vehicle = ST, v
+    local function press(ticks) -- 按一次 W：原版放圖示，跑幾個 tick；回 發動次數/失敗次數/圖示還在不在
+        starts, fails, say = 0, 0, ICON
+        for _ = 1, ticks or 3 do G.keylessStart(ST) end
+        local icon = say == ICON
+        say = nil
+        G.keylessStart(ST) -- 圖示消失
+        return starts .. "/" .. fails .. "/" .. tostring(icon)
+    end
+    check(press() == "1/0/false" and press() == "1/0/false", "單機按 W：車主沒帶鑰匙，每按一次補發動一次，圖示同一個 tick 清掉")
+    cond = 0
+    local worn = press()
+    cond, quality = 100, 0
+    local poor = press()
+    quality = 100
+    check(worn == "0/1/false" and poor == "0/1/false", "單機按 W：引擎耐久或品質是 0，走原版的發動失敗")
+    G.keylessStart(ST)
+    check(starts == 0 and fails == 1, "單機按 W：沒有圖示就什麼都不做")
+    SB.VirtualKey = false
+    local off = press()
+    SB.VirtualKey = true
+    r.ownerUser = "lkown"
+    local theirs = press()
+    r.publicBits = MVM.ACTIONS.DRIVE
+    local pub = press()
+    r.publicBits, r.ownerUser = nil, "local:0"
+    check(off == "0/0/true" and theirs == "0/0/true" and pub == "1/0/false",
+        "單機按 W：虛擬鑰匙關閉、別人的車都不發動，圖示留著；公開駕駛的車會發動")
+    v.starting = true
+    local again = press()
+    v.starting, v.running = nil, true
+    local going = press()
+    v.running, v.seats[0], v.seats[1] = nil, nil, ST
+    local rider = press()
+    v.seats[0], v.seats[1], ST.vehicle = ST, nil, nil
+    local outside = press()
+    check(again == "0/0/true" and going == "0/0/true" and rider == "0/0/true" and outside == "0/0/true",
+        "單機按 W：引擎已在發動或運轉、坐副駕、不在車上時都不補")
+    -- 舊圖示還沒消失（約 2.6 秒）就換到自己的車：不能自己發動，要清掉，下次按 W 才看得出來
+    starts, say = 0, ICON
+    G.keylessStart(ST)
+    ST.vehicle = v
+    G.keylessStart(ST)
+    local stale = starts == 0 and say == ""
+    say = ICON
+    G.keylessStart(ST)
+    check(stale and starts == 1 and say == "", "單機按 W：從別台車帶過來的舊圖示只清掉、不發動，緊接著按 W 就發動")
+    v.tryStartEngine, v.seats[0], ST.vehicle, say = realStart, seat0, nil, nil
+end
 r.ownerUser = "lkown"
 local c0, g1 = cleared, #got
 check(stage(sp("ISOpenVehicleDoor", "EngineDoor", false, {}), "complete") == false and cleared == c0 + 1 and #got == g1 + 1,
