@@ -113,7 +113,7 @@ local function recover(path, text, staged, parse, readonly)
         else
             target = text:sub(1, n) .. "\n" .. body
         end
-        if target:sub(1, #text) ~= text or not parse(target) then return nil end
+        if target:sub(1, #text) ~= text or not parse(target, false) then return nil end
         if text ~= target and not readonly then
             if #text >= n and not F.write(backup, target) then return nil end
             if not F.write(path, target) then return nil end
@@ -131,63 +131,6 @@ local function recover(path, text, staged, parse, readonly)
     if readonly or seal(path) then return target end
 end
 
-local function resume(path, parse, readonly)
-    local text, why = F.read(path)
-    if why == "unreadable" then return nil, why end
-    local staged, err = F.read(path .. ".pending.txt")
-    if err == "unreadable" then return nil, err end
-    if not staged or staged == "done" or sealed(staged) or staged:sub(-#END) ~= END then
-        -- 本模組寫完候選並核對後才改主檔。可辨識的未完成寫入沒有承諾；不明副本仍停寫。
-        if staged and staged ~= "done" and not sealed(staged) then
-            local mode = staged:match("^([a-z]+)")
-            if not mode or (mode ~= ("snapshot"):sub(1, #mode) and mode ~= ("append"):sub(1, #mode)) then
-                return nil, "incomplete backup"
-            end
-        end
-        -- 舊版車名與帳號可以含字面 U+FFFD，只有檔尾出現才是截斷訊號。
-        if text and text:sub(-#REPLACEMENT) == REPLACEMENT then return nil, "invalid encoding" end
-        return text, why
-    end
-    local target, unread = recover(path, text, staged, parse, readonly)
-    if not target then return nil, unread or "recovery failed" end
-    return target, "recovered"
-end
-
-function F.resume(path, parse) return resume(path, parse, false) end
--- 內容同 resume，但一個檔都不寫：給不屬於自己的檔用
-function F.peek(path, parse) return resume(path, parse, true) end
-
--- 第一次建檔剛開檔就中斷：兩根都沒有主檔，副本一個位元組都沒有。只有內容能從別處重建的檔可以據此重來。
-function F.unstarted(path)
-    local _, why = F.read(path)
-    if why ~= "missing" then return false end
-    local opened, r = pcall(reader, path .. ".pending.txt")
-    if not opened or not r then return false end
-    local ok, byte = pcall(r.read, r)
-    return pcall(r.close, r) and ok and byte == -1
-end
-
-function F.load(path, parse)
-    local text, why = F.resume(path, parse)
-    if not text and why ~= "missing" then return nil, why end
-    local data, problem = parse(text)
-    if not data then return nil, problem or "invalid data" end
-    return data, text
-end
-
-function F.stage(path, text, previous)
-    local staged = "snapshot\t" .. tostring(previous and #previous or -1) .. "\n" .. (previous or "") .. text .. END
-    return F.write(path .. ".pending.txt", staged)
-end
-
-function F.finish(path, text)
-    return F.write(path, text) and seal(path)
-end
-
-function F.save(path, text, previous)
-    return F.stage(path, text, previous) and F.finish(path, text)
-end
-
 -- readLine 無法區分有無檔尾 LF。位置檔只寫 ASCII＋LF；跳過前段，不在每次追加時建整本字串。
 local function checkTail(r, length, line)
     if r:skip(length) ~= length or r:read() ~= 10 then return false end
@@ -200,6 +143,67 @@ local function tailMatches(path, length, line)
     if not opened or not r then return false end
     local ok, matches = pcall(checkTail, r, length, line)
     return pcall(r.close, r) and ok and matches
+end
+
+-- 剛開副本就中斷：副本一個位元組都沒有。副本核對完才會動主檔，所以主檔還沒有，或仍是上次完整寫完的（有檔尾換行）。
+local function untouched(path, text)
+    if text and not tailMatches(path, #text, nil) then return false end
+    local opened, r = pcall(reader, path .. ".pending.txt")
+    if not opened or not r then return false end
+    local ok, byte = pcall(r.read, r)
+    return pcall(r.close, r) and ok and byte == -1
+end
+
+-- rebuildable：內容能從別處重建的檔，空副本不必停
+local function resume(path, parse, readonly, rebuildable)
+    local text, why = F.read(path)
+    if why == "unreadable" then return nil, why end
+    local staged, err = F.read(path .. ".pending.txt")
+    if err == "unreadable" then return nil, err end
+    if not staged or staged == "done" or sealed(staged) or staged:sub(-#END) ~= END then
+        -- 本模組寫完候選並核對後才改主檔。可辨識的未完成寫入沒有承諾；不明副本仍停寫。
+        if staged and staged ~= "done" and not sealed(staged) then
+            local mode = staged:match("^([a-z]+)")
+            if (not mode or (mode ~= ("snapshot"):sub(1, #mode) and mode ~= ("append"):sub(1, #mode)))
+                and not (rebuildable and untouched(path, text)) then
+                return nil, "incomplete backup"
+            end
+        end
+        -- 舊版車名與帳號可以含字面 U+FFFD，只有檔尾出現才是截斷訊號。
+        if text and text:sub(-#REPLACEMENT) == REPLACEMENT then return nil, "invalid encoding" end
+        return text, why
+    end
+    local target, unread = recover(path, text, staged, parse, readonly)
+    if not target then return nil, unread or "recovery failed" end
+    return target, "recovered"
+end
+
+function F.resume(path, parse) return resume(path, parse, false, false) end
+-- 內容同 resume，但一個檔都不寫：給不屬於自己的檔用
+function F.peek(path, parse) return resume(path, parse, true, false) end
+
+local function load(path, parse, rebuildable)
+    local text, why = resume(path, parse, false, rebuildable)
+    if not text and why ~= "missing" then return nil, why end
+    local data, problem = parse(text)
+    if not data then return nil, problem or "invalid data" end
+    return data, text
+end
+
+function F.load(path, parse) return load(path, parse, false) end
+function F.loadRebuildable(path, parse) return load(path, parse, true) end
+
+function F.stage(path, text, previous)
+    local staged = "snapshot\t" .. tostring(previous and #previous or -1) .. "\n" .. (previous or "") .. text .. END
+    return F.write(path .. ".pending.txt", staged)
+end
+
+function F.finish(path, text)
+    return F.write(path, text) and seal(path)
+end
+
+function F.save(path, text, previous)
+    return F.stage(path, text, previous) and F.finish(path, text)
 end
 
 function F.append(path, line, length)

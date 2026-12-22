@@ -3531,8 +3531,8 @@ do
         "跨根封存寫到零位元組，已核對的主檔仍完整")
     D.sealCut = nil
     cold(); note(48)
-    check(not X.journalApplied and readNew(path .. ".pending.txt") == "" and table.concat(files[path]) == partial,
-        "新根空副本無法與損毀區分，停寫且不刪改兩根")
+    check(X.journalApplied and rec(a).lastKnownX == 37 and readNew(path):find(b .. "\t48", 1, true) and table.concat(files[path]) == partial,
+        "新根副本是空的、主檔完整：接續新根主檔，不退回舊根、舊根不動")
     for _, crossRoot in ipairs({ true, false }) do
         D.disk = {}
         if not crossRoot then
@@ -3836,7 +3836,7 @@ end
 -- 同一份檔案，自己的副本壞了：照舊停寫，共用檔的位置仍補回，而且重試時不再套第二次
 crashed()
 cold(A); X.tick(); note(A, 710)
-D.disk[A.own .. ".pending.txt"] = {}
+D.disk[A.own .. ".pending.txt"] = { "zzz\n" }
 D.disk[shared] = { A.header .. "\n" .. row(A, 720, 1e9) .. "\n" }; D.disk[parts[2]] = nil
 local ownText = read(A.own)
 cold(A); X.tick()
@@ -3875,13 +3875,46 @@ for _, cut in ipairs({ { ".pending.txt", 0 }, { ".pending.txt", 9 }, { "", 0 }, 
     cold(A); X.tick()
     check(X.journalApplied and x(A) == 700, "接手寫到一半中斷，重開仍補回並繼續記錄：" .. cut[1] .. " " .. cut[2])
 end
--- 只有「主檔不在、副本一個位元組都沒有」的自己的檔可以重來；換行、主檔還在、別種檔都照舊停下
-D.disk = { [A.own .. ".pending.txt"] = { "\n" } }
+-- 平常記錄時剛開副本就中斷（追加一行、滿 256 行的整份壓縮、開服的整份壓縮）：主檔沒被動過，重開從主檔補回並繼續記
+for _, when in ipairs({ "追加", "壓縮", "開服" }) do
+    D.disk = {}
+    cold(A); X.tick(); note(A, 760); note(A, 761)
+    if when == "壓縮" then for i = 1, 300 do if X.journalLines >= 256 then break end; note(A, 761) end end
+    local kept = read(A.own)
+    D.cut, D.bytes = A.own .. ".pending.txt", 0
+    if when == "開服" then cold(A); X.tick() else note(A, 762) end
+    D.cut = nil
+    local cutThere = read(A.own .. ".pending.txt") == "" and read(A.own) == kept and not X.journalApplied
+    cold(A); X.tick()
+    local back = x(A)
+    note(A, 763)
+    cold(A); X.tick()
+    check(cutThere and back == 761 and X.journalApplied and x(A) == 763, when .. "時剛開副本就中斷：重開補回中斷前的位置並繼續記錄")
+end
+-- 只放行「副本一個位元組都沒有，且主檔不在或完整」的位置檔；其他都照舊停下、不覆寫
+local whole = A.header .. "\n" .. row(A, 770, 5) .. "\n"
+for _, v in ipairs({ { nil, "\n", "主檔不在、副本有一個換行" }, { whole, "\n", "副本有一個換行" }, { whole, "zzz", "副本是不明內容" },
+    { whole:sub(1, -2), "", "主檔最後一行沒換行（時間可能被截短）" }, { "", "", "主檔也是空的" },
+    { B.header .. "\n", "", "主檔是別的世界的" }, { A.header .. "\nbroken\n", "", "主檔內容壞掉" } }) do
+    D.disk = { [A.own] = v[1] and { v[1] } or nil, [A.own .. ".pending.txt"] = { v[2] } }
+    cold(A); X.tick(); note(A, 780)
+    check(not X.journalApplied and read(A.own) == v[1] and read(A.own .. ".pending.txt") == v[2], v[3] .. "：停寫不覆寫")
+end
+D.disk, D.locked = { [A.own] = { whole }, [A.own .. ".pending.txt"] = {} }, A.own .. ".pending.txt"
 cold(A); X.tick()
-check(not X.journalApplied and read(A.own) == nil and read(A.own .. ".pending.txt") == "\n", "副本有一個換行：不明內容，停寫不覆寫")
-D.disk = { [X.folder() .. "paid-slots.json.pending.txt"] = {} }
-local opened, whyNot = MVM.Files.load(X.folder() .. "paid-slots.json", function() return {} end)
-check(opened == nil and whyNot == "incomplete backup", "名額設定的零長副本照舊停下，不當成第一次建檔")
+check(not X.journalApplied and GOS.said("stopped (unreadable)") and read(A.own) == whole, "空副本被鎖住讀不到：等，不當成空的")
+D.locked = nil; nowMs = nowMs + 11000; X.tick()
+check(X.journalApplied and x(A) == 770, "解鎖後自己接續")
+for _, name in ipairs({ "paid-slots.json", "notices/0061.txt" }) do
+    for _, main in ipairs({ "", "kept\n" }) do
+        local file = X.folder() .. name
+        D.disk = { [file] = main ~= "" and { main } or nil, [file .. ".pending.txt"] = {} }
+        local opened, whyNot = MVM.Files.load(file, function() return {} end)
+        local text, why2 = MVM.Files.resume(file, function() return true end)
+        check(opened == nil and whyNot == "incomplete backup" and text == nil and why2 == "incomplete backup",
+            name .. " 的空副本照舊停下（主檔" .. (main == "" and "不在" or "還在") .. "）")
+    end
+end
 -- 副本接不上、內容壞掉的共用檔：主檔完整就照用，否則略過；檔案修好後補回
 crashed()
 D.disk[parts[2]] = { "snapshot\t-1\n" .. B.header .. "\n!complete\n" }
