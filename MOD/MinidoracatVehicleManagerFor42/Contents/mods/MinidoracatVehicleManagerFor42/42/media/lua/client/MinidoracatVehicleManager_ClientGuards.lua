@@ -184,7 +184,8 @@ MVM.guardThirdParty()
 Events.OnGameStart.Add(MVM.guardThirdParty)
 
 -- ------------------------------------------------------------ virtual key ---
--- 自己的車、被分享的車與公開的車（公開表有這個動作）；管理員越權開別人的車不給虛擬鑰匙
+-- 自己的車、被分享的車與公開的車（公開表有這個動作）；跟管理員無關的車，開著越權也不給。分享到的車沒有這個動作的權限、
+-- 或車被鎖定時，越權中的管理員會拿到 true、"ADMIN"：從車外解鎖照給，發動格不給（addStartSlice）
 local function virtualKeyFor(player, vehicle, act)
     if SandboxVars.VehicleEasyUse or not MVM.sandbox("VirtualKey", true) then return false end
     local row = MVM.clientProjection(player:getPlayerNum(), vehicle)

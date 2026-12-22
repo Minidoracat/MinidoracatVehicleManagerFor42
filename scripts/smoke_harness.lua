@@ -8593,8 +8593,11 @@ do -- 單機按 W：車輛控制器在 Java 直接發動，沒鑰匙只放圖示
     r.publicBits = MVM.ACTIONS.DRIVE
     local pub = press()
     r.publicBits, r.ownerUser = nil, "local:0"
-    check(off == "0/0/true" and theirs == "0/0/true" and pub == "1/0/false",
-        "單機按 W：虛擬鑰匙關閉、別人的車都不發動，圖示留著；公開駕駛的車會發動")
+    r.lock = "RENT"
+    local rent = press()
+    r.lock = nil
+    check(off == "0/0/true" and theirs == "0/0/true" and rent == "0/0/true" and pub == "1/0/false",
+        "單機按 W：虛擬鑰匙關閉、別人的車、租用鎖定的車都不發動，圖示留著；公開駕駛的車會發動")
     v.starting = true
     local again = press()
     v.starting, v.running = nil, true
@@ -8615,6 +8618,94 @@ do -- 單機按 W：車輛控制器在 Java 直接發動，沒鑰匙只放圖示
     G.keylessStart(ST)
     check(stale and starts == 1 and say == "", "單機按 W：從別台車帶過來的舊圖示只清掉、不發動，緊接著按 W 就發動")
     v.tryStartEngine, v.seats[0], ST.vehicle, say = realStart, seat0, nil, nil
+end
+do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制器試發動 → 問四個輪胎能不能開 → 計時動作（按 N、圓盤、儀表板）→ 收音機台詞 → OnTick
+    local ICON = " [img=media/ui/CarKey_none.png]"
+    local say, state, charge, broken, starts, fails, fair = nil, "Idle", 1, false, 0, 0, true
+    function ST:getSayLine() return say end
+    function ST:SayDebug(text) say = text end
+    function v:isEngineRunning() return false end
+    function v:isEngineStarted() return state ~= "Idle" end
+    function v:getEngineCondition() return broken and 0 or 100 end
+    function v:getEngineQuality() return 100 end
+    function v:engineDoStarting() state, starts = "Starting", starts + 1 end
+    local function java(_, key) -- BaseVehicle.java:7586-7628（單人）
+        if broken then
+            if key then fails = fails + 1 else say = ICON end
+        elseif state == "Idle" then
+            local had = charge
+            charge = charge - 0.025
+            if had <= 0.1 then state = "Failed" elseif key then state = "Starting" else say = ICON end
+        end
+    end
+    local savedStart, savedV, savedN, seat0 = VEHICLE_METHODS.tryStartEngine, Vehicles, getNumActivePlayers, v.seats[0]
+    local savedP = getSpecificPlayer
+    local function tireOk(_, part) return part ~= "flat" end
+    VEHICLE_METHODS.tryStartEngine, Vehicles = java, { CheckOperate = { Tire = tireOk } }
+    getNumActivePlayers, getSpecificPlayer = function() return 1 end, function(i) return i == 0 and ST or nil end
+    BaseVehicle, __classmetatables = { class = "BaseVehicleClass" }, { BaseVehicleClass = { __index = VEHICLE_METHODS } }
+    serverMode = true
+    G.install("recheck")
+    local onServer = Vehicles.CheckOperate.Tire == tireOk
+    serverMode = false
+    G.install("recheck")
+    local tire = Vehicles.CheckOperate.Tire
+    G.install("recheck")
+    BaseVehicle, __classmetatables = nil, nil
+    check(onServer and tire ~= tireOk and Vehicles.CheckOperate.Tire == tire, "單機才包輪胎檢查；再裝一次不疊包")
+    v.seats[0], ST.vehicle = ST, v
+    fair = tire(v, "ok") == true and tire(v, "flat") == false
+    v.seats[0] = nil
+    check(fair and tire(v, "ok") == true, "輪胎檢查：照原版回答，沒有駕駛也不出錯")
+    v.seats[0] = ST
+    local ticks = 0
+    for _, fn in ipairs(handlers.OnTick) do if fn == G.keylessTick then ticks = ticks + 1 end end
+    check(ticks == 1, "補發動的檢查有掛在 OnTick 上，只掛一次")
+    local function frame(t) -- 按 W 的那一幀；回 引擎狀態/12V/失敗聲次數/圖示還在不在
+        say, state, charge, broken, starts, fails = t.say, "Idle", t.charge or 1, t.broken == true, 0, 0
+        G.keylessTick() -- 上一幀
+        if t.w ~= false then java(v, t.key or false) end
+        for _ = 1, t.tire == false and 0 or 4 do tire(v, "ok") end
+        ST.hasKey = t.key
+        if t.n then stage(A("ISStartVehicleEngine", { character = ST }), "complete") end
+        ST.hasKey = false
+        if t.radio then say = "radio line" end
+        G.keylessTick()
+        G.keylessTick() -- 下一幀
+        return string.format("%s/%.3f/%d/%s", state, charge, fails, tostring(say == ICON))
+    end
+    local ok = "Starting/0.975/0/false"
+    check(frame({}) == ok and frame({ tire = false }) == ok and frame({ radio = true }) == ok and say == "radio line",
+        "單機按 W：同一幀收音機說話，照樣發動、只扣一次電，台詞留著")
+    check(frame({ n = true }) == ok and frame({ n = true, tire = false }) == ok and frame({ n = true, radio = true }) == ok and frame({ n = true, key = true }) == ok,
+        "單機按 W：同一幀又發動一次（按 N、圓盤、儀表板），只扣一次電，和帶著鑰匙一樣")
+    local low, dead = {}, {}
+    for _, key in ipairs({ true, false }) do
+        low[#low + 1] = frame({ n = true, radio = true, charge = 0.12, key = key }) .. frame({ n = true, radio = true, charge = 0.08, key = key })
+        dead[#dead + 1] = frame({ broken = true, radio = true, key = key }) .. frame({ broken = true, n = true, key = key })
+    end
+    check(low[1] == low[2] and low[1]:find("Starting/0.095", 1, true) == 1 and low[1]:find("Failed/0.055", 1, true) ~= nil,
+        "單機按 W：12V 快沒電時和帶著鑰匙一樣（12% 還能發動、8% 失敗，都只扣一次）")
+    check(dead[1] == dead[2] and dead[1] == "Idle/1.000/1/falseIdle/1.000/2/false", "單機按 W：引擎壞掉時失敗聲次數和帶著鑰匙一樣，不扣電")
+    local function refused() -- 沒資格：只有原版那一次，扣電、不發動；台詞蓋掉圖示、同一幀按 N 也一樣
+        return frame({}) == "Idle/0.975/0/true" and frame({ radio = true }) == "Idle/0.975/0/false" and frame({ n = true }) == "Idle/0.975/0/true" and starts == 0
+    end
+    r.ownerUser = "lkown"
+    local theirs = refused()
+    r.ownerUser, r.lock = "local:0", "RENT"
+    local rent = refused()
+    r.lock, SB.VirtualKey = nil, false
+    local off = frame({}) == "Idle/0.975/0/true" and frame({ radio = true }) == "Idle/0.975/0/false"
+    SB.VirtualKey = true
+    check(theirs and rent and off, "單機按 W：別人的車、租用鎖定、虛擬鑰匙關閉，同一幀有台詞或又按 N 都不發動")
+    local idle = true
+    for _, text in ipairs({ "radio line", "Achoo!", " [img=media/ui/CarKey.png]", "" }) do
+        idle = idle and frame({ w = false, say = text, radio = text == "radio line" }) == "Idle/1.000/0/false" and starts == 0
+    end
+    check(idle, "單機：沒按 W 時，收音機、噴嚏、別的圖示都不會讓車自己發動")
+    VEHICLE_METHODS.tryStartEngine, Vehicles, getNumActivePlayers, getSpecificPlayer = savedStart, savedV, savedN, savedP
+    v.seats[0], ST.vehicle, say, state = seat0, nil, nil, "Idle"
+    v.isEngineStarted = nil
 end
 r.ownerUser = "lkown"
 local c0, g1 = cleared, #got

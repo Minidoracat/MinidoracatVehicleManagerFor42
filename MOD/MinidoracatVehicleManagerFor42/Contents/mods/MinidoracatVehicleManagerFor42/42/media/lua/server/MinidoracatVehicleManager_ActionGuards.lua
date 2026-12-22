@@ -362,6 +362,7 @@ function G.install(reason)
         end
     end
     G.wrapStart()
+    G.wrapTire()
     G.wrapAutoDrive()
     G.wrapSummon()
     G.wrapFarMove()
@@ -400,7 +401,10 @@ function G.wrapStart()
     local w = function(vehicle, ...)
         local ok, reason, virtual = MVM.Guards.mayStart(vehicle)
         if not ok then return end
-        if virtual then return startCar(vehicle, reason, cur, vehicle, true) end
+        if virtual then
+            if not isServer() then G.keylessStart(vehicle:getDriver()) end -- 這一幀剛按過 W：先補那一次，下面這次引擎已在發動、不再扣電
+            return startCar(vehicle, reason, cur, vehicle, true)
+        end
         return startCar(vehicle, reason, cur, vehicle, ...)
     end
     R.marks[w] = true
@@ -412,7 +416,9 @@ end
 -- 單人按前進鍵（含手把扳機）由車輛控制器在 Java 直接發動（CarController.java:329-345），不經過上面的包裝。沒有鑰匙時它扣完 12V、
 -- 停在熄火，只在駕駛頭上放缺鑰匙圖示（BaseVehicle.java:7609、7622；單人只有這兩處會放）。看到圖示剛出現、虛擬鑰匙成立，就補上
 -- 有鑰匙時原版接著做的那一步：引擎好的 engineDoStarting（不再扣電），壞的走原版的失敗聲。不改車上會存檔的狀態。
--- OnTick 在玩家與車輛更新之後、同一幀畫面之前（IngameState.java:1535、1645），圖示不會閃出來，按 N 也插不進來再扣一次電
+-- 圖示要在同一幀看到：控制器一試完，下一步就是問每個輪胎能不能開（G.wrapTire），排在計時動作（按 N）與收音機台詞前面
+-- （IsoPlayer.java:4326-4340、2070-2077；IsoGameCharacter.java:9185、9311），不會多扣一次電，圖示也還沒被台詞蓋掉。
+-- 輪胎那一步沒跑到的（舉著槍、輪胎沒有這個檢查的車）由 OnTick 補：在畫面之前（IngameState.java:1554），圖示不會閃出來
 local NO_KEY = " [img=media/ui/CarKey_none.png]"
 local shown = {}
 function G.keylessStart(p)
@@ -427,6 +433,21 @@ function G.keylessStart(p)
     shown[p] = nil
     if was then return end -- 還沒消失的舊圖示（剛從別台車過來）：不是這次按的，只清掉，下次按才看得出來
     if v:getEngineCondition() > 0 and v:getEngineQuality() > 0 then v:engineDoStarting() else v:tryStartEngine(true) end
+end
+
+-- 原版與第三方車的輪胎都用這個檢查（template_tire.txt:105）。Java 第一次開車時就把函式記住（LuaManager.java:1491-1527），
+-- 進遊戲時（OnGameStart）包好才有用；之後才換掉它的 MOD 不影響這裡
+function G.wrapTire()
+    local check = Vehicles and Vehicles.CheckOperate
+    local cur = check and check.Tire
+    if isServer() or cur == nil or R.marks[cur] then return end
+    local w = function(vehicle, part)
+        local p = vehicle:getDriver()
+        if p then G.keylessStart(p) end
+        return cur(vehicle, part)
+    end
+    R.marks[w] = true
+    check.Tire = w
 end
 
 -- ------------------------------------------------------------------ AutoDrive ---
@@ -695,12 +716,13 @@ function G.watchdog()
     for _, player in ipairs(gone or {}) do R.seen[player], R.due[player], R.rvAt[player] = nil, nil, nil end
 end
 
-Events.OnTick.Add(G.watchdog)
-if not isServer() then
-    Events.OnTick.Add(function()
-        for i = 0, getNumActivePlayers() - 1 do
-            local p = getSpecificPlayer(i)
-            if p then G.keylessStart(p) end
-        end
-    end)
+function G.keylessTick()
+    if isServer() then return end
+    for i = 0, getNumActivePlayers() - 1 do
+        local p = getSpecificPlayer(i)
+        if p then G.keylessStart(p) end
+    end
 end
+
+Events.OnTick.Add(G.watchdog)
+Events.OnTick.Add(G.keylessTick)
