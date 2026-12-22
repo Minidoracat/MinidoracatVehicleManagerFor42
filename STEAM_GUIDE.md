@@ -128,7 +128,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [/list]
 === 🧰 車隊視窗
 {{img:fleet-zh.gif}}
-[i]替自己的車改名，再按〔在地圖上顯示〕跳到它的位置。地圖上的車標要另外裝 Minidoracat MiniMap。[/i]
+[i]替自己的車改名，再按〔在地圖上顯示〕，地圖就移到它最後出現的位置。車標要另外裝 Minidoracat MiniMap。[/i]
 [h3]開啟[/h3]
 [list]
 [*] [b]方向盤圖示[/b]：點 Minidoracat 工具列裡的方向盤圖示；工具列收起時按「.」鍵展開。

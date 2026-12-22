@@ -128,7 +128,7 @@ Any player can use what you tick, limited to the permissions that can be public 
 [/list]
 === 🧰 Fleet window
 {{img:fleet-en.gif}}
-[i]Renaming one of your own cars, then jumping to it with "Show on map". The car icons on the map need Minidoracat MiniMap.[/i]
+[i]Rename one of your own cars, then press "Show on map" to jump to where it was last seen. The car icons need Minidoracat MiniMap.[/i]
 [h3]Opening it[/h3]
 [list]
 [*] [b]Steering wheel icon[/b]: in the Minidoracat toolbar; press "." to expand the toolbar when it's collapsed.
