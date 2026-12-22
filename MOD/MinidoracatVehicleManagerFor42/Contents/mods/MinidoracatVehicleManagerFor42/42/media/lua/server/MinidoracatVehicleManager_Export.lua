@@ -320,6 +320,7 @@ function X.applyJournal()
     local st, path = O.state(), journalPath()
     local header = "ledger\t" .. st.ledgerId
     local own, text = F.load(path, function(raw) return parseJournal(raw, header) end)
+    if not own and F.unstarted(path) then own, text = {}, nil end
     X.shared = X.shared or sharedJournal(header)
     -- 其中一份讀不了時仍先補回另一份的位置；兩份都讀得了才寫檔。
     local latest = own or {}

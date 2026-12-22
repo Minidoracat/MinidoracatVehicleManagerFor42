@@ -275,8 +275,10 @@ def inspect(cache, world, output=None, merge_positions=False, continued=False):
             if continued and name == 'positions.txt' and name in candidates:
                 ledger = exported_ledger(roots[1])
                 header = re.split(rb'\r\n?|\n', candidates[name], maxsplit=1)[0].decode()
-                # 新版已替現在的世界開了自己的位置檔：共用的這份可以是別的世界的，MOD 會略過它
-                require(ledger is None or header == 'ledger\t' + ledger or present(roots[1] / f'positions-{ledger}.txt'),
+                # 現在的世界已有自己的位置檔（檔名排在前面、已核對過）：共用的這份可以是別的世界的，MOD 會略過它。
+                # 表頭是借來的不算：那些列說不出屬於哪個世界
+                require(ledger is None or header == 'ledger\t' + ledger
+                        or not headless and f'positions-{ledger}.txt' in candidates,
                         'positions.txt ledger differs from vehicles.json')
             if continued and name.endswith('.json') and name in candidates:
                 require(plan_applied(roots[1], name, candidates[name] is new),

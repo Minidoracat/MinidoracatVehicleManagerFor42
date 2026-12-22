@@ -3824,9 +3824,12 @@ for _, restore in ipairs({ false, true }) do
         check(waited and x(A) == 700 and read(A.own) ~= nil and bytes() == before, "共用檔讀不到不是沒有檔：等讀得到才接手 " .. k:match("[^/]+$"))
         if k ~= shared then
             D.locked = k
-            cold(B); note(B, 50); D.locked = nil
+            local there = (restore and 80 or 50) + #k
+            cold(B); note(B, there)
+            local wrote = read(B.own):find(B.oid .. "\t" .. there, 1, true)
+            D.locked = nil
             cold(B); X.tick()
-            check(x(B) == 50, "已確定是別的世界的檔，它的副本讀不到不擋本世界 " .. k:match("[^/]+$"))
+            check(wrote and x(B) == there, "已確定是別的世界的檔，它的副本讀不到不擋本世界 " .. k:match("[^/]+$"))
         end
     end
 end
@@ -3840,6 +3843,28 @@ cold(A); X.tick()
 local back = x(A)
 note(A, 730); nowMs = nowMs + 11000; X.tick()
 check(back == 720 and x(A) == 730 and not X.journalApplied and read(A.own) == ownText, "自己的檔不能寫時，仍補回共用檔較新的位置一次")
+-- 0.20.1 寫整份快照時當機：主檔不在、只寫出半個表頭、還是上一份原文。兩個根都驗，另一個根不能多出檔
+for _, root in ipairs({ D.disk, files }) do
+    local old, new = A.header .. "\n" .. row(A, 600), A.header .. "\n" .. row(A, 700, 5)
+    for _, v in ipairs({ { nil, "" }, { A.header:sub(1, 12), "" }, { old, old }, { new:sub(1, -5), old } }) do
+        D.disk = {}
+        local at = root == files and files or D.disk
+        at[shared] = v[1] and { v[1] .. (v[1] == old and "\n" or "") } or nil
+        at[parts[2]] = { "snapshot\t" .. (v[2] == "" and -1 or #v[2]) .. "\n" .. v[2] .. new .. "\n!complete\n" }
+        local other = root == files and D.disk or files
+        local before = bytes()
+        if v[1] and v[2] == "" then
+            D.locked = parts[2]
+            cold(A); X.tick()
+            check(not X.journalApplied and GOS.said("stopped (unreadable)"), "表頭只寫出一半還看不出是哪個世界：副本讀不到就等")
+            D.locked = nil
+        end
+        cold(A); X.tick()
+        check(X.journalApplied and x(A) == 700 and read(A.own) and bytes() == before and not other[shared] and not other[parts[2]],
+            "共用檔的整份快照寫到一半：補回最新位置，共用檔不變（主檔 " .. (v[1] and #v[1] or "不在") .. "）")
+        at[shared], at[parts[2]] = nil, nil
+    end
+end
 -- 第一次建檔每一步都中斷
 for _, cut in ipairs({ { ".pending.txt", 0 }, { ".pending.txt", 9 }, { "", 0 }, { "", 50 } }) do
     crashed()
@@ -3849,6 +3874,13 @@ for _, cut in ipairs({ { ".pending.txt", 0 }, { ".pending.txt", 9 }, { "", 0 }, 
     cold(A); X.tick()
     check(X.journalApplied and x(A) == 700, "接手寫到一半中斷，重開仍補回並繼續記錄：" .. cut[1] .. " " .. cut[2])
 end
+-- 只有「主檔不在、副本一個位元組都沒有」的自己的檔可以重來；換行、主檔還在、別種檔都照舊停下
+D.disk = { [A.own .. ".pending.txt"] = { "\n" } }
+cold(A); X.tick()
+check(not X.journalApplied and read(A.own) == nil and read(A.own .. ".pending.txt") == "\n", "副本有一個換行：不明內容，停寫不覆寫")
+D.disk = { [X.folder() .. "paid-slots.json.pending.txt"] = {} }
+local opened, whyNot = MVM.Files.load(X.folder() .. "paid-slots.json", function() return {} end)
+check(opened == nil and whyNot == "incomplete backup", "名額設定的零長副本照舊停下，不當成第一次建檔")
 -- 副本接不上、內容壞掉的共用檔：主檔完整就照用，否則略過；檔案修好後補回
 crashed()
 D.disk[parts[2]] = { "snapshot\t-1\n" .. B.header .. "\n!complete\n" }
@@ -3863,11 +3895,10 @@ local r2 = rec(A.oid); r2.lastKnownAtMs = 1; save(A)
 D.disk[A.own], D.disk[A.own .. ".pending.txt"], D.disk[shared] = nil, nil, { good }
 cold(A); X.tick()
 check(x(A) == 740, "共用檔修好後重開，仍補得回來")
-for _, only in ipairs({ { "", false }, { "zzz\n", "incomplete backup" } }) do
-    D.disk = { [parts[2]] = { only[1] } }
+for _, only in ipairs({ "", "zzz\n" }) do
+    D.disk = { [parts[2]] = { only } }
     cold(B); X.tick()
-    check(X.journalApplied and GOS.said("Shared position journal") == (only[2] and true or false)
-        and (not only[2] or GOS.said("not used (" .. only[2])), "主檔不在、只剩副本：" .. (only[2] or "零長") .. " 不停寫")
+    check(X.journalApplied and GOS.said("not used (incomplete backup)") and read(parts[2]) == only, "共用主檔不在、只剩壞副本：略過不停寫")
 end
 -- 降版跑過：共用檔比自己的檔新就取它；解除綁定的車不帶回；同一場壓縮不再讀共用檔
 D.disk = {}
@@ -3883,8 +3914,9 @@ D.locked = nil
 cold(B); X.tick()
 check(x(B) == 300, "壓縮後當機補回最後一筆")
 O.setState(rec(B.oid), "RELEASED", "TEST"); save(B)
+D.disk[shared] = { B.header .. "\n" .. row(B, 999, 1e6) .. "\n" }
 cold(B); X.tick()
-check(rec(B.oid).recordState == "RELEASED" and x(B) == 300, "解除綁定的車不因共用檔復活")
+check(rec(B.oid).recordState == "RELEASED" and x(B) == 300, "解除綁定的車不因共用檔較新的位置復活")
 -- 換帳本後直接呼叫 applyJournal：不沿用上一個帳本讀到的共用列
 crashed()
 D.fail = A.own .. ".pending.txt"

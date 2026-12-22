@@ -138,8 +138,7 @@ local function resume(path, parse, readonly)
     if err == "unreadable" then return nil, err end
     if not staged or staged == "done" or sealed(staged) or staged:sub(-#END) ~= END then
         -- 本模組寫完候選並核對後才改主檔。可辨識的未完成寫入沒有承諾；不明副本仍停寫。
-        -- 主檔不在、副本零長＝第一次建檔剛開檔就中斷，兩邊都沒有內容可保護。
-        if staged and staged ~= "done" and not sealed(staged) and (text or staged ~= "") then
+        if staged and staged ~= "done" and not sealed(staged) then
             local mode = staged:match("^([a-z]+)")
             if not mode or (mode ~= ("snapshot"):sub(1, #mode) and mode ~= ("append"):sub(1, #mode)) then
                 return nil, "incomplete backup"
@@ -157,6 +156,16 @@ end
 function F.resume(path, parse) return resume(path, parse, false) end
 -- 內容同 resume，但一個檔都不寫：給不屬於自己的檔用
 function F.peek(path, parse) return resume(path, parse, true) end
+
+-- 第一次建檔剛開檔就中斷：兩根都沒有主檔，副本一個位元組都沒有。只有內容能從別處重建的檔可以據此重來。
+function F.unstarted(path)
+    local _, why = F.read(path)
+    if why ~= "missing" then return false end
+    local opened, r = pcall(reader, path .. ".pending.txt")
+    if not opened or not r then return false end
+    local ok, byte = pcall(r.read, r)
+    return pcall(r.close, r) and ok and byte == -1
+end
 
 function F.load(path, parse)
     local text, why = F.resume(path, parse)

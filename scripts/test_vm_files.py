@@ -329,6 +329,19 @@ class Continued(unittest.TestCase):
         # 現在的世界是 M：共用檔屬於 L 不擋；M 還沒有自己的檔就照舊停下
         (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "M", "vehicles": []}')
         vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        # 新根共用檔沒有表頭：借來的表頭不能證明那些列屬於 L
+        shared = (self.new / 'positions.txt').read_bytes()
+        (self.new / 'positions.txt').write_bytes(b'b\t4\t4\t0\t30\n')
+        for merge in (False, True):
+            with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+                vm.inspect(self.cache, 'srv', self.out(), merge, continued=True)
+        (self.new / 'positions.txt').write_bytes(shared)
+        # 只認核對過的位置檔：ledgerId 指到別處的檔不算
+        (self.new.parent / 'positions-x.txt').write_bytes(b'x')
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "/../../positions-x", "vehicles": []}')
+        with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "M", "vehicles": []}')
         world2.unlink()
         with self.assertRaisesRegex(ValueError, 'vehicles.json'):
             vm.inspect(self.cache, 'srv', self.out(), continued=True)
