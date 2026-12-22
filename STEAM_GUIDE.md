@@ -127,7 +127,8 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3813972279
 [*] [b]轉讓前提醒[/b]：陣營領袖在原版陣營視窗按「更改擁有者」時，若陣營裡有分享給陣營的車，會先提醒轉讓後幾台車會暫停，確認後才轉讓。
 [/list]
 === 🧰 車隊視窗
-{{img:04-fleet-window-zh.jpg}}
+{{img:fleet-zh.gif}}
+[i]替自己的車改名，再按〔在地圖上顯示〕跳到它的位置。地圖上的車標要另外裝 Minidoracat MiniMap。[/i]
 [h3]開啟[/h3]
 [list]
 [*] [b]方向盤圖示[/b]：點 Minidoracat 工具列裡的方向盤圖示；工具列收起時按「.」鍵展開。

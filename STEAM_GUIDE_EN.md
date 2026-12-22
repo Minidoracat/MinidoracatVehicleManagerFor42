@@ -127,7 +127,8 @@ Any player can use what you tick, limited to the permissions that can be public 
 [*] [b]Warning before handover[/b]: when a faction leader presses "Change Owner" in the vanilla faction window and the faction has cars shared with it, a warning first says how many cars will pause; the handover only happens after confirming.
 [/list]
 === 🧰 Fleet window
-{{img:04-fleet-window-en.jpg}}
+{{img:fleet-en.gif}}
+[i]Renaming one of your own cars, then jumping to it with "Show on map". The car icons on the map need Minidoracat MiniMap.[/i]
 [h3]Opening it[/h3]
 [list]
 [*] [b]Steering wheel icon[/b]: in the Minidoracat toolbar; press "." to expand the toolbar when it's collapsed.
