@@ -357,7 +357,9 @@ local function vehicle(id, sqlId, keyId, script, x, y, partIds)
     function v:transmitPartCondition() count("condition") end
     function v:transmitPartDoor() count("door") end
     function v:transmitPartWindow() count("window") end
-    function v:tryStartEngine(haveKey) self.started = haveKey end
+    function v:tryStartEngine(...) return VEHICLE_METHODS.tryStartEngine(self, ...) end -- 經 Java 方法表（動作防護在那裡包）
+    function v:getDriver() return self.seats[0] end
+    function v:isEngineStarted() return self.starting == true end
     function v:setPreviouslyEntered(b) self.previouslyEntered = b end
     function v:getSeat(chr) for i, c in pairs(self.seats) do if c == chr then return i end end return -1 end
     function v:getPassengerDoor(seat) return self.seatDoors and self.seatDoors[seat] or nil end
@@ -446,8 +448,10 @@ do
 end
 
 -- 原版 timed action 與 UI（server 包 ISRemoveBurntVehicle，client 包選單）
--- BaseVehicle 的 Java 方法表（__classmetatables[BaseVehicle.class].__index）：OwnershipSystem 載入時包 permanentlyRemove
-VEHICLE_METHODS = { permanentlyRemove = function(v) v.removed = true end }
+-- BaseVehicle 的 Java 方法表（__classmetatables[BaseVehicle.class].__index）：OwnershipSystem 載入時包 permanentlyRemove，
+-- ActionGuards 的 G.install 包 tryStartEngine（starts＝原版發動被呼叫幾次）
+VEHICLE_METHODS = { permanentlyRemove = function(v) v.removed = true end,
+    tryStartEngine = function(v, haveKey) v.started, v.starts = haveKey, (v.starts or 0) + 1 end }
 BaseVehicle, __classmetatables = { class = "BaseVehicleClass" }, { BaseVehicleClass = { __index = VEHICLE_METHODS } }
 ISRemoveBurntVehicle = { complete = function(self) self.vehicle:permanentlyRemove(); return true end }
 ISBaseTimedAction = { derive = function(self, name) local c = setmetatable({ Type = name }, { __index = self }); c.__index = c; return c end,
@@ -3140,7 +3144,9 @@ function MDAD.applyDeviceChange(player, vehicle, kind, install, itemId)
     if MDAD.onApply then MDAD.onApply(vehicle, kind, install, itemId) end -- 情境要裝置槽動作真的改零件時設
     return true
 end
+BaseVehicle, __classmetatables = { class = "BaseVehicleClass" }, { BaseVehicleClass = { __index = VEHICLE_METHODS } }
 fire("OnServerStarted")
+BaseVehicle, __classmetatables = nil, nil
 
 local function A(cls, fields) fields.Type = cls; return fields end
 local function stage(a, st) return _G[a.Type][st](a) end
@@ -5719,8 +5725,13 @@ end
 local last = nil
 local MODS = { vehicle = true, commonlib = true, atatuning2 = true, msw = true, W900 = true, rLib = true, that_damn_lib = true,
     VRO_vehicle = true, EER_vehicle = true, EHR_vehicle = true, ELR_vehicle = true, vro_salvage = true, RVServer = true }
-local function third(m, c, _, args)
+local function third(m, c, p, args)
     if not MODS[m] then return end -- 不看 CG.RULES：拿掉規則的突變也要測得出來
+    if m == "vehicle" and c == "startEngine" then -- 原版 VehicleCommands.lua:10-26：不看參數（客戶端不帶，args 是 nil）
+        local v = p:getVehicle()
+        if v and v:isDriver(p) then v:tryStartEngine(p.hasKey == true) end
+        return
+    end
     last = { hit = nil, err = false }
     for f, ty in pairs(strictFields(m, c)) do if type(args[f]) ~= ty then last.err = true end end
     for _, f in ipairs(ID_FIELDS) do
@@ -5816,7 +5827,8 @@ local CASES = {
     { "vro_salvage", "removeVehicle", args1({}), { "MANAGE" } },
     { "RVServer", "enterRV", function(V) return { vehicleId = V.id, vx = V.x, vy = V.y, vz = 0, vscript = "base.carnormal" } end, { "CARGO" } },
 }
-local covered = { ["that_damn_lib.setPartModData"] = true, ["vehicle.setTrunkLocked"] = true } -- 一律拒絕 F2、沒有 id 的鎖後車廂下面另測
+-- 一律拒絕 F2；沒有 id 的鎖後車廂、發動下面另測
+local covered = { ["that_damn_lib.setPartModData"] = true, ["vehicle.setTrunkLocked"] = true }
 for _, k in ipairs(CASES) do covered[k[1] .. "." .. k[2]] = true end
 local missing = {}
 for m, cmds in pairs(CG.RULES) do for c in pairs(cmds) do if not covered[m .. "." .. c] then missing[#missing + 1] = m .. "." .. c end end end
@@ -5898,6 +5910,144 @@ check(towImpulse, "W900.moveVehicleImpulse：只有 TOW 的成員也放行（DRI
     local l4, d4 = tl(ST, uv)
     local l5, d5 = tl(ST, nil)
     check(l4 == false and not d4 and l5 == false and not d5, "setTrunkLocked：沒綁定的車、不在車上照原版")
+end)();
+;(function() -- vehicle.startEngine（按 W 的原版發動）：沒有參數、用送的人坐的車，在 BaseVehicle.tryStartEngine 判定、記錄、提示
+    local L = "DRIVE"
+    local function go(p, v, args, hasKey, seat) -- 回原版發動被呼叫幾次、收到的鑰匙值、有沒有記拒絕
+        p.vehicle, p.hasKey, v.seats[seat or 0], v.starts, v.started = v, hasKey, p, 0, nil
+        for key in pairs(O.R.denyAgg) do O.R.denyAgg[key] = nil end
+        send(p, "vehicle", "startEngine", args)
+        p.vehicle, p.hasKey, v.seats[seat or 0] = nil, nil, nil
+        return v.starts, v.started, denied(L)
+    end
+    local function blocked(p, hasKey, args) local n, _, d = go(p, pv, args, hasKey); return n == 0 and d end
+    local function runs(p, v, hasKey) local n, k, d = go(p, v, nil, hasKey); return n == 1 and k == hasKey and not d end
+    rp.grants = {}
+    check(blocked(ST, true) and blocked(ST, false), "startEngine：陌生人坐在駕駛座，有沒有鑰匙都發動不了、記拒絕")
+    local n = 0
+    for _, c in pairs(O.R.denyAgg) do n = n + c end
+    local e = lastOf(ST, "enforcement")
+    check(n == 1 and e and e.action == "tryStartEngine" and e.need == "DRIVE" and e.owner == rp.ownerUser,
+        "startEngine：按一次只記一筆拒絕，提示缺的是 DRIVE、寫出車主")
+    check(blocked(ST, true, {}) and blocked(ST, true, { vehicle = uv.id }), "startEngine：帶空參數或別台車的 id 照擋")
+    grant(MVM.SHAREABLE_MASK - MVM.ACTIONS.DRIVE)
+    check(blocked(MB, true), "startEngine：有其他全部權限、沒有 DRIVE 的成員擋")
+    grant(MVM.ACTIONS.DRIVE)
+    check(runs(MB, pv, true) and runs(MB, pv, false) and runs(OW, pv, true) and runs(OW, pv, false),
+        "startEngine：有 DRIVE 的成員與車主照原版跑一次，鑰匙值原樣交給原版")
+    rp.grants, rp.publicBits = {}, MVM.ACTIONS.DRIVE
+    local pub = runs(ST, pv, true)
+    rp.publicBits = nil
+    check(pub and blocked(ST, true), "startEngine：公開駕駛時任何人可發動，收回後立刻擋")
+    OW.x, OW.z = OW.x + 50, 2
+    local far = runs(OW, pv, true)
+    OW.x, OW.z = OW.x - 50, 0
+    check(far, "startEngine：不量距離與樓層（目標就是他坐的車）")
+    check(runs(ST, uv, true) and runs(ST, uv, false), "startEngine：沒綁定的車照原版")
+    rp.lock = "RENT"
+    local lk = blocked(OW, true) and denied(L, "RENT_LOCKED")
+    rp.lock = nil
+    check(lk, "startEngine：租用鎖定時車主也發動不了")
+    local AD = player("fadm", 1, 1)
+    AD.admin = true
+    local a0 = blocked(AD, true)
+    O.setOverride(AD, true)
+    local function bypasses(f) -- 跑 f 期間寫了幾筆 ADMIN_BYPASS
+        local from, c = #logLines, 0
+        f()
+        for i = from + 1, #logLines do if logLines[i]:find("ADMIN_BYPASS", 1, true) then c = c + 1 end end
+        return c
+    end
+    local function byW(times) -- 越權中的管理員按 W：每次都發動，回記了幾筆
+        local all = true
+        local c = bypasses(function() for _ = 1, times or 1 do all = runs(AD, pv, true) and all end end)
+        return all and c
+    end
+    local function byN(vkey) -- 按 N（虛擬鑰匙開或關）
+        SB.VirtualKey = vkey
+        pv.seats[0], pv.starts, AD.vehicle = AD, 0, pv
+        local c = bypasses(function()
+            intent(AD, "ISStartVehicleEngine", pv)
+            stage(A("ISStartVehicleEngine", { character = AD }), "complete")
+        end)
+        pv.seats[0], AD.vehicle, SB.VirtualKey = nil, nil, true
+        return pv.starts == 1 and c
+    end
+    check(a0 and byW() == 1 and byW(2) == 2 and byN(true) == 1 and byN(false) == 1,
+        "startEngine：管理員沒開越權照擋；開了，按 W 與按 N（虛擬鑰匙開或關）都放行、每按一次記一筆 ADMIN_BYPASS")
+    pv.starts, pv.seats[0], pv.starting = 0, AD, true
+    local again = bypasses(function() pv:tryStartEngine(false) end) == 0 and pv.starts == 1
+    for key in pairs(O.R.denyAgg) do O.R.denyAgg[key] = nil end
+    pv.starts, pv.seats[0] = 0, ST
+    pv:tryStartEngine(true)
+    pv.seats[0], pv.starting = nil, nil
+    check(again and pv.starts == 0 and not denied(L), "startEngine：引擎已經在發動時再叫一次照判、不再記（別的 MOD 先發動、原版接著再叫）")
+    local coop = player("fow", 1, 1)
+    coop.num = 1
+    check((go(coop, pv, nil, true)) == 0, "startEngine：分割畫面第 2 位玩家與車主同名也擋") -- 沒有身分，同動作 adapter 不記拒絕
+    local n1, _, d1 = go(ST, pv, nil, true, 1)
+    check(n1 == 0 and not d1, "startEngine：乘客送的指令原版本來就不理，不記拒絕")
+    pv.starts = 0
+    pv:tryStartEngine(true)
+    check(pv.starts == 1, "沒有駕駛的車（自動駕駛召喚、推進器）發動照常")
+    for key in pairs(O.R.denyAgg) do O.R.denyAgg[key] = nil end
+    pv.seats[0], pv.starts = ST, 0
+    pv:tryStartEngine(true)
+    pv.seats[0] = nil
+    check(pv.starts == 0 and denied(L), "別的 MOD 直接發動、駕駛座上的人沒有 DRIVE：擋、記拒絕")
+    local realUse, realState = O.canUse, O.state
+    O.canUse = function() error("boom") end
+    pv.seats[0], pv.starts = OW, 0
+    local threw = not pcall(function() pv:tryStartEngine(true) end)
+    O.canUse = realUse
+    check(threw and pv.starts == 0, "判定出錯：不發動")
+    O.state = function() return nil end
+    pv:tryStartEngine(true)
+    O.state = realState
+    pv.seats[0] = nil
+    check(pv.starts == 1, "帳本還沒載入：照原版")
+    -- 重包：沒被換掉不疊包；被後載的 MOD 包住就再包一層，對方那層留著
+    local function reinstall()
+        BaseVehicle, __classmetatables = { class = "BaseVehicleClass" }, { BaseVehicleClass = { __index = VEHICLE_METHODS } }
+        G.install("recheck")
+        BaseVehicle, __classmetatables = nil, nil
+    end
+    local ours, theirs = VEHICLE_METHODS.tryStartEngine, 0
+    local function rewraps(f) -- 跑 f 期間 tryStartEngine 記了幾筆重包
+        local from, c = #logLines, 0
+        f()
+        for i = from + 1, #logLines do
+            if logLines[i]:find("ADAPTER_REWRAPPED", 1, true) and logLines[i]:find("tryStartEngine", 1, true) then c = c + 1 end
+        end
+        return c
+    end
+    check(rewraps(reinstall) == 0 and VEHICLE_METHODS.tryStartEngine == ours, "tryStartEngine：再裝一次不疊包、不記重包")
+    VEHICLE_METHODS.tryStartEngine = function(...) theirs = theirs + 1; return ours(...) end
+    check(rewraps(reinstall) == 1 and rewraps(reinstall) == 0, "tryStartEngine：被換掉後重包記一筆，之後沒再被換就不記")
+    local r1, r2 = runs(OW, pv, true), blocked(ST, true)
+    check(r1 and r2 and theirs == 1, "tryStartEngine：被別的 MOD 包住後重包，對方那層留著，拒絕時不會走到")
+    check(byW(2) == 2 and byN(true) == 1 and byN(false) == 1, "tryStartEngine：重包後有兩層，越權每按一次仍只記一筆")
+    -- 兩層之間對方的 MOD 收回分享：裡面那層拒絕照記；改靠越權放行時也要記
+    VEHICLE_METHODS.tryStartEngine = function(...) rp.grants = {}; return ours(...) end
+    reinstall()
+    grant(MVM.ACTIONS.DRIVE)
+    local n2, _, d2 = go(MB, pv, nil, true)
+    rp.grants = { { user = "fadm", bits = MVM.ACTIONS.DRIVE } }
+    check(n2 == 0 and d2 and byW() == 1, "tryStartEngine：發動途中失去分享，裡面那層擋下照記拒絕，改靠越權放行照記越權")
+    rp.grants = {}
+    local fail = false
+    VEHICLE_METHODS.tryStartEngine = function(v, k)
+        if fail then error("theirs", 0) end
+        v.started, v.starts = k, v.starts + 1
+    end
+    check(byN(true) == 1 and byN(false) == 1, "tryStartEngine：被整個換掉、還沒重包的期間，按 N 的越權照樣有記錄")
+    reinstall()
+    pv.seats[0], fail = AD, true
+    local ok2, err2 = pcall(function() pv:tryStartEngine(true) end)
+    pv.seats[0], fail = nil, false
+    check(not ok2 and err2 == "theirs" and byW() == 1, "tryStartEngine：發動時丟錯原樣往外丟，下一次按 W 仍記一筆")
+    O.setOverride(AD, false)
+    VEHICLE_METHODS.tryStartEngine = ours
 end)();
 
 -- Project RV Interior：目標是送指令的人所在或身旁的車，加上指令指定的車（上面的通用列只測指定的車）

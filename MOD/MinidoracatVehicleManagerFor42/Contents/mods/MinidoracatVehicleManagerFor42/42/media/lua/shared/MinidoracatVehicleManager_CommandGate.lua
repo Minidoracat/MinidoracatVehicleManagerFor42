@@ -242,6 +242,7 @@ local RULES = {
             local v = p:getVehicle()
             return v and { { vehicle = v, action = "CARGO" } } or nil
         end,
+        -- :10-26 startEngine（按前進鍵發動）不列規則：沒有參數可以消掉，改在它呼叫的 tryStartEngine 判定（MVM.Guards.wrapStart）
     },
     -- tsarslib common/media/lua/server/CommonTemplates/CommonCommands.lua
     commonlib = {

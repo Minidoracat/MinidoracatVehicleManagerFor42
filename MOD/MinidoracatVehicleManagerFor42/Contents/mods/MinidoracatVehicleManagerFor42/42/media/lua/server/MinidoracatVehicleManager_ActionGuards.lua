@@ -9,6 +9,7 @@
 --   7. Project RV Interior 的車內房間（要 CARGO）：單人掛它的 preEnter 擋進入（多人的進入由指令防火牆判）；
 --      多人伺服器掛 postEnter 記下綁定車的房間，watchdog 把房間裡沒有權限的人請出去（室內巡查）
 --   8. Trucksmith 的遠距搬運（包 Trucksmith.FarMove.resolve）：沒綁定的車也套原版的安全屋搜刮規則
+--   9. 發動引擎（包 BaseVehicle 方法表的 tryStartEngine）：駕駛座上的人要有 DRIVE
 -- 未受保護的車（無紀錄）一律照原版走，不要求 intent。
 if isClient() then return end
 require "MinidoracatVehicleManager_API"
@@ -214,14 +215,26 @@ local function joypadTrunk(a)
     return v
 end
 
+-- 跑 f（發動 v）。外層剛以越權放行、記過 ADMIN_BYPASS 時（按 N 的 adapter、重包後的外層），裡面的 G.mayStart 照判、照記拒絕，
+-- 只是不替這台車再寫一筆越權
+local function startCar(v, reason, f, ...)
+    if reason ~= "ADMIN" then return f(...) end
+    local outer = R.starting
+    R.starting = v
+    local ok, r, trace = pcall(f, ...)
+    R.starting = outer
+    if not ok then error(r, trace or 0) end -- Kahlua 的第二個參數是 stack trace（BaseLib.java:248-260）
+    return r
+end
+
 local SPECIAL = {
     ISStartVehicleEngine = { complete = function(a, orig)
         local v = a.character:getVehicle()
         if virtualKey(a) and v and v:isDriver(a.character) then
-            v:tryStartEngine(true) -- ACL DRIVE 取代實體鑰匙（BaseVehicle.java:7611-7637）
+            startCar(v, a._mvmReason, v.tryStartEngine, v, true) -- ACL DRIVE 取代實體鑰匙（BaseVehicle.java:7611-7637）
             return true
         end
-        return orig(a)
+        return startCar(v, a._mvmReason, orig, a)
     end },
     ISUnlockVehicleDoor = {
         -- 單機的解鎖在 start（ISUnlockVehicleDoor.lua:26-35，沒鑰匙就 forceStop、complete 不跑）；多人伺服器不呼叫 start。
@@ -347,11 +360,47 @@ function G.install(reason)
             end
         end
     end
+    G.wrapStart()
     G.wrapAutoDrive()
     G.wrapSummon()
     G.wrapFarMove()
     G.hookRV()
     if reason ~= "recheck" then MVM.log("action guards installed (" .. tostring(reason) .. ")") end
+end
+
+-- ------------------------------------------------------------------ 發動 ---
+-- 按前進鍵發動不經過 timed action（CarController.java:329-345 送 vehicle.startEngine，VehicleCommands.lua:10-26 呼叫
+-- tryStartEngine），指令也沒有參數可以讓指令防火牆消掉，所以在方法表判定（方法表同 O.installRemoveHook）；別的 MOD 直接發動
+-- 也經過這裡。沒有駕駛（自動駕駛召喚、推進器、拖車發電機）、沒綁定、帳本還沒載入都照原版；判定出錯會往外丟，引擎不會發動。
+-- 按一次只記一筆：外層記過越權就 silent（startCar）；已經在發動時再叫一次（別的 MOD 先發動、原版接著再叫）只問，
+-- 引擎正常時那一次沒有作用（BaseVehicle.java:7595-7596）
+function G.mayStart(v)
+    local driver = v:getDriver()
+    if driver == nil then return true end
+    local ok, reason, rec = O.canUse(driver, v, "DRIVE", { op = "tryStartEngine", silent = R.starting == v, query = v:isEngineStarted() })
+    if ok or rec == nil then return true, reason end
+    enforce(driver, "tryStartEngine", reason, rec.oid, "DRIVE", v)
+    return false
+end
+
+function G.wrapStart()
+    local methods = __classmetatables and BaseVehicle and BaseVehicle.class and __classmetatables[BaseVehicle.class]
+    methods = methods and methods.__index
+    local cur = methods and methods.tryStartEngine
+    if cur == nil then
+        if not R.noStart then MVM.log("engine start guard NOT installed: BaseVehicle method table not found") end
+        R.noStart = true
+        return
+    end
+    if R.marks[cur] then return end
+    local w = function(vehicle, ...)
+        local ok, reason = MVM.Guards.mayStart(vehicle)
+        if ok then return startCar(vehicle, reason, cur, vehicle, ...) end
+    end
+    R.marks[w] = true
+    if R.wrapped.tryStartEngine then O.audit("WARN", "ADAPTER_REWRAPPED", { reason = "tryStartEngine" }) end
+    R.wrapped.tryStartEngine = true
+    methods.tryStartEngine = w
 end
 
 -- ------------------------------------------------------------------ AutoDrive ---
