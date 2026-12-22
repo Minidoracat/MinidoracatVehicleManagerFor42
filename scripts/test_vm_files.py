@@ -313,6 +313,53 @@ class Continued(unittest.TestCase):
         self.assertIn('notices/0061.txt.restore.txt', printed.getvalue())
         self.assertEqual(sorted(p.name for p in out.rglob('*')), ['positions.txt'])
 
+    def test_per_world_journals(self):
+        # 新版每個世界一份 positions-<帳本 id>.txt：原樣帶走，共用的 positions.txt 規則不變
+        own = self.new / 'positions-L.txt'
+        world2 = self.new / 'positions-M.txt'
+        own.write_bytes(b'ledger\tL\na\t5\t5\t0\t40\n')
+        world2.write_bytes(b'ledger\tM\nz\t5\t5\t0\t40\n')
+        (self.new / 'positions-L.txt.restore.txt').write_bytes(b'x\n')
+        before = self.snapshot()
+        out = self.out()
+        vm.inspect(self.cache, 'srv', out, continued=True)
+        self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()},
+                         {'positions.txt': self.new_pos, own.name: own.read_bytes(), world2.name: world2.read_bytes()})
+        self.assertEqual(self.snapshot(), before)
+        # 現在的世界是 M：共用檔屬於 L 不擋；M 還沒有自己的檔就照舊停下
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "M", "vehicles": []}')
+        vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        # 新根共用檔沒有表頭：借來的表頭不能證明那些列屬於 L
+        shared = (self.new / 'positions.txt').read_bytes()
+        (self.new / 'positions.txt').write_bytes(b'b\t4\t4\t0\t30\n')
+        for merge in (False, True):
+            with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+                vm.inspect(self.cache, 'srv', self.out(), merge, continued=True)
+        (self.new / 'positions.txt').write_bytes(shared)
+        # 只認核對過的位置檔：ledgerId 指到別處的檔不算
+        (self.new.parent / 'positions-x.txt').write_bytes(b'x')
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "/../../positions-x", "vehicles": []}')
+        with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        (self.new / 'vehicles.json').write_bytes(b'{"ledgerId": "M", "vehicles": []}')
+        world2.unlink()
+        with self.assertRaisesRegex(ValueError, 'vehicles.json'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+        for bad, why in ((b'ledger\tM\na\t5\t5\t0\t40\n', 'file name'), (b'ledger\tL\na\t5\t5\t0\t4', 'unfinished write'),
+                         (b'', 'empty file'), (b'a\t5\t5\t0\t40\n', 'file name')):
+            own.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, r'positions-L\.txt: .*' + why):
+                vm.inspect(self.cache, 'srv', self.out(), True, continued=True)
+        own.write_bytes(b'ledger\tL\na\t5\t5\t0\t40\n')
+        (self.old / own.name).write_bytes(b'ledger\tL\na\t6\t6\t0\t50\n')
+        with self.assertRaisesRegex(ValueError, r'positions-L\.txt: conflict'):
+            vm.inspect(self.cache, 'srv', self.out(), True, continued=True)
+        (self.old / own.name).unlink()
+        own.unlink()
+        (self.new / 'positions-L.txt.pending.txt').write_bytes(b'snapshot\t-1\nledger\tL\n!complete\n')
+        with self.assertRaisesRegex(ValueError, r'positions-L\.txt: unfinished write'):
+            vm.inspect(self.cache, 'srv', self.out(), continued=True)
+
 
 if __name__ == '__main__':
     unittest.main()
