@@ -250,10 +250,10 @@ Edited right on the Admin tab's "Server settings" page; these are the same setti
 [h3]Upgrading to 42.23 (server owners)[/h3]
 This version needs PZ 42.23.0. The mod's server data moves from Zomboid/Lua/MinidoracatVehicleManager/ to Zomboid/mod_storage/minidoracatvehiclemanagerfor42/MinidoracatVehicleManager/. It reads the new location first, falls back to the old one, and only writes the new one.
 [olist]
-[*] [b]Stop and back up first[/b]: stop the server normally and back up the world and this server's folder in both locations (and Economy's data if installed).
+[*] [b]Stop and back up first[/b]: stop the server normally and back up the world and this server's folder in both locations (and Economy's data).
 [*] [b]Update and start[/b]: usually nothing has to be moved. Vehicle positions, owner history and paid slot settings carry over, and old files stay unchanged. Keep players out on the first start and check the log has no Position journal stopped; with Economy installed, also check both slot plans show ok. Then open the server.
-[*] [b]Use the tools only if the log says Position journal stopped[/b]: stop the server, get the tools linked in the recovery section below and follow "Where data is stored" in the README. Only vehicle positions are not being recorded meanwhile.
-[*] [b]Paid slot settings[/b]: the old location's files are used until the new location has its own. In-game changes are saved to the new one. To edit by hand, copy paid-slots.json and guard-slots.json to the new location and edit those. If you delete them later, the old prices come back.
+[*] [b]Use the tools only if the log says Position journal stopped[/b]: stop the server, get the tools linked in the recovery section below and follow "Where data is stored" in the README. Only vehicle positions stop being recorded.
+[*] [b]Paid slot settings[/b]: the old location's files are used until the new location has its own. In-game changes go there. To edit paid-slots.json or guard-slots.json by hand, copy that file over only if the new location lacks it, then edit the new copy. Never overwrite or delete a new file, or old prices return.
 [/olist]
 [b]Wiping the world but keeping the server name[/b]: vehicle positions are stored per world, so there is nothing to do for them. Owner history (the notices folder) and paid slot settings are still shared by worlds with the same server name. To start clean, stop the server, move this server's folder out of both locations, then put back the slot settings you want to keep.
 [h3]Recovering vehicle claims without logging in (dedicated servers)[/h3]

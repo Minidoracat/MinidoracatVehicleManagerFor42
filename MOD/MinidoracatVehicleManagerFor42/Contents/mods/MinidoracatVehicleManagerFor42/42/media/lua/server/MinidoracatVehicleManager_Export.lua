@@ -286,16 +286,14 @@ local function sharedJournal(header)
     local main, unread = F.read(path)
     if unread == "unreadable" then return nil end
     local first = main and F.lines(main)()
-    local latest, problem, text, why
-    if first and first:match("^ledger\t[%w%-]+$") and header:sub(1, #first) ~= first then
-        problem = "ledger mismatch" -- 表頭已確定不是本世界（也不是寫到一半的本世界），不必等它的副本讀得到
-    else
-        text, why = F.peek(path, parse)
-        if why == "unreadable" then return nil end
-        if why == "missing" then return {} end
-        text = text or main -- 副本接不上時，主檔本身完整就照用
-        if text then latest, problem = parse(text) end
-    end
+    local foreign = first and first:match("^ledger\t[%w%-]+$") and header:sub(1, #first) ~= first
+    local text, why = F.peek(path, parse)
+    -- 表頭已確定不是本世界（也不是寫到一半的本世界）：副本讀得到就照樣看，讀不到不必等
+    if why == "unreadable" and not foreign then return nil end
+    if why == "missing" then return {} end
+    text = text or main -- 副本接不上時，主檔本身完整就照用
+    local latest, problem
+    if text then latest, problem = parse(text) end
     if not latest then
         MVM.log("Shared position journal not used (" .. (problem or why or "invalid data") .. "); left unchanged: " .. sharedWhere())
     elseif why and why ~= "recovered" then
@@ -320,7 +318,7 @@ function X.applyJournal()
     local st, path = O.state(), journalPath()
     local header = "ledger\t" .. st.ledgerId
     local own, text = F.load(path, function(raw) return parseJournal(raw, header) end)
-    if not own and F.unstarted(path) then own, text = {}, nil end
+    if text == "incomplete backup" and F.unstarted(path) then own, text = {}, nil end
     X.shared = X.shared or sharedJournal(header)
     -- 其中一份讀不了時仍先補回另一份的位置；兩份都讀得了才寫檔。
     local latest = own or {}

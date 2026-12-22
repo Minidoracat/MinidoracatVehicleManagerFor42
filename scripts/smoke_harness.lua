@@ -3815,7 +3815,7 @@ for _, restore in ipairs({ false, true }) do
     cold(A); X.tick()
     check(x(A) == 800, "來回切換後再當機，補回自己檔裡較新的位置，不被共用檔舊列蓋回")
     -- 讀不到：本世界的要等，確定是別的世界的不必等
-    for _, k in ipairs(restore and parts or { parts[1], parts[2] }) do
+    for i, k in ipairs(restore and parts or { parts[1], parts[2] }) do
         D.disk[A.own], D.disk[A.own .. ".pending.txt"], D.locked = nil, nil, k
         cold(A); note(A, 900)
         local waited = not X.journalApplied and read(A.own) == nil and GOS.said("stopped (unreadable)") and GOS.said("or Zomboid/Lua/" .. shared)
@@ -3824,9 +3824,9 @@ for _, restore in ipairs({ false, true }) do
         check(waited and x(A) == 700 and read(A.own) ~= nil and bytes() == before, "共用檔讀不到不是沒有檔：等讀得到才接手 " .. k:match("[^/]+$"))
         if k ~= shared then
             D.locked = k
-            local there = (restore and 80 or 50) + #k
+            local there = (restore and 80 or 50) + i
             cold(B); note(B, there)
-            local wrote = read(B.own):find(B.oid .. "\t" .. there, 1, true)
+            local wrote = X.journalApplied and read(B.own):find(B.oid .. "\t" .. there, 1, true)
             D.locked = nil
             cold(B); X.tick()
             check(wrote and x(B) == there, "已確定是別的世界的檔，它的副本讀不到不擋本世界 " .. k:match("[^/]+$"))
@@ -3843,13 +3843,14 @@ cold(A); X.tick()
 local back = x(A)
 note(A, 730); nowMs = nowMs + 11000; X.tick()
 check(back == 720 and x(A) == 730 and not X.journalApplied and read(A.own) == ownText, "自己的檔不能寫時，仍補回共用檔較新的位置一次")
--- 0.20.1 寫整份快照時當機：主檔不在、只寫出半個表頭、還是上一份原文。兩個根都驗，另一個根不能多出檔
+-- 0.20.1 寫整份快照時當機：主檔不在、只寫出半個表頭、還是上一份原文。兩個根都驗，另一個根不能多出檔。
+-- 原文是別的世界的、快照是本世界的（人工拼出來的），0.20.1 也補得回
 for _, root in ipairs({ D.disk, files }) do
     local old, new = A.header .. "\n" .. row(A, 600), A.header .. "\n" .. row(A, 700, 5)
-    for _, v in ipairs({ { nil, "" }, { A.header:sub(1, 12), "" }, { old, old }, { new:sub(1, -5), old } }) do
+    for _, v in ipairs({ { nil, "" }, { A.header:sub(1, 12), "" }, { old, old }, { new:sub(1, -5), old }, { B.header, B.header } }) do
         D.disk = {}
         local at = root == files and files or D.disk
-        at[shared] = v[1] and { v[1] .. (v[1] == old and "\n" or "") } or nil
+        at[shared] = v[1] and { v[1] .. (v[1] == v[2] and "\n" or "") } or nil
         at[parts[2]] = { "snapshot\t" .. (v[2] == "" and -1 or #v[2]) .. "\n" .. v[2] .. new .. "\n!complete\n" }
         local other = root == files and D.disk or files
         local before = bytes()
