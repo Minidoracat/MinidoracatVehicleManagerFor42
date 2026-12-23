@@ -255,7 +255,8 @@ function getServerOptions()
         getOption = function(_, k) if serverOpts[k] ~= nil then return tostring(serverOpts[k]) end return nil end }
 end
 Capability = { ManipulateVehicle = "ManipulateVehicle" }
-function checkPermissions(p, cap) return p.admin == true and cap == "ManipulateVehicle" end
+-- 和角色（p.admin，getRole 讀它）是兩份資料，p.otherSource 讓兩邊不一致。本 MOD 判斷管理員只看角色
+function checkPermissions(p, cap) return p.otherSource == true or p.admin == true and cap == "ManipulateVehicle" end
 
 -- 陣營
 local factions = {}
@@ -278,6 +279,7 @@ local function player(name, x, y, opts)
         onlineId = #online * 4 }
     function p:isAnimal() return self.animal == true end
     function p:getUsername() return self.name end
+    function p:getRole() return { hasCapability = function(_, cap) return self.admin == true and cap == "ManipulateVehicle" end } end
     function p:getX() return self.x end
     function p:getY() return self.y end
     function p:getZ() return self.z end
@@ -1100,8 +1102,43 @@ do
 end
 check(cmd(B, "adminSetQuota", { usernames = { "bob" }, amount = 10 }).reason == "NOT_ADMIN", "非 admin 不能設 quota")
 check(cmd(ADM, "adminSetQuota", { usernames = { "bob" }, amount = 10 }).ok and O.quotaLimit("bob") == 10, "admin 設個人 quota")
+do -- 管理員只看角色
+    local saves = SBOX.saves
+    B.otherSource = true
+    local denied = O.isAdmin(B) == false
+    for command, args in pairs({ adminSetQuota = { usernames = { "bob" }, amount = 20 }, adminSetDefaultQuota = { amount = 9 },
+        adminSetReleaseDays = { amount = 9 }, adminRecover = { expectedOid = ack.oid, op = "RELEASE" },
+        adminDeleteVehicle = { expectedOid = ack.oid }, adminMigration = { op = "IMPORT" }, adminReleaseName = { username = "alice" },
+        adminPaidSlots = { op = "GET" }, adminSetGuardMode = { mode = MVM.GUARD.OFF }, adminSetGuardSlots = { amount = 9 },
+        adminSetGuardQuota = { usernames = { "bob" }, amount = 9 }, setAdminOverride = { enabled = true } }) do
+        local a = cmd(B, command, args)
+        if a.reason ~= "NOT_ADMIN" then denied = false; out("        " .. command .. " → " .. tostring(a.reason)) end
+        nowMs = nowMs + 60000 -- 不撞限流
+    end
+    local prev = lastOf(B, "adminSnapshot")
+    cmd(B, "adminList", {}, false)
+    local snap = lastOf(B, "adminSnapshot")
+    check(denied and snap ~= prev and snap.ok == false and snap.override == false and #snap.rows == 0 and #snap.players == 0
+        and O.R.overrides.bob == nil and O.canUse(B, car, "DRIVE") == false
+        and O.quotaLimit("bob") == 10 and SBOX.saves == saves and rec(ack.oid).recordState == "ACTIVE",
+        "角色沒有管理權限：每個管理指令與管理頁都拒絕，設定與紀錄不變")
+    B.otherSource = nil
+    local on = cmd(ADM, "setAdminOverride", { enabled = true })
+    ADM.otherSource = true
+    check(O.isAdmin(ADM) and O.canUse(ADM, car, "DRIVE"), "角色有管理權限：是管理員，越權照舊")
+    ADM.admin = false
+    check(not O.isAdmin(ADM) and O.canUse(ADM, car, "DRIVE") == false, "開著越權時被撤掉管理權限：越權跟著失效")
+    check(on.ok and cmd(ADM, "setAdminOverride", { enabled = true }, on.requestId).reason == "NOT_ADMIN",
+        "撤權後重送先前成功過的同一筆請求：拒絕，不回舊的成功")
+    ADM.admin, ADM.otherSource = true, nil
+    cmd(ADM, "setAdminOverride", { enabled = false })
+    local role = ADM.getRole
+    ADM.getRole = function() return nil end
+    check(O.isAdmin(ADM) == false, "讀不到角色：不當管理員")
+    ADM.getRole = role
+end
 serverMode = false
-check(O.isAdmin(ADM) == false, "SP 不把 checkPermissions 當 admin")
+check(O.isAdmin(ADM) == false, "單人沒有管理員")
 serverMode = true
 do
     local owner = rec(ack.oid).ownerUser
@@ -10633,6 +10670,10 @@ ok, why = API.startSummon(TR, car)
 check(ok == false and why == "IGUI_MVM_Protected" and AD.calls == 2, "只有 TRACK（和搭乘）的成員：拒絕、回綁車翻譯鍵，AutoDrive 沒被呼叫")
 ok, why = API.startSummon(ST, car)
 check(ok == false and why == "IGUI_MVM_Protected" and AD.calls == 2, "陌生人：拒絕")
+ST.otherSource = true
+ok, why = API.startSummon(ST, car)
+ST.otherSource = nil
+check(ok == false and why == "IGUI_MVM_Protected" and AD.calls == 2, "陌生人的角色沒有管理權限：不給管理員的提示")
 check(API.startSummon(ST, loose) == true and AD.calls == 3, "沒綁定的車：照 AutoDrive")
 ok, why = API.startSummon(nil, car)
 check(ok == false and why == "UI_AD_BadArgs" and AD.calls == 4, "缺玩家：交給 AutoDrive 自己拒絕")
@@ -10643,6 +10684,10 @@ r.lock = nil
 local AM = player("sadm", 1, 1, { admin = true })
 ok, why = API.startSummon(AM, car)
 check(ok == false and why == "IGUI_MVM_ProtectedAdmin" and AD.calls == 4, "沒開越權的管理員：拒絕，回提示開越權的翻譯鍵")
+AM.num = 1
+ok, why = API.startSummon(AM, car)
+AM.num = nil
+check(ok == false and why == "IGUI_MVM_Protected" and AD.calls == 4, "角色有管理權限、但不是主玩家：不當管理員，不給管理員的提示")
 local state = O.state
 O.state = function() return nil end -- 帳本還沒就緒（開機窗口）
 ok, why = API.startSummon(OW, car)
