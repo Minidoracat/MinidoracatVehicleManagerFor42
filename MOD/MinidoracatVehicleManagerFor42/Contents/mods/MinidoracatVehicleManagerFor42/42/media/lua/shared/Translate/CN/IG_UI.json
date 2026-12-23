@@ -435,7 +435,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 坐上了拖曳你「%1」那辆车的驾驶座，你的车已自动解除拖曳、留在原地",
     "IGUI_MVM_Notice_AdminDeleted": "管理员删除了你的「%1」，绑定已结束，名额已释放。",
     "IGUI_MVM_Notice_AdminReleased": "管理员解除了你的「%1」的绑定，名额已释放。",
-    "IGUI_MVM_WhatsNew": "沿用原服务器用户名，A 和 a 不同。你的车和共享设置都保留。",
+    "IGUI_MVM_WhatsNew": "没带钥匙也能启动自己绑定的车：按前进键，或用车辆圆环菜单。",
     "IGUI_MVM_FactionPaused_Title": "阵营「%1」换了领袖",
     "IGUI_MVM_FactionPaused_TitleOther": "阵营「%1」的分享已暂停",
     "IGUI_MVM_FactionPaused_Count": "%1 辆车的阵营分享已暂停",

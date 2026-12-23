@@ -435,7 +435,7 @@
     "IGUI_MVM_Notice_TowDetached": "%2 got in the driver's seat of the vehicle towing your %1, so it was unhitched.",
     "IGUI_MVM_Notice_AdminDeleted": "An admin deleted your %1. Its claim has ended and the slot is free again.",
     "IGUI_MVM_Notice_AdminReleased": "An admin unclaimed your %1. The slot is free again.",
-    "IGUI_MVM_WhatsNew": "Use the same server login, including case, to keep your vehicles and shares.",
+    "IGUI_MVM_WhatsNew": "No key needed to start your claimed vehicles: press Forward or use the vehicle radial menu.",
     "IGUI_MVM_FactionPaused_Title": "Faction %1 changed leader",
     "IGUI_MVM_FactionPaused_TitleOther": "Faction %1: sharing paused",
     "IGUI_MVM_FactionPaused_Count": "Faction sharing paused for vehicles: %1",
