@@ -1,20 +1,16 @@
-[h1]Minidoracat Vehicle Manager for B42 42.23.0-0.20.3[/h1]
+[h1]Minidoracat Vehicle Manager for B42 42.23.0-0.20.4[/h1]
 [i]2026-12-23[/i]
 
 [b]English summary[/b]
 [list]
-[*] Claimed car positions no longer stop being recorded after wiping the world under the same server name, or after loading the wrong save and switching back.
-[*] Each world now keeps its own positions, so the map and fleet list can find the last position again after a server crash.
-[*] Nothing has to be moved when updating. Owners and sharing permissions stay the same.
-[*] Server owners: external tools that read vehicle positions must switch to the new file for each world. See the README on GitHub.
-[/list]
-
-[h3]🔄 變更[/h3]
-[list]
-[*] [b]外部查車工具要改讀新的位置檔[/b]：每個世界各有自己的一份，舊的那份會留著但不再更新。只在遊戲裡使用的玩家不用做任何事。檔名見 GitHub 的 README「資料存在哪裡」。
+[*] No key on you? Owners and players with Drive can now start a claimed car by pressing Forward (W by default). Before, only the Start Engine key worked.
+[*] The vehicle radial menu now offers them Start Engine instead of the crossed-out key slot.
+[*] Works in singleplayer and multiplayer. Each start uses the battery once, the same as with a key.
+[*] Servers that turned off "Virtual key for owners" still require the key.
 [/list]
 
 [h3]🔧 修正[/h3]
 [list]
-[*] [b]清世界後沿用同一個伺服器名稱，或開錯存檔再換回來，車輛位置會停止記錄[/b]：之後伺服器當機，地圖和車隊清單可能指到車的舊位置。現在每個世界各存一份位置，互不影響，換回原本的世界也會接著記。升級不用搬檔，車主和分享權限不受影響。
+[*] [b]沒帶鑰匙時，按前進鍵（預設 W）或用車輛環狀選單，發動不了自己綁定的車[/b]：現在都能發動，和帶著鑰匙一樣只扣一次電瓶電量。車主和有「駕駛」權限的人都適用，單人、多人都可以。之前只有按發動鍵有效。
+[*] [b]沒帶鑰匙時，車輛環狀選單沒有「發動引擎」可以選[/b]：車主和有「駕駛」權限的人現在都看得到，原本打叉的「你需要鑰匙…」那格由它取代。
 [/list]
