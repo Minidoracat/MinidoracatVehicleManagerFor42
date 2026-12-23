@@ -93,7 +93,8 @@ local function seal(path)
     return ok and wrote and sealed(F.read(pending))
 end
 
-local function recover(path, text, staged, parse)
+-- readonly：只算出中斷前的內容，不寫主檔、備份與封存記號
+local function recover(path, text, staged, parse, readonly)
     local stop = staged:find("\n", 1, true)
     local mode, n = staged:sub(1, stop - 1):match("^(%a+)\t(%-?%d+)$")
     n = tonumber(n)
@@ -105,13 +106,15 @@ local function recover(path, text, staged, parse)
         -- 復原期間可能再次斷電。保留原追加候選，另存整本後才動主檔，不能跨根只補尾。
         local backup = path .. ".restore.txt"
         if #text < n then
-            target = F.read(backup)
+            local why
+            target, why = F.read(backup)
+            if why == "unreadable" then return nil, why end
             if not target or target:sub(n + 1) ~= "\n" .. body then return nil end
         else
             target = text:sub(1, n) .. "\n" .. body
         end
         if target:sub(1, #text) ~= text or not parse(target) then return nil end
-        if text ~= target then
+        if text ~= target and not readonly then
             if #text >= n and not F.write(backup, target) then return nil end
             if not F.write(path, target) then return nil end
         end
@@ -120,14 +123,15 @@ local function recover(path, text, staged, parse)
         target = body:sub(math.max(n, 0) + 1)
         local original = n == -1 and not text or n >= 0 and text == body:sub(1, n)
         if not original and not prefix(text, target) then return nil end
-        if not parse(target, n == -1) or (text ~= target and not F.write(path, target)) then return nil end
+        if not parse(target, n == -1) then return nil end
+        if text ~= target and not readonly and not F.write(path, target) then return nil end
     else
         return nil
     end
-    if seal(path) then return target end
+    if readonly or seal(path) then return target end
 end
 
-function F.resume(path, parse)
+local function resume(path, parse, readonly)
     local text, why = F.read(path)
     if why == "unreadable" then return nil, why end
     local staged, err = F.read(path .. ".pending.txt")
@@ -144,9 +148,23 @@ function F.resume(path, parse)
         if text and text:sub(-#REPLACEMENT) == REPLACEMENT then return nil, "invalid encoding" end
         return text, why
     end
-    local target = recover(path, text, staged, parse)
-    if not target then return nil, "recovery failed" end
+    local target, unread = recover(path, text, staged, parse, readonly)
+    if not target then return nil, unread or "recovery failed" end
     return target, "recovered"
+end
+
+function F.resume(path, parse) return resume(path, parse, false) end
+-- 內容同 resume，但一個檔都不寫：給不屬於自己的檔用
+function F.peek(path, parse) return resume(path, parse, true) end
+
+-- 第一次建檔剛開檔就中斷：兩根都沒有主檔，副本一個位元組都沒有。只有內容能從別處重建的檔可以據此重來。
+function F.unstarted(path)
+    local _, why = F.read(path)
+    if why ~= "missing" then return false end
+    local opened, r = pcall(reader, path .. ".pending.txt")
+    if not opened or not r then return false end
+    local ok, byte = pcall(r.read, r)
+    return pcall(r.close, r) and ok and byte == -1
 end
 
 function F.load(path, parse)
