@@ -461,7 +461,8 @@ BaseVehicle, __classmetatables = { class = "BaseVehicleClass" }, { BaseVehicleCl
 ISRemoveBurntVehicle = { complete = function(self) self.vehicle:permanentlyRemove(); return true end }
 ISBaseTimedAction = { derive = function(self, name) local c = setmetatable({ Type = name }, { __index = self }); c.__index = c; return c end,
     new = function(cls, chr) return setmetatable({ character = chr }, cls) end, perform = function() end,
-    create = function(self) self.action = LuaTimedActionNew.new(self, self.character) end, interruptWaitToStart = function() end, stop = function() end }
+    create = function(self) self.action = LuaTimedActionNew.new(self, self.character) end, interruptWaitToStart = function() end, stop = function() end,
+    begin = function(self) self:create(); self.character:StartAction(self.action) end }
 ISVehicleMenu = { FillMenuOutsideVehicle = function() end }
 HaloTextHelper = { addBadText = function() end, addGoodText = function() end }
 local clientSent = {}
@@ -8832,11 +8833,13 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         local env = setmetatable({ Vehicles = tires, isServer = function() return server end, Events = setmetatable({}, { __index = function(_, name)
             return { Add = function() added[name] = (added[name] or 0) + 1 end }
         end }) }, { __index = _G })
+        local begin = ISBaseTimedAction.begin
         assert(loadfile(MEDIA .. "/server/MinidoracatVehicleManager_ActionGuards.lua", "t", env))()
-        MVM.Guards = G
-        return tostring(tires.CheckOperate.Tire ~= tireOk) .. "/" .. added.OnTick .. "/" .. added.OnPlayerUpdate
+        local begins = ISBaseTimedAction.begin ~= begin
+        MVM.Guards, ISBaseTimedAction.begin = G, begin
+        return tostring(tires.CheckOperate.Tire ~= tireOk) .. "/" .. added.OnTick .. "/" .. added.OnPlayerUpdate .. "/" .. tostring(begins)
     end
-    check(load(false) == "true/2/1" and load(true) == "false/1/0", "單機一載入就包輪胎檢查、掛補發動的檢查；伺服器都不掛")
+    check(load(false) == "true/2/1/true" and load(true) == "false/1/0/false", "單機一載入就包輪胎檢查與動作開始、掛補發動的檢查；伺服器都不掛")
     BaseVehicle, __classmetatables = { class = "BaseVehicleClass" }, { BaseVehicleClass = { __index = VEHICLE_METHODS } }
     G.install("recheck")
     BaseVehicle, __classmetatables = nil, nil
@@ -8850,15 +8853,21 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     check(fair and tire(v, "ok") == true, "輪胎檢查：照原版回答，沒有駕駛也不出錯")
     v.seats[0] = ST
     -- 遊戲的計時動作（IsoGameCharacter.java:9192-9225、5484-5495）：每幀問排在第一個的還有沒有效；busy＝放進去過幾次、bar＝進度條被歸零幾次
-    local stack, busy, bar, down, cruise, aim, trigger, pad, began = {}, 0, 0, false, false, false, false, -1, false
+    local stack, busy, bar, down, shift, cruise, aim, trigger, pad, began = {}, 0, 0, false, false, false, false, false, -1, false
+    local keyboard = true
     local actions = { isEmpty = function() return #stack == 0 end, get = function(_, i) return stack[i + 1] end,
         push = function(_, act) stack[#stack + 1] = act; busy = busy + 1 end,
         removeElement = function(_, act) for i, a in ipairs(stack) do if a == act then return table.remove(stack, i) end end end }
     function ST:getCharacterActions() return actions end
+    function ST:StartAction(act) -- IsoGameCharacter.java:5471-5477
+        stack = { act }
+        if act:getTable():isValid() then act:getTable():waitToStart() end
+    end
+    function v:isKeyboardControlled() return keyboard end
     function ST:getJoypadBind() return pad end
     function ST:isAiming() return aim end
     function v:isRegulator() return cruise end
-    isKeyDown = function(key) return key == "Forward" and down end
+    isKeyDown = function(key) return key == "Forward" and down or key == "CruiseControl" and shift end
     isJoypadRTPressed = function(id) assert(id ~= -1, "-1 會問到任何一支手把"); return trigger end
     LuaTimedActionNew = { new = function(t) return { _cls = "LuaTimedActionNew", getTable = function() return t end } end }
     local function step()
@@ -8867,23 +8876,32 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         local valid = act:getTable():isValid()
         if valid and not act.started then act.started = act:getTable():waitToStart() == false end
         began = act.started == true
-        if not valid then actions:removeElement(act); bar = bar + 1 end
+        if not valid then
+            if act.started then act:getTable():stop() end
+            actions:removeElement(act)
+            bar = bar + 1
+        end
     end
     local function cancel() -- 開槍會清掉整個佇列
         local act = stack[1]
         if act == nil then return end
-        if act.started then act:getTable():stop() else act:getTable():interruptWaitToStart() end
-        stack = {}
+        local method = act:getTable()[act.started and "stop" or "interruptWaitToStart"]
+        if method then method(act:getTable()) end -- Java 用 pcall 叫，沒有這個方法就算了
+        stack, bar = {}, bar + 1
     end
     local function frame(t) -- 控制器用上一幀讀到的油門試發動的那一幀；回 引擎狀態/12V/失敗聲次數/圖示還在不在
         say, state, charge, broken, starts, fails = t.say, "Idle", t.charge or 1, t.broken == true, 0, 0
         busy, bar, down, trigger, cruise, aim, began = 0, 0, t.w ~= false and pad == -1, t.w ~= false and pad ~= -1, false, false, false
+        shift = t.shift == true
         G.keylessWatch(ST) -- 上一幀
         step()
         G.keylessTick()
-        down, trigger, cruise, aim = t.hold == true, false, t.cruise == true, t.aim == true
+        down, trigger, shift, cruise, aim = t.hold == true, false, false, t.cruise == true, t.aim == true
+        if t.aim then G.keylessWatch(ST); step(); G.keylessTick() end -- 舉著槍時控制器不再讀按鍵：放開 W 之後的每一幀都還可能試
         G.keylessWatch(ST)
-        if t.w ~= false or t.cruise or t.aim then java(v, t.key or false) end
+        if t.begin then t.begin:begin() end -- 按 X 拉槍機、按 E 下車（IsoPlayer.java:2331-2333）
+        cruise = cruise or t.shift == true -- 放開定速鍵那一幀，控制器才把定速巡航打開
+        if t.w ~= false or t.cruise or t.shift then java(v, t.key or false) end
         for _ = 1, t.tire == false and 0 or 4 do tire(v, "ok") end
         if t.cancel then cancel() end
         if t.step ~= false then step() end
@@ -8906,14 +8924,26 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         check(once == ok and say == "radio line" and left == 0 and busy == 2 and bar == 0 and not began, "單機按 W：沒問輪胎又有台詞也發動、只扣一次電；放的動作問完就收掉、沒有開始、進度條不動")
         check(frame({ tire = false, radio = true, hold = true }) == ok and frame({ tire = false, radio = true, n = true }) == ok
             and frame({ tire = false, radio = true, cancel = true }) == ok, "單機按 W：沒問輪胎又有台詞時，按著不放、同一幀按 N、同一幀開槍清掉佇列，都只發動一次")
-        check(frame({ tire = false, radio = true, w = false, cruise = true }) == ok
-            and frame({ tire = false, radio = true, w = false, aim = true }) == ok, "單機：定速巡航、舉槍前踩著的油門讓原版試發動時也看得到")
+        check(frame({ tire = false, radio = true, w = false, cruise = true }) == ok and frame({ tire = false, radio = true, w = false, shift = true }) == ok
+            and frame({ tire = false, radio = true, aim = true }) == ok, "單機：定速巡航、按定速鍵重新打開、舉槍前踩著的油門讓原版試發動時也看得到")
         pad = 0
         local rt = frame(gap)
         pad = -1
         check(rt == ok, "單機手把：扳機放開的那一幀才試發動也看得到")
         local _, waiting, stuck = frame({ tire = false, step = false })
         check(waiting == 1 and stuck == 0 and starts == 1, "單機：那一幀沒問到動作，OnTick 會把放的動作收掉")
+        local rack = ISBaseTimedAction:derive("ISRackFirearm")
+        function rack:isValid() return true end
+        function rack:waitToStart() return false end
+        ISBaseTimedAction.begin = G.keylessBegin
+        local first = rack:new(ST)
+        local racked = frame({ tire = false, radio = true, begin = first })
+        check(racked == ok and stack[1] == first.action and first.action.started, "單機按 W：同一幀才開始的動作（按 X 拉槍機）清掉放的那個，也看得到；動作照常進行")
+        v.seats[0], stack = nil, {}
+        local walker = rack:new(ST)
+        walker:begin()
+        check(stack[1] == walker.action and rawget(walker, "isValid") == nil, "單機：不在駕駛座上的人做的動作不包")
+        v.seats[0], stack = ST, {}
         local lowKey = frame({ tire = false, radio = true, charge = 0.08, key = true })
         check(frame({ tire = false, radio = true, charge = 0.08 }) == lowKey and frame({ tire = false, radio = true, broken = true }) == "Failed/1.000/1/false",
             "單機按 W：沒問輪胎時，12V 沒電、引擎壞掉也和帶著鑰匙一樣")
@@ -8931,6 +8961,30 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         check(busyNow == ok and asked == 2 and busy == 0 and stack[1] == reload.action and #stack == 1 and reload.action.started and frame(gap) == ok and reload.isValid == wrapped,
             "單機按 W：裝填中也發動；裝填照常進行，不多放動作、不疊包")
         check(frame({ tire = false, radio = true, cancel = true }) == ok and stops == 1, "單機按 W：裝填被同一幀開槍取消也發動，原本的收尾照做")
+        -- 看圖示時出錯（別的 MOD 包壞了發動、帳本查詢失敗）：玩家的動作、車子能不能開照原本的回答，只記 log
+        local canUse, log, logged = MVM.Own.canUse, MVM.log, 0
+        MVM.Own.canUse, MVM.log = function() error("boom") end, function(m) logged = logged + (m:find("keyless start check failed", 1, true) and 1 or 0) end
+        reload.action.started, stack, say, state = true, { reload.action }, nil, "Idle"
+        G.keylessStart(ST) -- 清掉上一次的圖示紀錄
+        say, bar = ICON, 0
+        step()
+        local kept = #stack == 1 and bar == 0
+        say = nil
+        G.keylessStart(ST)
+        say = ICON
+        cancel()
+        local cleaned = stops == 2
+        say = nil
+        G.keylessStart(ST)
+        say = ICON
+        local drives = tire(v, "ok")
+        MVM.Own.canUse, MVM.log, say = canUse, log, nil
+        G.keylessStart(ST)
+        check(kept and cleaned and drives and logged == 3, "單機：看圖示出錯時，裝填照常進行、照常收尾，車子照樣能開，只記 log")
+        local bare = { isValid = function() return true end } -- 不是從 ISBaseTimedAction 來的動作，沒有收尾的方法
+        stack = { LuaTimedActionNew.new(bare) }
+        G.keylessWatch(ST)
+        check(bare.MVM_keylessLook and bare.stop == nil and bare.interruptWaitToStart == nil, "單機：動作沒有的方法不補一個會出錯的")
         stack, answer = { reload.action }, false
         frame({ w = false, tire = false })
         check(bar == 1 and #stack == 0 and starts == 0, "單機：裝填自己說無效時照原版移除")
@@ -8940,10 +8994,18 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         stack = {}
         frame({ w = false })
         local parked = busy
-        state, down = "Starting", true
+        frame({ w = false, aim = true })
+        parked = parked + busy
+        state, down, aim = "Starting", true, false
         G.keylessWatch(ST)
-        state = "Idle"
-        check(parked == 0 and busy == 0, "單機：沒踩油門、引擎已在發動時不放動作（別的 MOD 看不到多出來的動作）")
+        parked = parked + busy
+        state, down = "Idle", false
+        G.keylessWatch(ST)
+        step()
+        busy, down, keyboard = 0, true, false
+        G.keylessWatch(ST) -- 分割畫面：第一位按 W，第二位坐在另一台車上
+        keyboard = true
+        check(parked == 0 and busy == 0, "單機：沒踩油門只舉槍、引擎已在發動、別的玩家在按 W 時不放動作（別的 MOD 看不到多出來的動作）")
         down = false
         G.keylessWatch(ST)
         step()
