@@ -191,7 +191,7 @@ function GOS.store:reader(path)
         self.opens = self.opens + 1
         if self.opens > 1 then
             if not self.half then return nil end
-            r.read = function() end
+            r[self.half] = function() end
         end
     end
     if r and self.interrupt == path then
@@ -3926,9 +3926,9 @@ D.cut = nil
 note(A, 763)
 local waiting = not X.journalApplied and read(A.own):find("\t761", 1, true) and not read(A.own):find("\t763", 1, true)
 nowMs = nowMs + 11000; X.tick()
-local kept = x(A)
+local kept = X.journalApplied and x(A) == 763 and read(A.own):find("\t763", 1, true) and read(A.own .. ".pending.txt"):sub(-3) == "\n!\n"
 cold(A); X.tick()
-check(waiting and kept == 763 and x(A) == 763 and read(A.own .. ".pending.txt"):sub(-3) == "\n!\n", "副本只開了檔沒寫進去：同一場重試就接上，停寫期間的移動也記到")
+check(waiting and kept and x(A) == 763, "副本只開了檔沒寫進去：同一場重試就接上，停寫期間的移動也記到")
 -- 只放行「副本一個位元組都沒有，且主檔不在或完整」的位置檔；其他都照舊停下、不覆寫
 local whole = A.header .. "\n" .. row(A, 770, 5) .. "\n"
 for _, v in ipairs({ { nil, "\n", "主檔不在、副本有一個換行" }, { whole, "\n", "副本有一個換行" }, { whole, "zzz", "副本是不明內容" },
@@ -3939,18 +3939,23 @@ for _, v in ipairs({ { nil, "\n", "主檔不在、副本有一個換行" }, { wh
     check(not X.journalApplied and read(A.own) == v[1] and read(A.own .. ".pending.txt") == v[2], v[3] .. "：停寫不覆寫")
 end
 -- 讀不到（一開始就鎖住、核對時才鎖住、核對時讀到一半出錯）不是內容不完整：原因要寫對，排除後自己接上
-for _, k in ipairs({ A.own, A.own .. ".pending.txt" }) do
-    for _, how in ipairs({ "locked", "again", "half" }) do
-        D.disk = { [A.own] = { whole }, [A.own .. ".pending.txt"] = { "" } }
-        D.locked, D.again, D.half, D.opens = how == "locked" and k or nil, how ~= "locked" and k or nil, how == "half", 0
-        cold(A); X.tick()
-        local stopped = not X.journalApplied and x(A) ~= 770 and GOS.said("stopped (unreadable)")
-            and read(A.own) == whole and read(A.own .. ".pending.txt") == ""
-        D.locked, D.again = nil, nil
-        nowMs = nowMs + 11000; X.tick()
-        check(stopped and X.journalApplied and x(A) == 770, "空副本旁讀不到就等、解除後自己接續：" .. how .. " " .. k:match("txt.*$"))
-    end
+for _, v in ipairs({ { "", "locked" }, { "", "again" }, { "", "again", "skip" }, { "", "again", "read" },
+    { ".pending.txt", "locked" }, { ".pending.txt", "again" }, { ".pending.txt", "again", "read" } }) do
+    D.disk = { [A.own] = { whole }, [A.own .. ".pending.txt"] = { "" } }
+    D[v[2]], D.half, D.opens = A.own .. v[1], v[3], 0
+    cold(A); X.tick()
+    local stopped = not X.journalApplied and x(A) ~= 770 and GOS.said("stopped (unreadable)")
+        and read(A.own) == whole and read(A.own .. ".pending.txt") == ""
+    D[v[2]] = nil
+    nowMs = nowMs + 11000; X.tick()
+    check(stopped and X.journalApplied and x(A) == 770, "空副本旁讀不到就等、解除後自己接續：" .. table.concat(v, " "))
 end
+-- 副本有內容就不必再核對主檔：原因是副本壞掉，不能因為主檔剛好被鎖就叫人等
+D.disk = { [A.own] = { whole }, [A.own .. ".pending.txt"] = { "zzz" } }
+D.again, D.half, D.opens = A.own, nil, 0
+cold(A); X.tick()
+check(not X.journalApplied and GOS.said("stopped (incomplete backup)") and D.opens == 1, "不是空的壞副本：不重讀主檔，原因寫副本不完整")
+D.again = nil
 -- 追加復原驗整份內容時，第二個參數要明確給 false（Kahlua 少傳的固定參數不保證是 nil）
 D.disk = { [A.own] = { whole }, [A.own .. ".pending.txt"] = { "append\t" .. (#whole - 1) .. "\n" .. row(A, 771, 6) .. "\n!complete\n" } }
 local argc, initial
