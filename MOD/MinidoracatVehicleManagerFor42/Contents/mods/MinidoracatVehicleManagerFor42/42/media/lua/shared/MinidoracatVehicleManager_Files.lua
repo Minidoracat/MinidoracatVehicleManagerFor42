@@ -131,17 +131,31 @@ local function recover(path, text, staged, parse, readonly)
     if readonly or seal(path) then return target end
 end
 
--- readLine 無法區分有無檔尾 LF。存檔一律以 LF 結尾，length 與 skip 都數 UTF-16 單位；跳過前段，不在每次追加時建整本字串。
+-- readLine 無法區分有無檔尾換行，下面都改讀原始字元；length 與 skip 都數 UTF-16 單位。
+-- 追加前後：位置檔只寫 LF，跳過前段、不在每次追加時建整本字串。
 local function checkTail(r, length, line)
     if checkedLine(r:skip(length)) ~= length or checkedLine(r:read()) ~= 10 then return false end
     if line and checkedLine(r:readLine()) ~= line then return false end
     return checkedLine(r:readLine()) == nil
 end
 
-local function tailMatches(path, length, line)
+-- CRLF 檔每行比正規化後的 length 多一個字：跳過 length 後逐字讀到底，看最後一個字
+local function endsWithLine(r, length)
+    if checkedLine(r:skip(length)) ~= length then return false end
+    local last
+    while true do
+        local c = checkedLine(r:read())
+        if c == -1 then return last == 10 end
+        last = c
+    end
+end
+
+local function isEmpty(r) return checkedLine(r:read()) == -1 end
+
+local function probe(path, check, length, line)
     local opened, r = pcall(reader, path)
     if not opened or not r then return false, "unreadable" end
-    local ok, matches = pcall(checkTail, r, length, line)
+    local ok, matches = pcall(check, r, length, line)
     if pcall(r.close, r) and ok then return matches end
     return false, "unreadable"
 end
@@ -150,14 +164,10 @@ end
 -- 沒有 fsync，整機斷電不保證這個順序，主檔可能少最後幾行：只給 F.load 的檔用，不給錢與復原證據。
 local function untouched(path, text)
     if text then
-        local whole, why = tailMatches(path, #text, nil)
+        local whole, why = probe(path, endsWithLine, #text, nil)
         if not whole then return false, why end
     end
-    local opened, r = pcall(reader, path .. ".pending.txt")
-    if not opened or not r then return false, "unreadable" end
-    local ok, byte = pcall(r.read, r)
-    if pcall(r.close, r) and ok and byte then return byte == -1 end
-    return false, "unreadable"
+    return probe(path .. ".pending.txt", isEmpty, nil, nil)
 end
 
 -- emptyOk：副本是空的就核對主檔，完整或還沒建檔就不必停
@@ -213,10 +223,10 @@ function F.save(path, text, previous)
 end
 
 function F.append(path, line, length)
-    if not tailMatches(path, length, nil) then return nil end
+    if not probe(path, checkTail, length, nil) then return nil end
     local pending = path .. ".pending.txt"
     if not F.write(pending, "append\t" .. length .. "\n" .. line .. END) then return false end
     local ok, wrote = pcall(write, path, line, true)
     if not ok or not wrote then return false end
-    return tailMatches(path, length, line) and seal(path)
+    return probe(path, checkTail, length, line) and seal(path)
 end
