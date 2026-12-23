@@ -4,7 +4,7 @@
       "wid": "2757712197",
       "mod_id": "VehicleRepairOverhaul, VehicleSalvageOverhaulB42",
       "name": "Vehicle Repair Overhaul",
-      "acked_time_updated": 1794864269,
+      "acked_time_updated": 1797975278,
       "affects": [
         "CG.RULES.vro_salvage.removeVehicle（整車拆解最後送的移除指令，MANAGE 擋；2026-11 以前的版本送原版 vehicle.remove）",
         "CG.RULES.VRO_vehicle.doFix",
