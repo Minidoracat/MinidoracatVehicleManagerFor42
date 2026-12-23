@@ -3654,14 +3654,35 @@ for _, bad in ipairs({ "", "@miniLabels\t0\nbad", "@future\t1\nold\t255\t0\t0\tc
     D.disk[ap], warning = { bad }, nil; AP._resetForTests(); AP.setMiniLabels(true)
     check(readNew(ap) == bad and warning == "IGUI_MVM_Failed", "外觀讀不全要提示且不得洗掉舊資料")
 end
-files[ap] = nil
-for _, main in ipairs({ "old\t255\t0\t0\tcarVan\n", false }) do
-    D.disk[ap], D.disk[ap .. ".pending.txt"], warning = main and { main } or nil, { "" }, nil
-    AP._resetForTests(); AP.setMiniLabels(true)
-    check(readNew(ap) == (main or nil) and readNew(ap .. ".pending.txt") == "" and warning == "IGUI_MVM_Failed",
-        "外觀的空副本照舊停下、提示、不覆寫（主檔" .. (main and "還在" or "不在") .. "）")
+-- 副本剛開檔就中斷（0 位元組）：主檔沒動過，照主檔接著用；主檔不在＝第一次存，從預設開始
+local car, apPending = "old\t255\t0\t0\tcarVan\n", ap .. ".pending.txt"
+for _, v in ipairs({ { car, nil, "主檔在新根" }, { nil, car, "主檔還在舊根" }, { nil, nil, "主檔不在" } }) do
+    local had = (v[1] or v[2]) ~= nil
+    D.disk[ap], files[ap], D.disk[apPending], warning = v[1] and { v[1] } or nil, v[2] and { v[2] } or nil, { "" }, nil
+    AP._resetForTests()
+    local before = select(3, AP.get({oid="old"}))
+    AP.setMiniLabels(false)
+    AP._resetForTests()
+    check(before == had and select(3, AP.get({oid="old"})) == had and not AP.showMiniLabels() and warning == nil
+        and readNew(apPending):sub(-3) == "\n!\n" and (not v[2] or table.concat(files[ap]) == car),
+        "外觀的空副本：接著用、照常存、不提示（" .. v[3] .. "）")
 end
-files[ap], D.disk[ap .. ".pending.txt"] = { "old\t255\t0\t0\tcarVan" }, nil
+files[ap], D.disk[ap], D.disk[apPending] = nil, { car }, nil
+AP._resetForTests(); warning = nil
+D.cut, D.bytes = apPending, 0
+AP.set("new", AP.OWN, "carTruck", 200)
+check(warning == "IGUI_MVM_Failed" and not select(3, AP.get({oid="new"})) and select(3, AP.get({oid="old"}))
+    and readNew(ap) == car and readNew(apPending) == "", "外觀的副本只開了檔沒寫進去：提示、還原成存檔裡的、主檔不動")
+D.cut = nil
+AP.set("new", AP.OWN, "carTruck", 200); AP._resetForTests()
+check(select(2, AP.get({oid="new"})) == "carTruck" and select(2, AP.get({oid="old"})) == "carVan", "同一場再存一次就成功，不用重開")
+for _, v in ipairs({ { car:sub(1, -2), "", "主檔最後一行沒換行" }, { car .. "broken\n", "", "主檔內容壞掉" }, { "", "", "主檔也是空的" },
+    { car, "\n", "副本有一個換行" }, { car, "zzz", "副本是不明內容" }, { nil, "zzz", "主檔不在、副本是不明內容" } }) do
+    D.disk[ap], D.disk[apPending], warning = v[1] and { v[1] } or nil, { v[2] }, nil
+    AP._resetForTests(); AP.setMiniLabels(false)
+    check(readNew(ap) == v[1] and readNew(apPending) == v[2] and warning == "IGUI_MVM_Failed", "外觀停下、提示、不覆寫：" .. v[3])
+end
+files[ap], D.disk[apPending] = { "old\t255\t0\t0\tcarVan" }, nil
 MVM.notify = notify
 D.disk[ap] = nil; D.locked = ap; AP._resetForTests(); AP.reset("old")
 check(not readNew(ap), "外觀開檔失敗不建檔")
@@ -3725,11 +3746,44 @@ for _, bad in ipairs({ "", "read\t0\t2\n1\tbroken", "bad header\n" }) do
     N.cache[who], D.disk[np] = nil, { bad }
     check(not N.add(who, {key=key}, false) and readNew(np) == bad, "通知無法確認歷史時不重配 id")
 end
-files[np] = nil
-for _, main in ipairs({ raw .. "\n", false }) do
-    N.cache[who], D.disk[np], D.disk[np .. ".pending.txt"] = nil, main and { main } or nil, { "" }
-    check(#N.list(who) == 0 and not N.add(who, {key=key}, false) and readNew(np) == (main or nil) and readNew(np .. ".pending.txt") == "",
-        "通知的空副本照舊停下、不覆寫（主檔" .. (main and "還在" or "不在") .. "）")
+D.disk[np], N.cache[who] = nil, nil; N.list(who) -- 倒掉上面讀不到時留下的等待中通知
+-- 副本剛開檔就中斷（0 位元組）：接著主檔記，編號接下去、已讀不倒退（raw 含中文車名：檔尾要照字元數核對）
+local whole, npPending = raw .. "\n", np .. ".pending.txt"
+for _, v in ipairs({ { whole, nil, "主檔在新根" }, { nil, whole, "主檔還在舊根" }, { nil, nil, "主檔不在" } }) do
+    local had = (v[1] or v[2]) ~= nil
+    N.cache[who], D.disk[np], files[np], D.disk[npPending] = nil, v[1] and { v[1] } or nil, v[2] and { v[2] } or nil, { "" }
+    local list, seen = N.list(who)
+    local count, last, mark = #list, list[#list], seen
+    local e = N.add(who, {key=key, oid="fresh"}, false)
+    N.cache[who] = nil
+    list, seen = N.list(who)
+    check(count == (had and 3 or 0) and (not had or last.name == "黃車" and mark > 0) and seen == mark
+        and e and e.id == (had and 10 or 1) and #list == count + 1 and list[#list].id == e.id
+        and readNew(npPending):sub(-3) == "\n!\n" and (not v[2] or table.concat(files[np]) == whole),
+        "通知的空副本：接著記、編號與已讀都接上（" .. v[3] .. "）")
+end
+files[np], D.disk[np], D.disk[npPending], N.cache[who] = nil, { whole }, nil, nil
+local seen = select(2, N.list(who))
+nowMs = nowMs + 20
+D.cut, D.bytes = npPending, 0
+N.add(who, {key=key, oid="cut"}, false)
+check(not N.markRead(who, nowMs) and select(2, N.list(who)) == seen and readNew(np) == whole and readNew(npPending) == "",
+    "通知的副本只開了檔沒寫進去：已讀不假成功、主檔不動")
+D.cut = nil; nowMs = nowMs + 11000; fire("OnTickEvenPaused")
+N.cache[who] = nil
+check(#N.list(who) == 4 and N.list(who)[4].oid == "cut", "同一場重試就存進去，不用重開")
+D.disk[np], D.disk[npPending], N.cache[who] = { whole }, { "" }, nil
+D.again, D.half, D.opens = np, nil, 0
+local early = N.add(who, {key=key, oid="busy"}, false)
+check(not early and readNew(np) == whole and readNew(npPending) == "", "核對主檔時剛好被鎖住：先等，不覆寫")
+D.again = nil; nowMs = nowMs + 11000; fire("OnTickEvenPaused")
+N.cache[who] = nil
+check(#N.list(who) == 4 and N.list(who)[4].id == 10 and N.list(who)[4].oid == "busy", "解除鎖定後，等待中的通知補記、編號接上")
+for _, v in ipairs({ { raw, "", "主檔最後一行沒換行" }, { raw:match("^(.*)\t") .. "\n", "", "主檔最後一筆少一欄" }, { "", "", "主檔也是空的" },
+    { whole, "\n", "副本有一個換行" }, { whole, "zzz", "副本是不明內容" }, { nil, "zzz", "主檔不在、副本是不明內容" } }) do
+    N.cache[who], D.disk[np], D.disk[npPending] = nil, v[1] and { v[1] } or nil, { v[2] }
+    check(not N.add(who, {key=key}, false) and #N.list(who) == 0 and readNew(np) == v[1] and readNew(npPending) == v[2],
+        "通知停下、不覆寫：" .. v[3])
 end
 files[ap], files[np], files[path], D.disk = nil, nil, nil, {}
 AP._resetForTests()

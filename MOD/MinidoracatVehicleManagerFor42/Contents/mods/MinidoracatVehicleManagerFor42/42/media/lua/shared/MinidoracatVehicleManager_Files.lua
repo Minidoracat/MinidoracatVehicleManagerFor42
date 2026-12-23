@@ -131,7 +131,7 @@ local function recover(path, text, staged, parse, readonly)
     if readonly or seal(path) then return target end
 end
 
--- readLine 無法區分有無檔尾 LF。位置檔只寫 ASCII＋LF；跳過前段，不在每次追加時建整本字串。
+-- readLine 無法區分有無檔尾 LF。存檔一律以 LF 結尾，length 與 skip 都數 UTF-16 單位；跳過前段，不在每次追加時建整本字串。
 local function checkTail(r, length, line)
     if checkedLine(r:skip(length)) ~= length or checkedLine(r:read()) ~= 10 then return false end
     if line and checkedLine(r:readLine()) ~= line then return false end
@@ -147,7 +147,7 @@ local function tailMatches(path, length, line)
 end
 
 -- 剛開副本就被強制關閉：副本一個位元組都沒有。開副本時主檔不是沒動過，就是已寫完並讀回核對（跨根復原後的封存）。
--- 沒有 fsync，整機斷電不保證這個順序，所以只給能從帳本重建的檔用。
+-- 沒有 fsync，整機斷電不保證這個順序，主檔可能少最後幾行：只給 F.load 的檔用，不給錢與復原證據。
 local function untouched(path, text)
     if text then
         local whole, why = tailMatches(path, #text, nil)
@@ -160,8 +160,8 @@ local function untouched(path, text)
     return false, "unreadable"
 end
 
--- rebuildable：內容能從別處重建的檔，空副本不必停
-local function resume(path, parse, readonly, rebuildable)
+-- emptyOk：副本是空的就核對主檔，完整或還沒建檔就不必停
+local function resume(path, parse, readonly, emptyOk)
     local text, why = F.read(path)
     if why == "unreadable" then return nil, why end
     local staged, err = F.read(path .. ".pending.txt")
@@ -172,7 +172,7 @@ local function resume(path, parse, readonly, rebuildable)
             local mode = staged:match("^([a-z]+)")
             if not mode or (mode ~= ("snapshot"):sub(1, #mode) and mode ~= ("append"):sub(1, #mode)) then
                 local fresh, unread
-                if rebuildable and staged == "" then fresh, unread = untouched(path, text) end
+                if emptyOk and staged == "" then fresh, unread = untouched(path, text) end
                 if not fresh then return nil, unread or "incomplete backup" end
             end
         end
@@ -185,20 +185,19 @@ local function resume(path, parse, readonly, rebuildable)
     return target, "recovered"
 end
 
+-- 名額設定（跟錢有關）與復原證據用這個：空副本照停，等服主處理
 function F.resume(path, parse) return resume(path, parse, false, false) end
 -- 內容同 resume，但一個檔都不寫：給不屬於自己的檔用
 function F.peek(path, parse) return resume(path, parse, true, false) end
 
-local function load(path, parse, rebuildable)
-    local text, why = resume(path, parse, false, rebuildable)
+-- 位置、通知、外觀
+function F.load(path, parse)
+    local text, why = resume(path, parse, false, true)
     if not text and why ~= "missing" then return nil, why end
     local data, problem = parse(text)
     if not data then return nil, problem or "invalid data" end
     return data, text
 end
-
-function F.load(path, parse) return load(path, parse, false) end
-function F.loadRebuildable(path, parse) return load(path, parse, true) end
 
 function F.stage(path, text, previous)
     local staged = "snapshot\t" .. tostring(previous and #previous or -1) .. "\n" .. (previous or "") .. text .. END

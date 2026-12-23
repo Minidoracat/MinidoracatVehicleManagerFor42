@@ -317,7 +317,7 @@ function X.applyJournal()
     if not ready() or (X.retryMs and MVM.recent(now(), X.retryMs, EXPORT_MS)) then return 0 end
     local st, path = O.state(), journalPath()
     local header = "ledger\t" .. st.ledgerId
-    local own, text = F.loadRebuildable(path, function(raw) return parseJournal(raw, header) end)
+    local own, text = F.load(path, function(raw) return parseJournal(raw, header) end)
     X.shared = X.shared or sharedJournal(header)
     -- 其中一份讀不了時仍先補回另一份的位置；兩份都讀得了才寫檔。
     local latest = own or {}
