@@ -8631,7 +8631,7 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     function v:engineDoStarting() state, starts = "Starting", starts + 1 end
     local function java(_, key) -- BaseVehicle.java:7586-7628（單人）
         if broken then
-            if key then fails = fails + 1 else say = ICON end
+            if key then state, fails = "Failed", fails + 1 else say = ICON end
         elseif state == "Idle" then
             local had = charge
             charge = charge - 0.025
@@ -8643,24 +8643,30 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     local function tireOk(_, part) return part ~= "flat" end
     VEHICLE_METHODS.tryStartEngine, Vehicles = java, { CheckOperate = { Tire = tireOk } }
     getNumActivePlayers, getSpecificPlayer = function() return 1 end, function(i) return i == 0 and ST or nil end
+    local function load(server) -- 重新載入這個檔：回 輪胎檢查有沒有包、OnTick 掛了幾個
+        local ticks, tires = 0, { CheckOperate = { Tire = tireOk } }
+        local env = setmetatable({ Vehicles = tires, isServer = function() return server end, Events = setmetatable({}, { __index = function(_, name)
+            return { Add = function() if name == "OnTick" then ticks = ticks + 1 end end }
+        end }) }, { __index = _G })
+        assert(loadfile(MEDIA .. "/server/MinidoracatVehicleManager_ActionGuards.lua", "t", env))()
+        MVM.Guards = G
+        return tires.CheckOperate.Tire ~= tireOk, ticks
+    end
+    local spWrap, spTicks = load(false)
+    local mpWrap, mpTicks = load(true)
+    check(spWrap and spTicks == 2 and not mpWrap and mpTicks == 1, "單機一載入就包輪胎檢查、掛補發動的檢查；伺服器兩個都不掛")
     BaseVehicle, __classmetatables = { class = "BaseVehicleClass" }, { BaseVehicleClass = { __index = VEHICLE_METHODS } }
-    serverMode = true
-    G.install("recheck")
-    local onServer = Vehicles.CheckOperate.Tire == tireOk
-    serverMode = false
-    G.install("recheck")
-    local tire = Vehicles.CheckOperate.Tire
     G.install("recheck")
     BaseVehicle, __classmetatables = nil, nil
-    check(onServer and tire ~= tireOk and Vehicles.CheckOperate.Tire == tire, "單機才包輪胎檢查；再裝一次不疊包")
+    G.wrapTire()
+    local tire = Vehicles.CheckOperate.Tire
+    G.wrapTire()
+    check(tire ~= tireOk and Vehicles.CheckOperate.Tire == tire, "輪胎檢查再包一次不疊包")
     v.seats[0], ST.vehicle = ST, v
     fair = tire(v, "ok") == true and tire(v, "flat") == false
     v.seats[0] = nil
     check(fair and tire(v, "ok") == true, "輪胎檢查：照原版回答，沒有駕駛也不出錯")
     v.seats[0] = ST
-    local ticks = 0
-    for _, fn in ipairs(handlers.OnTick) do if fn == G.keylessTick then ticks = ticks + 1 end end
-    check(ticks == 1, "補發動的檢查有掛在 OnTick 上，只掛一次")
     local function frame(t) -- 按 W 的那一幀；回 引擎狀態/12V/失敗聲次數/圖示還在不在
         say, state, charge, broken, starts, fails = t.say, "Idle", t.charge or 1, t.broken == true, 0, 0
         G.keylessTick() -- 上一幀
@@ -8683,10 +8689,12 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     for _, key in ipairs({ true, false }) do
         low[#low + 1] = frame({ n = true, radio = true, charge = 0.12, key = key }) .. frame({ n = true, radio = true, charge = 0.08, key = key })
         dead[#dead + 1] = frame({ broken = true, radio = true, key = key }) .. frame({ broken = true, n = true, key = key })
+            .. frame({ broken = true, n = true, tire = false, key = key })
     end
     check(low[1] == low[2] and low[1]:find("Starting/0.095", 1, true) == 1 and low[1]:find("Failed/0.055", 1, true) ~= nil,
-        "單機按 W：12V 快沒電時和帶著鑰匙一樣（12% 還能發動、8% 失敗，都只扣一次）")
-    check(dead[1] == dead[2] and dead[1] == "Idle/1.000/1/falseIdle/1.000/2/false", "單機按 W：引擎壞掉時失敗聲次數和帶著鑰匙一樣，不扣電")
+        "單機按 W：12V 快沒電時和帶著鑰匙一樣（12% 開始發動、8% 失敗，都只扣一次）")
+    check(dead[1] == dead[2] and dead[1] == "Failed/1.000/1/falseFailed/1.000/2/falseFailed/1.000/2/false",
+        "單機按 W：引擎壞掉時失敗聲次數和帶著鑰匙一樣，不扣電")
     local function refused() -- 沒資格：只有原版那一次，扣電、不發動；台詞蓋掉圖示、同一幀按 N 也一樣
         return frame({}) == "Idle/0.975/0/true" and frame({ radio = true }) == "Idle/0.975/0/false" and frame({ n = true }) == "Idle/0.975/0/true" and starts == 0
     end
@@ -8694,10 +8702,27 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     local theirs = refused()
     r.ownerUser, r.lock = "local:0", "RENT"
     local rent = refused()
-    r.lock, SB.VirtualKey = nil, false
-    local off = frame({}) == "Idle/0.975/0/true" and frame({ radio = true }) == "Idle/0.975/0/false"
+    r.lock = nil
+    local function vanilla() -- 不歸虛擬鑰匙管：和原版一樣，按 N 是另一次、各扣一次電，都不發動
+        return frame({}) == "Idle/0.975/0/true" and frame({ radio = true }) == "Idle/0.975/0/false" and frame({ n = true }) == "Idle/0.950/0/true" and starts == 0
+    end
+    SB.VirtualKey = false
+    local off = vanilla()
     SB.VirtualKey = true
-    check(theirs and rent and off, "單機按 W：別人的車、租用鎖定、虛擬鑰匙關閉，同一幀有台詞或又按 N 都不發動")
+    local savedUse = MVM.Own.canUse
+    MVM.Own.canUse = function() return true, "UNCLAIMED" end
+    local unclaimed = vanilla()
+    MVM.Own.canUse = savedUse
+    check(theirs and rent and off and unclaimed, "單機按 W：別人的車、租用鎖定、虛擬鑰匙關閉、沒綁定的車，同一幀有台詞或又按 N 都不發動")
+    local asked = 0
+    MVM.Own.canUse = function(...) asked = asked + 1; return savedUse(...) end
+    r.ownerUser = "lkown"
+    frame({}) -- 圖示留著：那一幀查一次，下一幀的輪胎不再查、只剩 OnTick
+    asked = 0
+    for _ = 1, 4 do tire(v, "ok") end
+    G.keylessTick()
+    MVM.Own.canUse, r.ownerUser = savedUse, "local:0"
+    check(asked == 1, "圖示留著時每幀只查一次權限，不是每個輪胎一次")
     local idle = true
     for _, text in ipairs({ "radio line", "Achoo!", " [img=media/ui/CarKey.png]", "" }) do
         idle = idle and frame({ w = false, say = text, radio = text == "radio line" }) == "Idle/1.000/0/false" and starts == 0

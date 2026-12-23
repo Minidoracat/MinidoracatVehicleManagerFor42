@@ -362,7 +362,6 @@ function G.install(reason)
         end
     end
     G.wrapStart()
-    G.wrapTire()
     G.wrapAutoDrive()
     G.wrapSummon()
     G.wrapFarMove()
@@ -417,8 +416,9 @@ end
 -- 停在熄火，只在駕駛頭上放缺鑰匙圖示（BaseVehicle.java:7609、7622；單人只有這兩處會放）。看到圖示剛出現、虛擬鑰匙成立，就補上
 -- 有鑰匙時原版接著做的那一步：引擎好的 engineDoStarting（不再扣電），壞的走原版的失敗聲。不改車上會存檔的狀態。
 -- 圖示要在同一幀看到：控制器一試完，下一步就是問每個輪胎能不能開（G.wrapTire），排在計時動作（按 N）與收音機台詞前面
--- （IsoPlayer.java:4326-4340、2070-2077；IsoGameCharacter.java:9185、9311），不會多扣一次電，圖示也還沒被台詞蓋掉。
--- 輪胎那一步沒跑到的（舉著槍、輪胎沒有這個檢查的車）由 OnTick 補：在畫面之前（IngameState.java:1554），圖示不會閃出來
+-- （IsoPlayer.java:4326-4340、2070-2076；IsoGameCharacter.java:9207-9209、9303），不會多扣一次電，圖示也還沒被台詞蓋掉。
+-- 輪胎那一步沒跑到的（舉著槍、裝填中、輪胎沒有這個檢查的車、前面有零件先說不能開）由 OnTick 補：在畫面之前
+-- （IngameState.java:1554），圖示不會閃出來
 local NO_KEY = " [img=media/ui/CarKey_none.png]"
 local shown = {}
 function G.keylessStart(p)
@@ -435,15 +435,16 @@ function G.keylessStart(p)
     if v:getEngineCondition() > 0 and v:getEngineQuality() > 0 then v:engineDoStarting() else v:tryStartEngine(true) end
 end
 
--- 原版與第三方車的輪胎都用這個檢查（template_tire.txt:105）。Java 第一次開車時就把函式記住（LuaManager.java:1491-1527），
--- 進遊戲時（OnGameStart）包好才有用；之後才換掉它的 MOD 不影響這裡
+-- 原版與第三方車的輪胎都用這個檢查（template_tire.txt:105）。Java 第一次用到時就把函式記住（LuaManager.java:1491-1527），之後再包
+-- 沒有作用，所以載入這個檔就包：讀檔時人在車上的話，OnEnterVehicle 比 OnGameStart 早（IngameState.java:761-765），別的 MOD 可能
+-- 在那裡就問這台車能不能開。OnGameStart 再看一次：後載入的 MOD 整個換掉時補上
 function G.wrapTire()
     local check = Vehicles and Vehicles.CheckOperate
     local cur = check and check.Tire
-    if isServer() or cur == nil or R.marks[cur] then return end
+    if cur == nil or R.marks[cur] then return end
     local w = function(vehicle, part)
         local p = vehicle:getDriver()
-        if p then G.keylessStart(p) end
+        if p and not shown[p] then G.keylessStart(p) end -- 上一幀就在的圖示不用每個輪胎再查一次權限
         return cur(vehicle, part)
     end
     R.marks[w] = true
@@ -579,7 +580,11 @@ end
 
 -- dedicated：所有 MOD 的 server Lua 載完後才有 OnServerStarted；SP：進遊戲才載入 server Lua
 if Events.OnServerStarted then Events.OnServerStarted.Add(function() G.install("OnServerStarted") end) end
-Events.OnGameStart.Add(function() if not isServer() then G.install("OnGameStart") end end)
+Events.OnGameStart.Add(function()
+    if isServer() then return end
+    G.install("OnGameStart")
+    G.wrapTire()
+end)
 Events.EveryOneMinute.Add(function() G.install("recheck") end)
 
 -- ------------------------------------------------------------------ watchdog ---
@@ -717,7 +722,6 @@ function G.watchdog()
 end
 
 function G.keylessTick()
-    if isServer() then return end
     for i = 0, getNumActivePlayers() - 1 do
         local p = getSpecificPlayer(i)
         if p then G.keylessStart(p) end
@@ -725,4 +729,7 @@ function G.keylessTick()
 end
 
 Events.OnTick.Add(G.watchdog)
-Events.OnTick.Add(G.keylessTick)
+if not isServer() then
+    G.wrapTire()
+    Events.OnTick.Add(G.keylessTick)
+end
