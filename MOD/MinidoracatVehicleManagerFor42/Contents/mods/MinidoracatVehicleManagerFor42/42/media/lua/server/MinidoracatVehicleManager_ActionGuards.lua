@@ -417,8 +417,7 @@ end
 -- 有鑰匙時原版接著做的那一步：引擎好的 engineDoStarting（不再扣電），壞的走原版的失敗聲。不改車上會存檔的狀態。
 -- 圖示要在同一幀看到：控制器一試完，下一步就是問每個輪胎能不能開（G.wrapTire），排在計時動作（按 N）與收音機台詞前面
 -- （IsoPlayer.java:4326-4340、2070-2076；IsoGameCharacter.java:9207-9209、9303），不會多扣一次電，圖示也還沒被台詞蓋掉。
--- 輪胎那一步沒跑到的（舉著槍、裝填中、輪胎沒有這個檢查的車、前面有零件先說不能開）由 OnTick 補：在畫面之前
--- （IngameState.java:1554），圖示不會閃出來
+-- 輪胎那一步沒跑到的由計時動作那一步看（G.keylessWatch）。OnTick 再看一次當後備：在畫面之前（IngameState.java:1554），圖示不會閃出來
 local NO_KEY = " [img=media/ui/CarKey_none.png]"
 local shown = {}
 function G.keylessStart(p)
@@ -434,6 +433,16 @@ function G.keylessStart(p)
     if was then return end -- 還沒消失的舊圖示（剛從別台車過來）：不是這次按的，只清掉，下次按才看得出來
     if v:getEngineCondition() > 0 and v:getEngineQuality() > 0 then v:engineDoStarting() else v:tryStartEngine(true) end
 end
+-- 看的時候出錯不能連累車子能不能開、玩家正在做的動作、分割畫面的其他人；同一種錯只記一次
+local lastErr
+local function safeStart(p)
+    local ok, err = pcall(G.keylessStart, p)
+    if ok or err == lastErr then return end
+    lastErr = err
+    MVM.log("keyless start check failed: " .. tostring(err))
+end
+-- 遊戲問輪胎、問動作有沒有效時順便看：上一幀就在的圖示不再查一次權限
+local function look(p) if not shown[p] then safeStart(p) end end
 
 -- 原版與第三方車的輪胎都用這個檢查（template_tire.txt:105）。Java 第一次用到時就把函式記住（LuaManager.java:1491-1527），之後再包
 -- 沒有作用，所以載入這個檔就包：讀檔時人在車上的話，OnEnterVehicle 比 OnGameStart 早（IngameState.java:761-765），別的 MOD 可能
@@ -444,11 +453,76 @@ function G.wrapTire()
     if cur == nil or R.marks[cur] then return end
     local w = function(vehicle, part)
         local p = vehicle:getDriver()
-        if p and not shown[p] then G.keylessStart(p) end -- 上一幀就在的圖示不用每個輪胎再查一次權限
+        if p then look(p) end
         return cur(vehicle, part)
     end
     R.marks[w] = true
     check.Tire = w
+end
+
+-- 舉著槍、裝填中、正在上下車時不問輪胎（IsoPlayer.java:2322-2329、4327-4341）；有的第三方車輪胎沒有這個檢查，前面有零件先說不能開也
+-- 不再往下問（BaseVehicle.java:7724-7734）。這些改在計時動作那一步看：排在試發動後面、收音機台詞前面，每幀問排在第一個的動作
+-- 還有沒有效，動作被取消時也會叫到它（IsoGameCharacter.java:9192-9225、5484-5495）。玩家正在做的動作就在它身上多看一眼，回答照舊；
+-- 沒有動作才放一個只看一眼的：被問到就把自己拿掉、永遠不開始，不進原版的動作佇列
+local Look = ISBaseTimedAction:derive("MinidoracatVehicleManager_KeylessLook")
+function Look:isValid()
+    look(self.character)
+    self.character:getCharacterActions():removeElement(self.action)
+    return true -- 回 false 遊戲會順手把進度條歸零
+end
+function Look:waitToStart() return true end
+function Look:interruptWaitToStart() look(self.character) end
+local looks, gas = {}, {}
+local function lookIn(action, p)
+    if action.MVM_keylessLook then return end
+    action.MVM_keylessLook = true
+    for _, name in ipairs({ "isValid", "interruptWaitToStart", "stop" }) do
+        local orig = action[name]
+        action[name] = orig and function(...)
+            look(p)
+            return orig(...)
+        end
+    end
+end
+
+-- 這一幀才開始的動作（按 X 拉槍機、按 E 下車；IsoPlayer.java:2331-2333）排在下面放好之後、試發動之前，會把放的那個清掉
+-- （IsoGameCharacter.java:5471-5477），所以駕駛的動作一開始就先包好
+local begin = ISBaseTimedAction.begin
+function G.keylessBegin(action, ...)
+    local p = action.character
+    local v = p:getVehicle()
+    if v and v:isDriver(p) then lookIn(action, p) end
+    return begin(action, ...)
+end
+
+-- 每個本機玩家更新的開頭（IsoPlayer.java:2286），排在試發動前面。控制器用的是上一幀讀到的按鍵，所以上一幀踩著也算；定速巡航沒踩油門
+-- 也會試，按著定速鍵可能就在試發動那一步才打開（CarController.java:206、428-463）；舉著槍，或熄火滑行超過 5 km/h 又有零件說不能開時，
+-- 控制器停在之前讀到的（慢下來才歸零，CarController.java:350-355）。鍵盤只歸沒被拖著的第一位玩家（BaseVehicle.java:4681-4684）。
+-- 睡著、不能動的時候控制器不跑、記著睡前讀到的按鍵（IsoPlayer.java:2319-2321），所以也不更新。這裡只決定要不要看，會不會發動只認圖示
+function G.keylessWatch(p)
+    local v = p:getVehicle()
+    if v == nil or not v:isDriver(p) then gas[p] = nil return end
+    if p:isAsleep() or p:getIgnoreMovement() then return end
+    local pad, last = p:getJoypadBind(), gas[p]
+    local now = v:isKeyboardControlled() and (isKeyDown("Forward") or isKeyDown("CruiseControl"))
+        or pad ~= -1 and isJoypadRTPressed(pad) or v:isRegulator() or last and (p:isAiming() or v:getCurrentSpeedKmHour() > 5)
+    gas[p] = now
+    if v:isEngineRunning() or v:isEngineStarted() then return end
+    local actions = p:getCharacterActions()
+    if actions:isEmpty() then
+        if not (now or last) then return end
+        local a = looks[p]
+        if a == nil then
+            a = Look:new(p)
+            a.stopOnWalk, a.stopOnRun, a.stopOnAim = false, false, false
+            a:create()
+            looks[p] = a
+        end
+        actions:push(a.action)
+        return
+    end
+    local first = actions:get(0)
+    if instanceof(first, "LuaTimedActionNew") then lookIn(first:getTable(), p) end
 end
 
 -- ------------------------------------------------------------------ AutoDrive ---
@@ -724,12 +798,17 @@ end
 function G.keylessTick()
     for i = 0, getNumActivePlayers() - 1 do
         local p = getSpecificPlayer(i)
-        if p then G.keylessStart(p) end
+        if p then
+            safeStart(p)
+            if looks[p] then p:getCharacterActions():removeElement(looks[p].action) end -- 這一幀沒問到（人在還沒載入的格子）就收掉
+        end
     end
 end
 
 Events.OnTick.Add(G.watchdog)
 if not isServer() then
     G.wrapTire()
+    ISBaseTimedAction.begin = G.keylessBegin
+    Events.OnPlayerUpdate.Add(G.keylessWatch)
     Events.OnTick.Add(G.keylessTick)
 end
