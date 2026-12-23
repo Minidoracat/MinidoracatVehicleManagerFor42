@@ -8854,7 +8854,7 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     v.seats[0] = ST
     -- 遊戲的計時動作（IsoGameCharacter.java:9192-9225、5484-5495）：每幀問排在第一個的還有沒有效；busy＝放進去過幾次、bar＝進度條被歸零幾次
     local stack, busy, bar, down, shift, cruise, aim, trigger, pad, began = {}, 0, 0, false, false, false, false, false, -1, false
-    local keyboard, asleep = true, false
+    local keyboard, asleep, speed = true, false, 0
     local actions = { isEmpty = function() return #stack == 0 end, get = function(_, i) return stack[i + 1] end,
         push = function(_, act) stack[#stack + 1] = act; busy = busy + 1 end,
         removeElement = function(_, act) for i, a in ipairs(stack) do if a == act then return table.remove(stack, i) end end end }
@@ -8869,6 +8869,7 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     function ST:isAsleep() return asleep end
     function ST:getIgnoreMovement() return false end
     function v:isRegulator() return cruise end
+    function v:getCurrentSpeedKmHour() return speed end
     isKeyDown = function(key) return key == "Forward" and down or key == "CruiseControl" and shift end
     isJoypadRTPressed = function(id) assert(id ~= -1, "-1 會問到任何一支手把"); return trigger end
     LuaTimedActionNew = { new = function(t) return { _cls = "LuaTimedActionNew", getTable = function() return t end } end }
@@ -8899,8 +8900,8 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         step()
         G.keylessTick()
         down, trigger, shift, cruise, aim = t.hold == true, false, false, t.cruise == true, t.aim == true
-        if t.aim or t.sleep then -- 舉著槍、睡著時控制器不再讀按鍵：放開 W 之後的每一幀（醒來那一幀）都還可能試
-            asleep = t.sleep == true
+        if t.aim or t.sleep or t.coast then -- 舉著槍、睡著、熄火滑行又說不能開時控制器停在之前讀到的：放開 W 之後的每一幀（醒來那一幀）都還可能試
+            asleep, speed = t.sleep == true, t.coast and 20 or 0
             local before = busy
             G.keylessWatch(ST)
             if t.sleep then assert(busy == before, "睡著時不放動作") end
@@ -8909,6 +8910,7 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
             asleep = false
         end
         G.keylessWatch(ST)
+        speed = 0
         if t.begin then t.begin:begin() end -- 按 X 拉槍機、按 E 下車（IsoPlayer.java:2331-2333）
         cruise = cruise or t.shift == true -- 放開定速鍵那一幀，控制器才把定速巡航打開
         if t.w ~= false or t.cruise or t.shift then java(v, t.key or false) end
@@ -8935,8 +8937,8 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         check(frame({ tire = false, radio = true, hold = true }) == ok and frame({ tire = false, radio = true, n = true }) == ok
             and frame({ tire = false, radio = true, cancel = true }) == ok, "單機按 W：沒問輪胎又有台詞時，按著不放、同一幀按 N、同一幀開槍清掉佇列，都只發動一次")
         check(frame({ tire = false, radio = true, w = false, cruise = true }) == ok and frame({ tire = false, radio = true, w = false, shift = true }) == ok
-            and frame({ tire = false, radio = true, aim = true }) == ok and frame({ tire = false, radio = true, sleep = true }) == ok,
-            "單機：定速巡航、按定速鍵重新打開、舉槍前或睡前踩著的油門讓原版試發動時也看得到")
+            and frame({ tire = false, radio = true, aim = true }) == ok and frame({ tire = false, radio = true, sleep = true }) == ok
+            and frame({ tire = false, radio = true, coast = true }) == ok, "單機：定速巡航、按定速鍵重新打開、舉槍前或睡前或熄火滑行中踩過的油門讓原版試發動時也看得到")
         pad = 0
         local rt = frame(gap)
         pad = -1

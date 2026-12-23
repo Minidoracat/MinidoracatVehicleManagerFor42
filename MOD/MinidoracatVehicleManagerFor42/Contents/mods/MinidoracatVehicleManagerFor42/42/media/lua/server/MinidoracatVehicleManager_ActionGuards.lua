@@ -496,16 +496,16 @@ function G.keylessBegin(action, ...)
 end
 
 -- 每個本機玩家更新的開頭（IsoPlayer.java:2286），排在試發動前面。控制器用的是上一幀讀到的按鍵，所以上一幀踩著也算；定速巡航沒踩油門
--- 也會試，按著定速鍵可能就在試發動那一步才打開（CarController.java:206、428-463）；舉著槍時控制器停在舉槍前讀到的。鍵盤只歸
--- 沒被拖著的第一位玩家（BaseVehicle.java:4681-4684）。睡著、不能動的時候控制器不跑、記著睡前讀到的按鍵（IsoPlayer.java:2319-2321），
--- 所以也不更新。這裡只決定要不要看，會不會發動只認圖示
+-- 也會試，按著定速鍵可能就在試發動那一步才打開（CarController.java:206、428-463）；舉著槍，或熄火滑行超過 5 km/h 又有零件說不能開時，
+-- 控制器停在之前讀到的（慢下來才歸零，CarController.java:350-355）。鍵盤只歸沒被拖著的第一位玩家（BaseVehicle.java:4681-4684）。
+-- 睡著、不能動的時候控制器不跑、記著睡前讀到的按鍵（IsoPlayer.java:2319-2321），所以也不更新。這裡只決定要不要看，會不會發動只認圖示
 function G.keylessWatch(p)
     local v = p:getVehicle()
     if v == nil or not v:isDriver(p) then gas[p] = nil return end
     if p:isAsleep() or p:getIgnoreMovement() then return end
     local pad, last = p:getJoypadBind(), gas[p]
     local now = v:isKeyboardControlled() and (isKeyDown("Forward") or isKeyDown("CruiseControl"))
-        or pad ~= -1 and isJoypadRTPressed(pad) or v:isRegulator() or last and p:isAiming()
+        or pad ~= -1 and isJoypadRTPressed(pad) or v:isRegulator() or last and (p:isAiming() or v:getCurrentSpeedKmHour() > 5)
     gas[p] = now
     if v:isEngineRunning() or v:isEngineStarted() then return end
     local actions = p:getCharacterActions()
