@@ -187,6 +187,13 @@ GOS.store = { disk = {} }
 function GOS.store:reader(path)
     if self.locked == path then return nil end
     local r = GOS.reader(self.disk[path] or files[path])
+    if r and self.again == path then -- 第一次讀得到，再開才出事：被鎖住，或讀到一半出錯（反射呼叫沒有回值）
+        self.opens = self.opens + 1
+        if self.opens > 1 then
+            if not self.half then return nil end
+            r.read = function() end
+        end
+    end
     if r and self.interrupt == path then
         local nextLine, seen = r.readLine, false
         r.readLine = function() if seen then return end; seen = true; return nextLine() end
@@ -3530,6 +3537,11 @@ do
     check(not X.journalApplied and readNew(path) == old .. "\n" .. row .. "\n",
         "跨根封存寫到零位元組，已核對的主檔仍完整")
     D.sealCut = nil
+    check(readNew(path .. ".pending.txt") == "", "留下的新根副本是 0 位元組")
+    cold(); X.tick()
+    check(X.journalApplied and rec(b).lastKnownX == 46 and rec(a).lastKnownX == 37 and table.concat(files[path]) == partial,
+        "新根副本是空的：先復原好的最後一列有補回來")
+    D.disk = { [path] = { old .. "\n" .. row .. "\n" }, [path .. ".pending.txt"] = { "" } }
     cold(); note(48)
     check(X.journalApplied and rec(a).lastKnownX == 37 and readNew(path):find(b .. "\t48", 1, true) and table.concat(files[path]) == partial,
         "新根副本是空的、主檔完整：接續新根主檔，不退回舊根、舊根不動")
@@ -3642,6 +3654,14 @@ for _, bad in ipairs({ "", "@miniLabels\t0\nbad", "@future\t1\nold\t255\t0\t0\tc
     D.disk[ap], warning = { bad }, nil; AP._resetForTests(); AP.setMiniLabels(true)
     check(readNew(ap) == bad and warning == "IGUI_MVM_Failed", "外觀讀不全要提示且不得洗掉舊資料")
 end
+files[ap] = nil
+for _, main in ipairs({ "old\t255\t0\t0\tcarVan\n", false }) do
+    D.disk[ap], D.disk[ap .. ".pending.txt"], warning = main and { main } or nil, { "" }, nil
+    AP._resetForTests(); AP.setMiniLabels(true)
+    check(readNew(ap) == (main or nil) and readNew(ap .. ".pending.txt") == "" and warning == "IGUI_MVM_Failed",
+        "外觀的空副本照舊停下、提示、不覆寫（主檔" .. (main and "還在" or "不在") .. "）")
+end
+files[ap], D.disk[ap .. ".pending.txt"] = { "old\t255\t0\t0\tcarVan" }, nil
 MVM.notify = notify
 D.disk[ap] = nil; D.locked = ap; AP._resetForTests(); AP.reset("old")
 check(not readNew(ap), "外觀開檔失敗不建檔")
@@ -3704,6 +3724,12 @@ check(N.list(who)[4].who == "old" .. utf8.char(65533), "舊格式允許帳號其
 for _, bad in ipairs({ "", "read\t0\t2\n1\tbroken", "bad header\n" }) do
     N.cache[who], D.disk[np] = nil, { bad }
     check(not N.add(who, {key=key}, false) and readNew(np) == bad, "通知無法確認歷史時不重配 id")
+end
+files[np] = nil
+for _, main in ipairs({ raw .. "\n", false }) do
+    N.cache[who], D.disk[np], D.disk[np .. ".pending.txt"] = nil, main and { main } or nil, { "" }
+    check(#N.list(who) == 0 and not N.add(who, {key=key}, false) and readNew(np) == (main or nil) and readNew(np .. ".pending.txt") == "",
+        "通知的空副本照舊停下、不覆寫（主檔" .. (main and "還在" or "不在") .. "）")
 end
 files[ap], files[np], files[path], D.disk = nil, nil, nil, {}
 AP._resetForTests()
@@ -3891,6 +3917,18 @@ for _, when in ipairs({ "追加", "壓縮", "開服" }) do
     cold(A); X.tick()
     check(cutThere and back == 761 and X.journalApplied and x(A) == 763, when .. "時剛開副本就中斷：重開補回中斷前的位置並繼續記錄")
 end
+-- 沒當機，只是那次沒寫成：同一場約 10 秒後自己接上，停寫期間的移動不能被主檔的舊位置蓋回去
+D.disk = {}
+cold(A); X.tick(); note(A, 761)
+D.cut, D.bytes = A.own .. ".pending.txt", 0
+note(A, 762)
+D.cut = nil
+note(A, 763)
+local waiting = not X.journalApplied and read(A.own):find("\t761", 1, true) and not read(A.own):find("\t763", 1, true)
+nowMs = nowMs + 11000; X.tick()
+local kept = x(A)
+cold(A); X.tick()
+check(waiting and kept == 763 and x(A) == 763 and read(A.own .. ".pending.txt"):sub(-3) == "\n!\n", "副本只開了檔沒寫進去：同一場重試就接上，停寫期間的移動也記到")
 -- 只放行「副本一個位元組都沒有，且主檔不在或完整」的位置檔；其他都照舊停下、不覆寫
 local whole = A.header .. "\n" .. row(A, 770, 5) .. "\n"
 for _, v in ipairs({ { nil, "\n", "主檔不在、副本有一個換行" }, { whole, "\n", "副本有一個換行" }, { whole, "zzz", "副本是不明內容" },
@@ -3900,21 +3938,24 @@ for _, v in ipairs({ { nil, "\n", "主檔不在、副本有一個換行" }, { wh
     cold(A); X.tick(); note(A, 780)
     check(not X.journalApplied and read(A.own) == v[1] and read(A.own .. ".pending.txt") == v[2], v[3] .. "：停寫不覆寫")
 end
-D.disk, D.locked = { [A.own] = { whole }, [A.own .. ".pending.txt"] = {} }, A.own .. ".pending.txt"
-cold(A); X.tick()
-check(not X.journalApplied and GOS.said("stopped (unreadable)") and read(A.own) == whole, "空副本被鎖住讀不到：等，不當成空的")
-D.locked = nil; nowMs = nowMs + 11000; X.tick()
-check(X.journalApplied and x(A) == 770, "解鎖後自己接續")
-for _, name in ipairs({ "paid-slots.json", "notices/0061.txt" }) do
-    for _, main in ipairs({ "", "kept\n" }) do
-        local file = X.folder() .. name
-        D.disk = { [file] = main ~= "" and { main } or nil, [file .. ".pending.txt"] = {} }
-        local opened, whyNot = MVM.Files.load(file, function() return {} end)
-        local text, why2 = MVM.Files.resume(file, function() return true end)
-        check(opened == nil and whyNot == "incomplete backup" and text == nil and why2 == "incomplete backup",
-            name .. " 的空副本照舊停下（主檔" .. (main == "" and "不在" or "還在") .. "）")
+-- 讀不到（一開始就鎖住、核對時才鎖住、核對時讀到一半出錯）不是內容不完整：原因要寫對，排除後自己接上
+for _, k in ipairs({ A.own, A.own .. ".pending.txt" }) do
+    for _, how in ipairs({ "locked", "again", "half" }) do
+        D.disk = { [A.own] = { whole }, [A.own .. ".pending.txt"] = { "" } }
+        D.locked, D.again, D.half, D.opens = how == "locked" and k or nil, how ~= "locked" and k or nil, how == "half", 0
+        cold(A); X.tick()
+        local stopped = not X.journalApplied and x(A) ~= 770 and GOS.said("stopped (unreadable)")
+            and read(A.own) == whole and read(A.own .. ".pending.txt") == ""
+        D.locked, D.again = nil, nil
+        nowMs = nowMs + 11000; X.tick()
+        check(stopped and X.journalApplied and x(A) == 770, "空副本旁讀不到就等、解除後自己接續：" .. how .. " " .. k:match("txt.*$"))
     end
 end
+-- 追加復原驗整份內容時，第二個參數要明確給 false（Kahlua 少傳的固定參數不保證是 nil）
+D.disk = { [A.own] = { whole }, [A.own .. ".pending.txt"] = { "append\t" .. (#whole - 1) .. "\n" .. row(A, 771, 6) .. "\n!complete\n" } }
+local argc, initial
+MVM.Files.resume(A.own, function(...) argc, initial = select("#", ...), select(2, ...); return true end)
+check(argc == 2 and initial == false, "追加復原的驗證回呼收到兩個參數")
 -- 副本接不上、內容壞掉的共用檔：主檔完整就照用，否則略過；檔案修好後補回
 crashed()
 D.disk[parts[2]] = { "snapshot\t-1\n" .. B.header .. "\n!complete\n" }
@@ -9392,6 +9433,17 @@ for _, product in ipairs(MVM.PRODUCTS) do
     D.disk[path .. ".pending.txt"] = nil
     D.disk[path] = { "" }; PS.poll(product)
     check(PS.of[product].status.error == "invalid_json" and PLANS[product].rentalPrice == 470, "零長新檔不退回舊價")
+    -- 跟錢有關：空副本分不清管理員那次改價寫到哪，不管主檔在不在都等服主處理
+    local legacy = files[path]
+    files[path] = nil
+    for _, main in ipairs({ (saved:gsub('"price": 470', '"price": 490')), false }) do
+        D.disk[path], D.disk[path .. ".pending.txt"] = main and { main } or nil, { "" }
+        PS.start(); PS.poll(product)
+        check(PLANS[product].rentalPrice == 470 and CALLS[product] == calls and PS.of[product].status.state == "error"
+            and (D.disk[path] and table.concat(D.disk[path])) == (main or nil) and table.concat(D.disk[path .. ".pending.txt"]) == "",
+            "名額設定的空副本照舊停下、不套價、不覆寫（主檔" .. (main and "還在" or "不在") .. "）")
+    end
+    files[path], D.disk[path], D.disk[path .. ".pending.txt"] = legacy, { "" }, nil
 end
 do
     local path = PS.path(CP)

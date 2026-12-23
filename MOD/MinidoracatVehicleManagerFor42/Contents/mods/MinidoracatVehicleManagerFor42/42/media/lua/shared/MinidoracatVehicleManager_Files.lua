@@ -133,25 +133,31 @@ end
 
 -- readLine 無法區分有無檔尾 LF。位置檔只寫 ASCII＋LF；跳過前段，不在每次追加時建整本字串。
 local function checkTail(r, length, line)
-    if r:skip(length) ~= length or r:read() ~= 10 then return false end
+    if checkedLine(r:skip(length)) ~= length or checkedLine(r:read()) ~= 10 then return false end
     if line and checkedLine(r:readLine()) ~= line then return false end
     return checkedLine(r:readLine()) == nil
 end
 
 local function tailMatches(path, length, line)
     local opened, r = pcall(reader, path)
-    if not opened or not r then return false end
+    if not opened or not r then return false, "unreadable" end
     local ok, matches = pcall(checkTail, r, length, line)
-    return pcall(r.close, r) and ok and matches
+    if pcall(r.close, r) and ok then return matches end
+    return false, "unreadable"
 end
 
--- 剛開副本就中斷：副本一個位元組都沒有。副本核對完才會動主檔，所以主檔還沒有，或仍是上次完整寫完的（有檔尾換行）。
+-- 剛開副本就被強制關閉：副本一個位元組都沒有。開副本時主檔不是沒動過，就是已寫完並讀回核對（跨根復原後的封存）。
+-- 沒有 fsync，整機斷電不保證這個順序，所以只給能從帳本重建的檔用。
 local function untouched(path, text)
-    if text and not tailMatches(path, #text, nil) then return false end
+    if text then
+        local whole, why = tailMatches(path, #text, nil)
+        if not whole then return false, why end
+    end
     local opened, r = pcall(reader, path .. ".pending.txt")
-    if not opened or not r then return false end
+    if not opened or not r then return false, "unreadable" end
     local ok, byte = pcall(r.read, r)
-    return pcall(r.close, r) and ok and byte == -1
+    if pcall(r.close, r) and ok and byte then return byte == -1 end
+    return false, "unreadable"
 end
 
 -- rebuildable：內容能從別處重建的檔，空副本不必停
@@ -164,9 +170,10 @@ local function resume(path, parse, readonly, rebuildable)
         -- 本模組寫完候選並核對後才改主檔。可辨識的未完成寫入沒有承諾；不明副本仍停寫。
         if staged and staged ~= "done" and not sealed(staged) then
             local mode = staged:match("^([a-z]+)")
-            if (not mode or (mode ~= ("snapshot"):sub(1, #mode) and mode ~= ("append"):sub(1, #mode)))
-                and not (rebuildable and untouched(path, text)) then
-                return nil, "incomplete backup"
+            if not mode or (mode ~= ("snapshot"):sub(1, #mode) and mode ~= ("append"):sub(1, #mode)) then
+                local fresh, unread
+                if rebuildable and staged == "" then fresh, unread = untouched(path, text) end
+                if not fresh then return nil, unread or "incomplete backup" end
             end
         end
         -- 舊版車名與帳號可以含字面 U+FFFD，只有檔尾出現才是截斷訊號。

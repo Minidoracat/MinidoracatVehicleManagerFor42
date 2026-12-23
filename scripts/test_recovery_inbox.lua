@@ -37,16 +37,18 @@ local files, unreadable, failWrite, reads, writes, legacy = {}, {}, {}, {}, {}, 
 local function fileReader(path)
     reads[path] = (reads[path] or 0) + 1
     if unreadable[path] then return nil end
-    local text, lines, pos = files[path] or legacy[path], {}, 1
+    local text, pos = files[path] or legacy[path], 1
     if text == nil then return nil end
-    while pos <= #text do
-        local s, e = text:find("\r?\n", pos)
-        if s == nil then lines[#lines + 1] = text:sub(pos); break end
-        lines[#lines + 1] = text:sub(pos, s - 1)
-        pos = e + 1
-    end
-    local i = 0
-    return { readLine = function() i = i + 1; return lines[i] end, close = function() end }
+    return { readLine = function()
+            if pos > #text then return nil end
+            local s, e = text:find("\r?\n", pos)
+            local line = text:sub(pos, (s or #text + 1) - 1)
+            pos = (e or #text) + 1
+            return line
+        end,
+        skip = function(_, n) local k = math.min(n, #text - pos + 1); pos = pos + k; return k end,
+        read = function() pos = pos + 1; return text:byte(pos - 1) or -1 end,
+        close = function() end }
 end
 local function fileWriter(path, append)
     local buf = {}
@@ -312,6 +314,15 @@ RV.locked("LEDGER_RECORDS_MISSING")
 check(files[EVI] == nil and field("evidence") == "false", "unreadable old evidence is not shadowed")
 RV.stop()
 unreadable[EVI], legacy[EVI] = nil, nil
+
+-- 13c. 證據的副本是空的：分不清前一次寫到哪，不管主檔在不在都不動
+for _, main in ipairs({ oldEvidence, false }) do
+    files[EVI], files[EVI .. ".pending.txt"] = main or nil, ""
+    RV.locked("LEDGER_RECORDS_MISSING")
+    check(files[EVI] == (main or nil) and files[EVI .. ".pending.txt"] == "" and field("evidence") == "false", "empty evidence copy stops the write")
+    RV.stop()
+end
+files[EVI], files[EVI .. ".pending.txt"] = nil, nil
 
 -- 14. 從頭到尾帳本與旁邊的匯出檔都沒被動過（shardFacts 在第 12 步由測試自己拿掉，這裡放回再比）
 O.R.shardFacts = { [1] = { state = "read", expected = 1, records = 1, entries = 0 },
