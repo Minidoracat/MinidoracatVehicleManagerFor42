@@ -8854,7 +8854,7 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     v.seats[0] = ST
     -- 遊戲的計時動作（IsoGameCharacter.java:9192-9225、5484-5495）：每幀問排在第一個的還有沒有效；busy＝放進去過幾次、bar＝進度條被歸零幾次
     local stack, busy, bar, down, shift, cruise, aim, trigger, pad, began = {}, 0, 0, false, false, false, false, false, -1, false
-    local keyboard = true
+    local keyboard, asleep = true, false
     local actions = { isEmpty = function() return #stack == 0 end, get = function(_, i) return stack[i + 1] end,
         push = function(_, act) stack[#stack + 1] = act; busy = busy + 1 end,
         removeElement = function(_, act) for i, a in ipairs(stack) do if a == act then return table.remove(stack, i) end end end }
@@ -8866,6 +8866,8 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
     function v:isKeyboardControlled() return keyboard end
     function ST:getJoypadBind() return pad end
     function ST:isAiming() return aim end
+    function ST:isAsleep() return asleep end
+    function ST:getIgnoreMovement() return false end
     function v:isRegulator() return cruise end
     isKeyDown = function(key) return key == "Forward" and down or key == "CruiseControl" and shift end
     isJoypadRTPressed = function(id) assert(id ~= -1, "-1 會問到任何一支手把"); return trigger end
@@ -8897,7 +8899,15 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         step()
         G.keylessTick()
         down, trigger, shift, cruise, aim = t.hold == true, false, false, t.cruise == true, t.aim == true
-        if t.aim then G.keylessWatch(ST); step(); G.keylessTick() end -- 舉著槍時控制器不再讀按鍵：放開 W 之後的每一幀都還可能試
+        if t.aim or t.sleep then -- 舉著槍、睡著時控制器不再讀按鍵：放開 W 之後的每一幀（醒來那一幀）都還可能試
+            asleep = t.sleep == true
+            local before = busy
+            G.keylessWatch(ST)
+            if t.sleep then assert(busy == before, "睡著時不放動作") end
+            step()
+            G.keylessTick()
+            asleep = false
+        end
         G.keylessWatch(ST)
         if t.begin then t.begin:begin() end -- 按 X 拉槍機、按 E 下車（IsoPlayer.java:2331-2333）
         cruise = cruise or t.shift == true -- 放開定速鍵那一幀，控制器才把定速巡航打開
@@ -8925,7 +8935,8 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         check(frame({ tire = false, radio = true, hold = true }) == ok and frame({ tire = false, radio = true, n = true }) == ok
             and frame({ tire = false, radio = true, cancel = true }) == ok, "單機按 W：沒問輪胎又有台詞時，按著不放、同一幀按 N、同一幀開槍清掉佇列，都只發動一次")
         check(frame({ tire = false, radio = true, w = false, cruise = true }) == ok and frame({ tire = false, radio = true, w = false, shift = true }) == ok
-            and frame({ tire = false, radio = true, aim = true }) == ok, "單機：定速巡航、按定速鍵重新打開、舉槍前踩著的油門讓原版試發動時也看得到")
+            and frame({ tire = false, radio = true, aim = true }) == ok and frame({ tire = false, radio = true, sleep = true }) == ok,
+            "單機：定速巡航、按定速鍵重新打開、舉槍前或睡前踩著的油門讓原版試發動時也看得到")
         pad = 0
         local rt = frame(gap)
         pad = -1
@@ -8978,9 +8989,15 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         G.keylessStart(ST)
         say = ICON
         local drives = tire(v, "ok")
+        down = true
+        G.keylessWatch(ST)
+        local put = #stack == 1
+        G.keylessTick() -- 圖示還留著的每一拍都再出錯一次
+        down = false
         MVM.Own.canUse, MVM.log, say = canUse, log, nil
         G.keylessStart(ST)
-        check(kept and cleaned and drives and logged == 3, "單機：看圖示出錯時，裝填照常進行、照常收尾，車子照樣能開，只記 log")
+        check(kept and cleaned and drives and logged == 1, "單機：看圖示出錯時，裝填照常進行、照常收尾，車子照樣能開，同一種錯只記一次 log")
+        check(put and #stack == 0, "單機：看圖示一直出錯時，OnTick 不中斷、照樣把放的動作收掉")
         local bare = { isValid = function() return true end } -- 不是從 ISBaseTimedAction 來的動作，沒有收尾的方法
         stack = { LuaTimedActionNew.new(bare) }
         G.keylessWatch(ST)
@@ -9004,7 +9021,14 @@ do -- 單機：和按 W 落在同一幀的事。一幀的順序照 Java：控制
         step()
         busy, down, keyboard = 0, true, false
         G.keylessWatch(ST) -- 分割畫面：第一位按 W，第二位坐在另一台車上
-        keyboard = true
+        keyboard, parked = true, parked + busy
+        G.keylessWatch(ST) -- 踩著油門
+        step()
+        v.seats[0] = nil
+        G.keylessWatch(ST) -- 下車
+        v.seats[0], down, aim, busy = ST, false, true, 0
+        G.keylessWatch(ST) -- 坐回來只舉槍
+        aim = false
         check(parked == 0 and busy == 0, "單機：沒踩油門只舉槍、引擎已在發動、別的玩家在按 W 時不放動作（別的 MOD 看不到多出來的動作）")
         down = false
         G.keylessWatch(ST)

@@ -433,12 +433,16 @@ function G.keylessStart(p)
     if was then return end -- 還沒消失的舊圖示（剛從別台車過來）：不是這次按的，只清掉，下次按才看得出來
     if v:getEngineCondition() > 0 and v:getEngineQuality() > 0 then v:engineDoStarting() else v:tryStartEngine(true) end
 end
--- 遊戲問輪胎、問動作有沒有效時順便看：上一幀就在的圖示不再查一次權限；看的時候出錯不能連累車子能不能開、玩家正在做的動作
-local function look(p)
-    if shown[p] then return end
+-- 看的時候出錯不能連累車子能不能開、玩家正在做的動作、分割畫面的其他人；同一種錯只記一次
+local lastErr
+local function safeStart(p)
     local ok, err = pcall(G.keylessStart, p)
-    if not ok then MVM.log("keyless start check failed: " .. tostring(err)) end
+    if ok or err == lastErr then return end
+    lastErr = err
+    MVM.log("keyless start check failed: " .. tostring(err))
 end
+-- 遊戲問輪胎、問動作有沒有效時順便看：上一幀就在的圖示不再查一次權限
+local function look(p) if not shown[p] then safeStart(p) end end
 
 -- 原版與第三方車的輪胎都用這個檢查（template_tire.txt:105）。Java 第一次用到時就把函式記住（LuaManager.java:1491-1527），之後再包
 -- 沒有作用，所以載入這個檔就包：讀檔時人在車上的話，OnEnterVehicle 比 OnGameStart 早（IngameState.java:761-765），別的 MOD 可能
@@ -484,19 +488,21 @@ end
 -- 這一幀才開始的動作（按 X 拉槍機、按 E 下車；IsoPlayer.java:2331-2333）排在下面放好之後、試發動之前，會把放的那個清掉
 -- （IsoGameCharacter.java:5471-5477），所以駕駛的動作一開始就先包好
 local begin = ISBaseTimedAction.begin
-function G.keylessBegin(action)
+function G.keylessBegin(action, ...)
     local p = action.character
     local v = p:getVehicle()
     if v and v:isDriver(p) then lookIn(action, p) end
-    return begin(action)
+    return begin(action, ...)
 end
 
 -- 每個本機玩家更新的開頭（IsoPlayer.java:2286），排在試發動前面。控制器用的是上一幀讀到的按鍵，所以上一幀踩著也算；定速巡航沒踩油門
 -- 也會試，按著定速鍵可能就在試發動那一步才打開（CarController.java:206、428-463）；舉著槍時控制器停在舉槍前讀到的。鍵盤只歸
--- 沒被拖著的第一位玩家（BaseVehicle.java:4681-4684）。這裡只決定要不要看，會不會發動只認圖示
+-- 沒被拖著的第一位玩家（BaseVehicle.java:4681-4684）。睡著、不能動的時候控制器不跑、記著睡前讀到的按鍵（IsoPlayer.java:2319-2321），
+-- 所以也不更新。這裡只決定要不要看，會不會發動只認圖示
 function G.keylessWatch(p)
     local v = p:getVehicle()
-    if v == nil or not v:isDriver(p) then return end
+    if v == nil or not v:isDriver(p) then gas[p] = nil return end
+    if p:isAsleep() or p:getIgnoreMovement() then return end
     local pad, last = p:getJoypadBind(), gas[p]
     local now = v:isKeyboardControlled() and (isKeyDown("Forward") or isKeyDown("CruiseControl"))
         or pad ~= -1 and isJoypadRTPressed(pad) or v:isRegulator() or last and p:isAiming()
@@ -793,7 +799,7 @@ function G.keylessTick()
     for i = 0, getNumActivePlayers() - 1 do
         local p = getSpecificPlayer(i)
         if p then
-            G.keylessStart(p)
+            safeStart(p)
             if looks[p] then p:getCharacterActions():removeElement(looks[p].action) end -- 這一幀沒問到（人在還沒載入的格子）就收掉
         end
     end
