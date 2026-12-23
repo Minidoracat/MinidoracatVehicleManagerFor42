@@ -106,9 +106,11 @@ function O.principal(player)
     return name
 end
 
+-- 看角色本身的權限（同客戶端的 MVM.clientIsAdmin），不用 checkPermissions；單人沒有管理員
 function O.isAdmin(player)
-    return isServer() and Capability ~= nil and O.principal(player) ~= nil
-        and checkPermissions(player, Capability.ManipulateVehicle) == true
+    if not isServer() or Capability == nil or O.principal(player) == nil then return false end
+    local role = player:getRole()
+    return role ~= nil and role:hasCapability(Capability.ManipulateVehicle) == true
 end
 
 -- 管理員越權（面板開關）：只存記憶體，帳號 → 開啟當時的 IsoPlayer。重新登入（或死亡重生）換成新物件、
