@@ -182,7 +182,7 @@
       "wid": "3812497744",
       "mod_id": "Trucksmith",
       "name": "[RKC]TRUCKSMITH Vehicle",
-      "acked_time_updated": 1797413467,
+      "acked_time_updated": 1797894305,
       "affects": [
         "ActionGuards G.wrapFarMove（包 Trucksmith.FarMove.resolve：遠距搬運車上容器時套用原版的安全屋搜刮規則，綁定的車要該容器的動作碼 MVM.containerAction）"
       ],
