@@ -3685,7 +3685,11 @@ for _, v in ipairs({ { ap, "again" }, { apPending, "locked" }, { apPending, "aga
     D[v[2]] = nil; nowMs = nowMs + 11000
     check(stopped and select(3, AP.get({oid="old"})) and not AP.blocked, "外觀的空副本旁讀不到就等、解除後自己接續：" .. v[2] .. " " .. v[1])
 end
+-- 行數比最後一行的字數多：跳過正規化長度後，剩下的還含前一行的換行
+local manyLines = ""
+for i = 1, 9 do manyLines = manyLines .. "v" .. i .. "\t0\t0\t0\tcarVan\r\n" end
 for _, v in ipairs({ { car:sub(1, -2), "", "主檔最後一行沒換行" }, { car .. "broken\n", "", "主檔內容壞掉" }, { "", "", "主檔也是空的" },
+    { manyLines .. "z\t0\t0\t0\t", "", "CRLF 主檔很多行、最後一行沒換行" },
     { "@miniLabels\t1\r\n" .. car:sub(1, -2), "", "CRLF 主檔最後一行沒換行" }, { car:gsub("\n", "\r"), "", "CRLF 主檔斷在 CR" },
     { car, "\n", "副本有一個換行" }, { car, "zzz", "副本是不明內容" }, { nil, "zzz", "主檔不在、副本是不明內容" } }) do
     D.disk[ap], D.disk[apPending], warning = v[1] and { v[1] } or nil, { v[2] }, nil
@@ -3782,17 +3786,20 @@ N.add(who, {key=key, oid="cut"}, false)
 check(not N.markRead(who, nowMs) and select(2, N.list(who)) == seen and readNew(np) == whole and readNew(npPending) == "",
     "通知的副本只開了檔沒寫進去：已讀不假成功、主檔不動")
 D.cut = nil; nowMs = nowMs + 11000; fire("OnTickEvenPaused")
+-- 讀檔會替沒寫完的收尾：先看磁碟再讀
+local kept = readNew(np):find("\tcut\t", 1, true) and readNew(npPending):sub(-3) == "\n!\n"
 N.cache[who] = nil
 local again, mark = N.list(who)
-check(#again == 4 and again[4].oid == "cut" and again[4].id == 10 and mark == seen and readNew(npPending):sub(-3) == "\n!\n",
+check(kept and #again == 4 and again[4].oid == "cut" and again[4].id == 10 and mark == seen,
     "同一場重試就存進去，不用重開；存檔失敗的那次已讀不會跟著寫進去")
 D.disk[np], D.disk[npPending], N.cache[who] = nil, nil, nil
 D.cut, D.bytes = npPending, 0
 N.add(who, {key=key, oid="first"}, false)
 local none = readNew(np) == nil and readNew(npPending) == ""
 D.cut = nil; nowMs = nowMs + 11000; fire("OnTickEvenPaused")
+kept = (readNew(np) or ""):find("\tfirst\t", 1, true) and readNew(npPending):sub(-3) == "\n!\n"
 N.cache[who] = nil
-check(none and #N.list(who) == 1 and N.list(who)[1].id == 1 and N.list(who)[1].oid == "first", "第一次建檔就遇到：同一場重試也建得起來")
+check(none and kept and #N.list(who) == 1 and N.list(who)[1].id == 1 and N.list(who)[1].oid == "first", "第一次建檔就遇到：同一場重試也建得起來")
 D.disk[np], D.disk[npPending], N.cache[who] = { whole }, { "" }, nil
 D.again, D.half, D.opens = np, nil, 0
 local early = N.add(who, {key=key, oid="busy"}, false)
@@ -3807,7 +3814,7 @@ for _, v in ipairs({ { raw, "", "主檔最後一行沒換行" }, { raw:match("^(
     check(not N.add(who, {key=key}, false) and #N.list(who) == 0 and readNew(np) == v[1] and readNew(npPending) == v[2],
         "通知停下、不覆寫：" .. v[3])
 end
-D.disk[np], D.disk[npPending], N.cache[who] = nil, nil, nil; N.list(who) -- 倒掉等待中的，不留給後面的情境
+D.disk[np], D.disk[npPending], N.cache[who] = nil, nil, nil; N.list(who); N.cache[who] = nil -- 倒掉等待中的，不留給後面的情境
 files[ap], files[np], files[path], D.disk = nil, nil, nil, {}
 AP._resetForTests()
 GOS.mode("flat")
