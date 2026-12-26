@@ -28,7 +28,7 @@ Vehicle Manager lets you claim a car under your server login name so other playe
 [*] [b]Players without permission cannot[/b]:
 [list]
 [*] open or close doors, unlock, get in, start the engine
-[*] add or siphon fuel, deflate tires
+[*] add or siphon fuel (W900 fuel and water tank trailers included), deflate tires
 [*] install or remove parts, repair, smash windows, tow
 [*] install/remove AutoDrive GPS and autopilot modules, or take the headphones or the CD out of the car radio
 [/list]

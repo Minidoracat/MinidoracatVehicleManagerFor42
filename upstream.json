@@ -107,6 +107,7 @@
         "CG.RULES.msw.loadVehicle／loadContainer／launchVehicle／unloadContainer",
         "CG.RULES.W900.applyArmorRepair／setTrailerPhysicsDisabled／toggleFreezer／toggleFridge／moveVehicleImpulse",
         "CG.RULES.rLib.SetVehicleBattery／SetVehicleHeadlights",
+        "Actions.lua BUILTIN 的 W900 罐車六列（ISRefuelFromW900Cistern／ISTakeFluidFromW900Cistern／ISFillFuelPumpFromW900Cistern／ISFillW900CisternFromFluidContainer／ISFillW900CisternFromHydrant／ISRefuelW900CisternFromGasPump，都是 FUEL）",
         "ClientGuards MSW_ISLoadVehicle",
         "ClientGuards MSW_ISLaunchVehicle",
         "ClaimTags（SDVCOwner／SDVCAllowedEnter，canPlayerLoadVehicleByClaims）",
@@ -114,7 +115,7 @@
         "API.lua MVM.carriesVehicle（管理頁刪車、整台移除的 CARRIER_NOT_EMPTY、VRO 整車拆解的玩家端提示；ATAMultiSlotWrecker 零件 modData 的 msw.slots，裝車時 transmitPartModData 送到客戶端，launchVehicle 卸車時清掉該槽）",
         "OwnershipSystem permanentlyRemove hook／OnSpawnVehicleEnd 接回（MSW 裝卸車）"
       ],
-      "recheck": "42.22 載入 common＋42.20：核對 MSW_Common_Commands.lua 的 msw 處理器（loadVehicle／loadContainer 讀 trailer＋vehicle／container、launchVehicle 讀 trailer／x／y、unloadContainer 讀 trailer／x／y／z）、canPlayerLoadVehicleByClaims 讀的 SDVCOwner／SDVCAllowedEnter 與逗號切段、裝車 permanentlyRemove 與卸車 addVehicleDebug 後還原的欄位；W900Commands.lua 的 W900 處理器（applyArmorRepair 讀 vehicle／part／condition，以及 setTrailerPhysicsDisabled、toggleFreezer、toggleFridge；moveVehicleImpulse 若加回伺服器處理器要重看）；rLib.Commands.lua 的 Server_<cmd> 分派與 vehicleId 欄位；rLib.Vehicles.Armor.lua／ArmorSync.lua 送的耐久值（armor.logic、armor.condition）；rSemiTruck.lua 拖掛同步與防撞桿；MSW_ISLoadVehicle／MSW_ISLaunchVehicle 的類別名、vehicle／trailer 欄位與 perform 送的指令；MSW_ISVehicleMenu.lua 的 ATAMultiSlotWrecker 判定；mod.info 的 id 仍是 rSemiTruck（ClaimTags 依它啟用）。出現新的改車伺服器指令 → CG.RULES 加一列（附出處檔:行號）＋ harness 情境 F1 加正反例。新增高於 42.20 的版本目錄（例如 42.21/）＝載入的檔案搬家，watch_files 跟著改。",
+      "recheck": "42.22 載入 common＋42.20：核對 MSW_Common_Commands.lua 的 msw 處理器（loadVehicle／loadContainer 讀 trailer＋vehicle／container、launchVehicle 讀 trailer／x／y、unloadContainer 讀 trailer／x／y／z）、canPlayerLoadVehicleByClaims 讀的 SDVCOwner／SDVCAllowedEnter 與逗號切段、裝車 permanentlyRemove 與卸車 addVehicleDebug 後還原的欄位；W900Commands.lua 的 W900 處理器（applyArmorRepair 讀 vehicle／part／condition，以及 setTrailerPhysicsDisabled、toggleFreezer、toggleFridge；moveVehicleImpulse 若加回伺服器處理器要重看）；rLib.Commands.lua 的 Server_<cmd> 分派與 vehicleId 欄位；rLib.Vehicles.Armor.lua／ArmorSync.lua 送的耐久值（armor.logic、armor.condition）；rSemiTruck.lua 拖掛同步與防撞桿；MSW_ISLoadVehicle／MSW_ISLaunchVehicle 的類別名、vehicle／trailer 欄位與 perform 送的指令；MSW_ISVehicleMenu.lua 的 ATAMultiSlotWrecker 判定；mod.info 的 id 仍是 rSemiTruck（ClaimTags 依它啟用）。出現新的改車伺服器指令 → CG.RULES 加一列（附出處檔:行號）＋ harness 情境 F1 加正反例。新增高於 42.20 的版本目錄（例如 42.21/）＝載入的檔案搬家，watch_files 跟著改。W900 罐車的六個抽注動作（shared/TimedActions）：類別名稱、欄位 part／sourcePart／fuelPump／fuelStation／hydrant／item、有哪些伺服器端函式（serverStart／animEvent／serverStop／complete）、ISRefuelW900CisternFromGasPump 是否仍繼承 ISRefuelFromGasPump，玩家端是否仍只在 update 用 setPipedFuelAmount 寫加油機、只在 stop 經 applyHydrantDrain 扣消防栓；多了別的罐車動作就補一列。",
       "watch_files": [
         "mods/rSemiTruck/42.20/mod.info",
         "mods/rSemiTruck/common/media/lua/server/MSW_Common_Commands.lua",
@@ -128,7 +129,17 @@
         "mods/rSemiTruck/common/media/lua/client/rLib.Vehicles.Armor.lua",
         "mods/rSemiTruck/common/media/lua/client/rSemiTruck.lua",
         "mods/rSemiTruck/common/media/lua/client/VehicleEnterFix.lua",
-        "mods/rSemiTruck/common/media/lua/shared/rSemiTruck/ArmorSync.lua"
+        "mods/rSemiTruck/common/media/lua/shared/rSemiTruck/ArmorSync.lua",
+        "mods/rSemiTruck/common/media/lua/shared/TimedActions/ISRefuelFromW900Cistern.lua",
+        "mods/rSemiTruck/common/media/lua/shared/TimedActions/ISTakeFluidFromW900Cistern.lua",
+        "mods/rSemiTruck/common/media/lua/shared/TimedActions/ISFillFuelPumpFromW900Cistern.lua",
+        "mods/rSemiTruck/common/media/lua/shared/TimedActions/ISFillW900CisternFromFluidContainer.lua",
+        "mods/rSemiTruck/common/media/lua/shared/TimedActions/ISFillW900CisternFromHydrant.lua",
+        "mods/rSemiTruck/common/media/lua/shared/TimedActions/ISRefuelW900CisternFromGasPump.lua",
+        "mods/rSemiTruck/common/media/lua/shared/W900_HydrantWater.lua",
+        "mods/rSemiTruck/common/media/lua/shared/W900_CisternParts.lua",
+        "mods/rSemiTruck/common/media/lua/client/W900_CisternContext.lua",
+        "mods/rSemiTruck/common/media/lua/client/W900_CisternRefuel.lua"
       ]
     },
     {

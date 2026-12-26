@@ -125,6 +125,27 @@ local function canRepair(a) return allowed(a.character, repairCar(a), "REPAIR") 
 -- 調頭燈角度（ISConfigHeadlight 沒有 complete：多人在 perform 先送 vehicle.configHeadlight 再改本機燈光，伺服器擋下時本機已變）
 guardValid(ISConfigHeadlight, canRepair)
 
+-- early 的動作（W900 抽注）一次可以做幾十分鐘：每秒重看一次權限（guardValid 每個動作只看一次）。
+-- 多人時加油機與消防栓的存量由伺服器在動作結束時結算（serverStop、complete），避免中止或拒絕後兩邊對不上
+local NO_WRITE = { setPipedFuelAmount = function() end }
+local watched = {}
+local function watchLong(cls, pump)
+    if cls == nil or watched[cls] then return end
+    watched[cls] = true
+    local update = cls.update
+    cls.update = function(a)
+        local t = getTimestampMs()
+        if not MVM.recent(t, a._mvmOkAt, 1000) then a._mvmOk, a._mvmOkAt = nil, t end
+        if not isClient() then return update(a) end
+        local real = pump and a[pump]
+        if real then a[pump] = NO_WRITE end
+        update(a)
+        if real then a[pump] = real end
+    end
+    local drain = cls.applyHydrantDrain -- 消防栓灌水罐：上游的 stop 會扣存水（ISFillW900CisternFromHydrant.lua:27-35、66-70）
+    if drain then cls.applyHydrantDrain = function(a, n) if not isClient() then return drain(a, n) end end end
+end
+
 function MVM.guardThirdParty()
     -- MSW（rSemiTruck 多槽拖車）：裝車要被裝的車與拖車都有 TOW，卸車要拖車有 TOW；綁定的車只能裝上已綁定的拖車
     -- （伺服器 CARRIER_UNBOUND）。perform 只送 msw 命令（MSW_ISLoadVehicle.lua:27-33、MSW_ISLaunchVehicle.lua:39-45）
@@ -171,6 +192,18 @@ function MVM.guardThirdParty()
         end
         return true
     end)
+    -- W900 油罐／水罐拖車的抽注（adapter 清單裡 early 的那幾個）：有 complete、伺服器也會判，但玩家端一開始就會先改本機的數字
+    for _, spec in ipairs(MVM.ADAPTERS) do
+        if spec.early then
+            guardOnce(_G[spec.class], function(a)
+                local ok = false
+                for _, act in ipairs(MVM.requiredActions(spec, a)) do ok = ok or allowed(a.character, spec.vehicleOf(a), act) end
+                for _, extra in ipairs(spec.also or {}) do ok = ok and allowed(a.character, extra.vehicleOf(a), extra.action) end
+                return ok
+            end)
+            watchLong(_G[spec.class], spec.pump)
+        end
+    end
     guardOnce(VRO and VRO.DoFixAction, canRepair)
     guardOnce(ISRebuildEngine, canRepair)
     guardOnce(EHRRepairHeater, canRepair)

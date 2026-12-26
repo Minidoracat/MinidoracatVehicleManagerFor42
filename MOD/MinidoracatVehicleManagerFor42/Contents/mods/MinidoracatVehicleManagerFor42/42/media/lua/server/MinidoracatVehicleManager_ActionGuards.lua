@@ -36,16 +36,19 @@ local G = {}
 MVM.Guards = G
 
 local INTENT_TTL_MS = 180000 -- 排入佇列到 server 執行：走位＋動作時間
-local INTENTS_PER_ACTOR = 16
+local EARLY_INTENT_TTL_MS = 7200000 -- early 的動作一次可以做幾十分鐘，排在後面的那一個要等它做完
+local INTENTS_PER_ACTOR = 64 -- 佇列可以排很多動作，前面的 early 動作做完之前都不會用掉
 -- watchdog 每 WATCHDOG_MS 跑一次、每次最多查 WATCHDOG_BATCH 人（每秒上限 100 人，與舊的 0.1 秒×10 人相同）。
 -- 每人照沙盒 WatchdogIntervalSeconds 到期；到期後最慢 0.25 秒內查到（舊做法 0.1 秒）
 local WATCHDOG_MS, WATCHDOG_BATCH = 250, 25
+-- early 的動作（W900 抽注）被拒後隔這麼久再推一次零件的量：玩家端收到拒絕之後還會再更新一次才停，馬上推回會被它蓋掉
+local RESYNC_MS = 2000
 -- 室內巡查請出一次後這麼久不再查這個人：等他的位置同步回來，也不重複觸發上游的離開流程（client/RVClientMP_V3.lua:79-116）
 local RV_GRACE_MS = 5000
 
 -- due／seen：IsoPlayer → 下次檢查時間／最後一次在在線清單看到的時間（watchdog）；summons：IsoPlayer → 經本 MOD 放行的召喚車 id；
--- summonErrs：重驗出錯已記過 log 的車 id；rvAt：IsoPlayer → 室內巡查上次請他出去的時間
-local R = { intents = {}, wrapped = {}, marks = {}, due = {}, seen = {}, summons = {}, summonErrs = {}, rvAt = {}, rewraps = 0, lastRun = 0, lastPrune = 0 }
+-- resync：VehiclePart → early 動作被拒的時間（之後再推一次它的量）；summonErrs：重驗出錯已記過 log 的車 id；rvAt：IsoPlayer → 室內巡查上次請他出去的時間
+local R = { intents = {}, wrapped = {}, marks = {}, resync = {}, due = {}, seen = {}, summons = {}, summonErrs = {}, rvAt = {}, rewraps = 0, lastRun = 0, lastPrune = 0 }
 G.R = R
 
 local function now() return getTimestampMs() end
@@ -57,10 +60,11 @@ function G.onIntent(player, who, a)
     if v == nil then return end
     local list = R.intents[who]
     if list == nil then list = {}; R.intents[who] = list end
-    local t = now()
+    local t, spec = now(), MVM.adapterFor(a.class)
     for i = #list, 1, -1 do if list[i].exp < t then table.remove(list, i) end end
     if #list >= INTENTS_PER_ACTOR then table.remove(list, 1) end
-    list[#list + 1] = { cls = a.class, sqlId = v:getSqlId(), partId = a.partId, exp = t + INTENT_TTL_MS }
+    list[#list + 1] = { cls = a.class, sqlId = v:getSqlId(), partId = a.partId,
+        exp = t + (spec and spec.early and EARLY_INTENT_TTL_MS or INTENT_TTL_MS) }
 end
 
 local function takeIntent(who, cls, vehicle, part)
@@ -93,6 +97,22 @@ local function pushback(spec, a, vehicle, part)
             end
         end
     end
+    for _, extra in ipairs(spec.also or {}) do
+        local other = extra.partOf and extra.partOf(a)
+        if other and other:getVehicle() then other:getVehicle():transmitPartModData(other) end
+    end
+end
+
+-- early 的動作被拒 RESYNC_MS 之後：零件的量再推一次
+local function resync(t)
+    local due = nil
+    for part, at in pairs(R.resync) do
+        if not MVM.recent(t, at, RESYNC_MS) then due = due or {}; due[#due + 1] = part end
+    end
+    for _, part in ipairs(due or {}) do
+        R.resync[part] = nil
+        if part:getVehicle() then part:getVehicle():transmitPartModData(part) end
+    end
 end
 
 -- need＝被擋的動作碼（玩家端提示「需要哪項權限」）；owner＝車主帳號（CommandGate.ownerFor）。
@@ -124,8 +144,9 @@ local function canUseAny(actor, vehicle, actions, context)
     return ok, reason, rec, pick
 end
 
--- 一台車的判定：受保護的車（有紀錄）要有權限；伺服器上每台受保護的車各要消費一筆 intent（消費記在 a[flag]）
-local function judge(spec, a, vehicle, part, actions, flag)
+-- 一台車的判定：受保護的車（有紀錄）要有權限；伺服器上每台受保護的車各要消費一筆 intent（消費記在 a[flag]）。
+-- wait＝還沒收到 intent 先不擋，留給下一個階段判
+local function judge(spec, a, vehicle, part, actions, flag, wait)
     local ok, reason, rec, act = canUseAny(a.character, vehicle, actions, { part = part, op = spec.class, silent = a[flag] == true })
     if rec == nil and not ok then
         -- 動作碼沒登記（第三方 adapter 的 action 函式回錯）時 canUse 不查紀錄：綁定的車從嚴拒絕，沒綁定的車照原版
@@ -135,6 +156,7 @@ local function judge(spec, a, vehicle, part, actions, flag)
     if rec == nil or not ok then return rec == nil, reason, rec, act end
     if isServer() and not a[flag] then
         if not takeIntent(O.principal(a.character), spec.class, vehicle, part) then
+            if wait then return true, reason, rec, act end
             O.audit("WARN", "ACTOR_MISMATCH", { actor = O.principal(a.character), oid = rec.oid, owner = rec.ownerUser,
                 reason = spec.class })
             return false, "ACTOR_MISMATCH", rec, act
@@ -148,9 +170,11 @@ end
 -- 只有 intent 的消費記在 action 實例上（一個動作只消費一次，雙層包裝也一樣）。一旦拒絕就整個動作都拒絕。
 -- spec.also 的車（例：拖吊的拖車）在主目標通過後逐台判定，規則相同；spec.carrier 的車載著的受保護紀錄
 -- （拖車卸車時車不在世界上）各要 TOW，不要求 intent；spec.free(a) 成立的動作不看權限（坐在車上的人開自己座位的門），
--- 伺服器上照樣要 intent，沒有就照一般規則判
-function G.decide(spec, a)
+-- 伺服器上照樣要 intent，沒有就照一般規則判。
+-- early 的動作在 serverStart 判：intent 與動作走不同的網路通道、可能晚到，這時還沒改任何量，沒收到就留給下一個階段
+function G.decide(spec, a, stage)
     if a._mvmAllow == false then return false end
+    local wait = spec.early and stage == "serverStart"
     local allow, rec, reason, act = true, nil, nil, nil
     local vehicle = spec.vehicleOf(a)
     local part = spec.partOf and spec.partOf(a) or nil
@@ -165,12 +189,12 @@ function G.decide(spec, a)
             local _
             _, rec = O.lookup(vehicle) -- 照樣帶紀錄：虛擬鑰匙的解鎖與開門免警報對車上的人一樣適用
         else
-            allow, reason, rec, act = judge(spec, a, vehicle, part, MVM.requiredActions(spec, a), "_mvmIntent")
+            allow, reason, rec, act = judge(spec, a, vehicle, part, MVM.requiredActions(spec, a), "_mvmIntent", wait)
             local guarded = rec ~= nil
             for i, extra in ipairs(spec.also or {}) do
                 local other = allow and extra.vehicleOf(a) or nil
                 if other ~= nil and other ~= vehicle then
-                    local ok2, reason2, rec2 = judge(spec, a, other, nil, { extra.action }, "_mvmIntentAlso" .. i)
+                    local ok2, reason2, rec2 = judge(spec, a, other, nil, { extra.action }, "_mvmIntentAlso" .. i, wait)
                     guarded = guarded or rec2 ~= nil
                     if not ok2 then allow, reason, rec, act = false, reason2, rec2, extra.action end
                 end
@@ -191,6 +215,13 @@ function G.decide(spec, a)
     if not allow then
         a._mvmAllow = false
         pushback(spec, a, vehicle, part)
+        if spec.early and isServer() then
+            if part then R.resync[part] = now() end
+            for _, extra in ipairs(spec.also or {}) do
+                local other = extra.partOf and extra.partOf(a)
+                if other then R.resync[other] = now() end
+            end
+        end
         if not a._mvmNotified then
             a._mvmNotified = true
             enforce(a.character, spec.class, reason or "NOT_AUTHORIZED", rec and rec.oid, act)
@@ -268,6 +299,23 @@ local SPECIAL = {
         end
         return r
     end },
+    -- 原版的 complete 只加油箱（ISRefuelFromGasPump.lua:82-96），多人時加油機在這裡扣（ClientGuards 的 watchLong）。
+    -- 開始時算的只當「預計搬多少」，兩邊都從現在的量加減：做到一半別人也用了同一台加油機或同一個罐，就只搬還搬得動的那些
+    -- （units，加油機單位）。取整前扣掉 1e-6：小數算出來差一點點，ceil 就會多留 1 單位。
+    -- 一個動作只結算一次（後載 MOD 包住再重包會經過兩層）；零件不見了交給原版回 false
+    ISRefuelW900CisternFromGasPump = { complete = function(a, orig)
+        if not isServer() or a._mvmPumped or a.part == nil then return orig(a) end
+        a._mvmPumped = true
+        local used, litres = a.pumpStart - a.pumpTarget, a.tankTarget - a.tankStart
+        local left, tank = a.fuelStation:getPipedFuelAmount(), a.part:getContainerContentAmount()
+        local units = used > 0 and math.max(0, math.min(used, left, (a.part:getContainerCapacity() - tank) * used / litres)) or 0
+        if units > 0 then tank = tank + units * litres / used end
+        if tank ~= a.tankTarget then R.resync[a.part] = now() end -- 玩家端停下前還會寫一次預計的量
+        a.tankTarget = tank
+        local r = orig(a)
+        if r and units > 0 then a.fuelStation:setPipedFuelAmount(math.ceil(left - units - 1e-6)) end
+        return r
+    end },
 }
 
 -- complete 放行：通知停車保全這台車（與 also 的車）是授權改的，不當成被破壞而復原。目標在原函式之前取（原函式可能把車移出世界）。
@@ -299,9 +347,13 @@ end
 
 -- 單機拒絕後自己停下這一串（多人由伺服器回拒絕、客戶端 forceStop，LuaTimedActionNew.java:99-100）。
 -- complete 在 perform 之後才呼叫、引擎不看回傳值（IsoGameCharacter.java:9185-9188），那時下一個動作已經開始；
--- 佇列空時不清：clear 會對被拒的動作多呼叫一次 stop（IsoGameCharacter.java:5468-5477）
-local function haltLocal(a, stage)
-    if isServer() then return end
+-- 佇列空時不清：clear 會對被拒的動作多呼叫一次 stop（IsoGameCharacter.java:5468-5477）。
+-- 多人的 early 動作在結尾之前就被拒：伺服器讓它馬上到期，下一個 tick 的 complete 回拒絕，不必等它做完（NetTimedAction.java:178-180）
+local function halt(spec, a, stage)
+    if isServer() then
+        if spec.early and (stage == "serverStart" or stage == "update") then a.netAction:forceComplete() end
+        return
+    end
     if stage ~= "complete" then
         if a.action then a:forceStop() end -- 同原版解鎖失敗：stop 會清佇列
         return
@@ -313,8 +365,8 @@ end
 local function makeWrapper(spec, stage, orig)
     local special = SPECIAL[spec.class] and SPECIAL[spec.class][stage]
     return function(a, ...)
-        if not G.decide(spec, a) then
-            haltLocal(a, stage)
+        if not G.decide(spec, a, stage) then
+            halt(spec, a, stage)
             if stage == "complete" then return false end
             return
         end
@@ -335,8 +387,8 @@ end
 local function wrapUpdate(spec, orig)
     return function(a, ...)
         -- update 在 client 也會跑（本機預覽）；權威端每次都重驗，撤權後停止扣油／加油（單機連動作一起停）
-        if isClient() or G.decide(spec, a) then return orig(a, ...) end
-        haltLocal(a, "update")
+        if isClient() or G.decide(spec, a, "update") then return orig(a, ...) end
+        halt(spec, a, "update")
     end
 end
 
@@ -345,11 +397,13 @@ function G.install(reason)
     for _, spec in ipairs(MVM.ADAPTERS) do
         local cls = _G[spec.class]
         if type(cls) == "table" then
+            if spec.early and cls.serverStart == nil then cls.serverStart = function() end end -- 沒有就補空的：開始時才判得到
             for _, stage in ipairs(spec.stages) do
                 local cur = cls[stage]
-                if type(cur) == "function" and not R.marks[cur] then
+                -- 繼承來的函式可能是父類別那一列的包裝：照樣包自己的一層（W900 的加油機灌油罐繼承原版 ISRefuelFromGasPump）
+                if type(cur) == "function" and R.marks[cur] ~= spec.class then
                     local w = stage == "update" and wrapUpdate(spec, cur) or makeWrapper(spec, stage, cur)
-                    R.marks[w] = true
+                    R.marks[w] = spec.class
                     cls[stage] = w
                     local key = spec.class .. "." .. stage
                     if R.wrapped[key] then
@@ -755,6 +809,7 @@ function G.watchdog()
     if O.state() == nil then return end
     local t = now()
     if MVM.recent(t, R.lastRun, WATCHDOG_MS) then return end
+    resync(t)
     -- RECOVERY_REQUIRED 時帳本不可寫，但仍以記憶體帳本唯讀執法（lookup 的唯讀分支）
     O.ready()
     R.lastRun = t

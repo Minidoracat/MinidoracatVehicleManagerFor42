@@ -45,6 +45,11 @@ end
 local ITEM_PUSH = { "item", "condition" }
 local TUNING_PUSH = { "item", "condition", "moddata" }
 
+-- W900（rSemiTruck，Workshop 3409472393）油罐／水罐拖車的抽注，用 early：每公升約 1 秒，一次可以做幾十分鐘，所以伺服器在開始時
+-- 就判定，拒絕就馬上收掉（ActionGuards 的 G.install、halt），玩家端做到一半也每秒重看（ClientGuards 的 watchLong）。
+-- pump＝動作裡放加油機的欄位：多人時玩家端不寫它的存量，由伺服器在動作結束時算
+local W900_STAGES = { "serverStart", "update", "complete", "serverStop" }
+
 -- push：拒絕後要推回的權威狀態（server 端解讀）
 local BUILTIN = {
     { class = "ISInstallVehiclePart", action = "REPAIR", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "complete" }, push = ITEM_PUSH },
@@ -133,6 +138,21 @@ local BUILTIN = {
     -- 油罐車與車之間抽油（TsarLiqudTanker_ISRefuelFromFuelTruck.lua:56-81）：兩台車的油量都改，油罐車放 also
     { class = "ISRefuelFromLiqudTanker", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "complete", "serverStop" },
       push = { "moddata" }, also = { { vehicleOf = function(a) return a.tank and a.tank:getVehicle() or nil end, action = "FUEL" } } },
+    -- W900 油罐拖車加進別的車：兩台車的油量都改
+    { class = "ISRefuelFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+      push = { "moddata" }, early = true, also = { { vehicleOf = partVehicle("sourcePart"), partOf = partOf("sourcePart"), action = "FUEL" } } },
+    -- 油罐／水罐抽進容器、從容器倒回罐裡，油罐灌進加油機，消防栓灌水罐
+    { class = "ISTakeFluidFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+      push = { "moddata", "can" }, early = true },
+    { class = "ISFillW900CisternFromFluidContainer", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+      push = { "moddata", "can" }, early = true },
+    { class = "ISFillFuelPumpFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("sourcePart"), partOf = partOf("sourcePart"),
+      stages = W900_STAGES, push = { "moddata" }, early = true, pump = "fuelPump" },
+    { class = "ISFillW900CisternFromHydrant", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+      push = { "moddata" }, early = true },
+    -- 加油機灌油罐：繼承原版 ISRefuelFromGasPump，原版的 complete 只加油箱，加油機由 ActionGuards 的 SPECIAL 結算
+    { class = "ISRefuelW900CisternFromGasPump", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+      push = { "moddata" }, early = true, pump = "fuelStation" },
     -- 收音機（RadioCom/ISRadioAction.lua）：42.21 起 NetTimedAction，伺服器只在 complete 裝／拆耳機（拆下的交給執行者）。
     -- 車上收音機的 device 是 VehiclePart；手持或擺在地上的收音機（InventoryItem／IsoObject）不是車 → 不受保護
     { class = "ISRadioAction", stages = { "complete" },
@@ -157,7 +177,7 @@ local function valid(spec)
 end
 
 -- 公開：第三方在 client 與 server 都登記同一份 spec（class 名稱、requiredAction、vehicleOf、partOf、stages；
--- 選填 also＝{ { vehicleOf, action }, … } 同一動作要一併檢查的其他車）
+-- 選填 also＝{ { vehicleOf, action, partOf }, … } 同一動作要一併檢查的其他車；partOf 選填，拒絕後把那個零件的量也推回）
 function MinidoracatVehicleManagerAPI.registerActionAdapter(spec)
     if not valid(spec) then
         MVM.log("registerActionAdapter rejected: need class, action, vehicleOf, stages")
