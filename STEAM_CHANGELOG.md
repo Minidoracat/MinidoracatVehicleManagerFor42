@@ -1,18 +1,18 @@
-[h1]Minidoracat Vehicle Manager for B42 42.23.0-0.20.5[/h1]
-[i]2026-12-23[/i]
+[h1]Minidoracat Vehicle Manager for B42 42.23.0-0.20.6[/h1]
+[i]2026-12-27[/i]
 
 [b]English summary[/b]
 [list]
-[*] If the server was force-closed just as it began saving vehicle positions, it stopped recording them on every later start. It now picks up again on its own at the next start.
-[*] The same kind of forced close could leave owners unable to see their Notices tab, or players unable to change a car's map icon and color. Both now recover on their own the next time the game loads them.
-[*] No files to move or delete. Damaged files still stop as before, so nothing gets overwritten.
-[*] Affects versions 0.19.0 to 0.20.4. Games and servers that always shut down normally were never affected.
-[*] Stronger server-side validation. Updating the server is recommended.
+[*] W900 fuel and water tank trailers are now covered by the Fuel permission. Once a trailer is claimed, siphoning, drawing water and filling it all need that permission, like any other claimed vehicle.
+[*] Pumping fuel from a tank trailer into another vehicle needs permission for both vehicles.
+[*] Fixed: owners could not fill their own claimed W900 fuel tank trailer from a gas pump. Owners and players with the Fuel permission now can.
+[*] Unclaimed trailers work as before.
+[*] Five long sandbox option descriptions (Traditional and Simplified Chinese, Japanese) now break onto a new line, so they no longer run off small screens.
 [/list]
 
 [h3]🔧 修正[/h3]
 [list]
-[*] [b]伺服器正要存車輛位置時被強制關閉，之後每次開服都不再記錄位置[/b]：再當機一次，地圖和車隊清單可能指到車的舊位置。現在下次開服會自動接著記，不用動檔案。0.19.0 到 0.20.4 有這個問題，正常關服不會遇到。
-[*] [b]正要存檔時被強制關閉，車主從此看不到車隊視窗的「紀錄」，或改不了車輛在地圖上的圖示和顏色[/b]：現在下次開啟會自動接著用，不用動檔案。0.19.0 到 0.20.4 有這個問題，正常關閉不會遇到。
-[*] [b]強化伺服器端驗證[/b]：建議伺服器更新。
+[*] [b]W900 的油罐、水罐拖車納入「加油」權限[/b]：綁定後，車主和分享到「加油」權限的人才能抽油、抽水和加注，和其他綁定的車一樣；從罐裡加進別的車時，兩台車的權限都要有。沒綁定的拖車照舊。
+[*] [b]車主用加油機灌滿自己綁定的 W900 油罐拖車，灌完不算數[/b]：現在車主和有「加油」權限的人都灌得進去。
+[*] [b]有幾條沙盒選項的說明太長，螢幕較小時可能看不到句尾[/b]：繁中、簡中、日文共 5 條，現在會換行，文字沒有改。
 [/list]
