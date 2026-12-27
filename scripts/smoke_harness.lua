@@ -5946,19 +5946,23 @@ do -- 伺服器拒絕（enforcement）：harness 的 getText 沒參數時回鍵�
     MVM.clientHandlers.enforcement({ to = "kow", action = "CMD:vehicle.setHSV", reason = "NOT_AUTHORIZED", need = "REPAIR", owner = "dora" })
     check(told == "IGUI_MVM_ProtectedNeed(dora,IGUI_MVM_ActionShort_REPAIR)", "伺服器拒絕（權限不足）：寫出車主與缺的權限")
 end
-do -- W900 油罐／水罐拖車的抽注：排入時就看加油權限（車對車看兩台），做到一半每秒重看；多人時加油機與消防栓的存量由伺服器算
+do -- 加油與抽注（early）：輪到時先看加油權限（車對車看兩台），做到一半每秒重看；多人時加油機與消防栓的存量由伺服器算
     local names = { "ISRefuelFromW900Cistern", "ISTakeFluidFromW900Cistern", "ISFillFuelPumpFromW900Cistern",
-        "ISFillW900CisternFromFluidContainer", "ISFillW900CisternFromHydrant", "ISRefuelW900CisternFromGasPump" }
+        "ISFillW900CisternFromFluidContainer", "ISFillW900CisternFromHydrant", "ISRefuelW900CisternFromGasPump",
+        "ISRefuelFromGasPump", "ISRefuelFromLiqudTanker" }
+    local source = { [names[1]] = "sourcePart", [names[3]] = "sourcePart", [names[8]] = "tank" } -- 油從哪個零件出來（其他的是 part）
+    local savedGlobals = {}
+    for _, n in ipairs(names) do savedGlobals[n] = _G[n] end
     for _, n in ipairs(names) do _G[n] = setmetatable({ Type = n, isValid = function() return true end,
         update = function(a) a.ran = (a.ran or 0) + 1; local p = a.fuelPump or a.fuelStation; if p then p:setPipedFuelAmount(1) end end },
         { __index = ISBaseTimedAction }) end
     _G[names[5]].applyHydrantDrain = function(a, n) a.drained = n end
+    _G[names[6]] = setmetatable({ Type = names[6] }, { __index = _G[names[7]] }) -- 上游繼承原版，沒有自己的 isValid 與 update
     MVM.guardThirdParty()
     MVM.guardThirdParty() -- OnGameStart 會再跑一次：不能包兩層
     local function mk(n, tr, car)
-        local field = (n == names[1] or n == names[3]) and "sourcePart" or "part"
-        local a = setmetatable({ character = me, [field] = tr.parts.Engine }, { __index = _G[n] })
-        if n == names[1] then a.part, a.vehicle = car.parts.Engine, car end
+        local a = setmetatable({ character = me, [source[n] or "part"] = tr.parts.Engine }, { __index = _G[n] })
+        if n == names[1] or n == names[8] then a.part, a.vehicle = car.parts.Engine, car end
         return a
     end
     local ok, no = true, true
@@ -5967,15 +5971,15 @@ do -- W900 油罐／水罐拖車的抽注：排入時就看加油權限（車對
         told = nil
         no = no and not mk(n, theirTr, looseC):isValid() and told == "IGUI_MVM_Protected"
     end
-    check(ok and no, "W900 抽注：自己的、沒綁定的拖車照常，別人綁定的拖車排入時就擋下並提示")
-    check(not mk(names[1], myTr, theirCar):isValid(), "W900 車對車：自己的油罐加進別人綁定的車，排入時就擋下")
+    check(ok and no, "加油與抽注：自己的、沒綁定的車照常，別人綁定的車開始前就擋下並提示")
+    check(not mk(names[1], myTr, theirCar):isValid() and not mk(names[8], myTr, theirCar):isValid(), "車對車：自己的油罐加進別人綁定的車，開始前就擋下")
     -- 做到一半失去權限（這裡用換成別人的拖車模擬）：一秒內停下
     local stops = true
     for _, n in ipairs(names) do
         local a = mk(n, myTr, myCar)
         a:update()
         local before = a:isValid()
-        a[(n == names[1] or n == names[3]) and "sourcePart" or "part"] = theirTr.parts.Engine
+        a[source[n] or "part"] = theirTr.parts.Engine
         nowMs = nowMs + 500
         a:update()
         local soon = a:isValid()
@@ -5983,26 +5987,50 @@ do -- W900 油罐／水罐拖車的抽注：排入時就看加油權限（車對
         a:update()
         stops = stops and before and soon and not a:isValid() and a.ran == 3
     end
-    check(stops, "W900 抽注：做到一半失去權限，一秒左右就停下")
+    check(stops, "加油與抽注：做到一半失去權限，一秒左右就停下")
     -- 多人的玩家端不寫加油機、不在停下時扣消防栓；單機照原版
     local wrote = 0
     local real = { setPipedFuelAmount = function() wrote = wrote + 1 end }
+    function real:getPipedFuelAmount(n) return self == real and n end
     local realClient = isClient
     local function run(client)
         isClient = function() return client end
         wrote = 0
-        local p, g, h = mk(names[3], myTr), mk(names[6], myTr), mk(names[5], myTr)
-        p.fuelPump, g.fuelStation = real, real
-        p:update(); g:update()
+        local p, g, h, c = mk(names[3], myTr), mk(names[6], myTr), mk(names[5], myTr), mk(names[7], myTr)
+        p.fuelPump, g.fuelStation, c.fuelStation = real, real, real
+        p:update(); g:update(); c:update()
         h:applyHydrantDrain(5) -- 上游的 stop 會呼叫，第一次 update 之前就取消也會
-        return wrote, p.fuelPump == real and g.fuelStation == real, h.drained
+        return wrote, p.fuelPump == real and g.fuelStation == real and c.fuelStation == real, h.drained
     end
     local n1, kept, drained = run(true)
-    check(n1 == 0 and kept and drained == nil, "W900 抽注（多人）：玩家端不寫加油機與消防栓的存量")
+    check(n1 == 0 and kept and drained == nil, "加油與抽注（多人）：玩家端不寫加油機與消防栓的存量")
+    -- 後載的 MOD 把一般車加油的 update、isValid 整個換掉：進遊戲那次再包一次；它的 update 讀加油機照常，出錯也不留下壞掉的加油機
+    local CAR, read = _G[names[7]], nil
+    CAR.isValid = function() return true end
+    CAR.update = function(a)
+        local p = a.fuelStation
+        read = p:getPipedFuelAmount(7)
+        if p.noSuchMethod then p:noSuchMethod() end -- 別的 MOD 會先問有沒有這個方法
+        p:setPipedFuelAmount(1)
+        if a.boom then error("boom") end
+    end
+    MVM.guardThirdParty()
+    n1, kept = run(true)
+    check(n1 == 0 and kept and read == 7 and not mk(names[7], theirTr):isValid(),
+        "加油（多人）：後載的 MOD 換掉 update、isValid，照樣擋、不寫加油機，讀得到加油機")
+    isClient = function() return true end
+    local restored = true
+    for _, n in ipairs({ names[7], names[6] }) do -- names[6] 繼承：父類別的 update 換掉，它也跟著換
+        local bad = mk(n, myTr)
+        bad.fuelStation, bad.boom = real, true
+        local fine, why = pcall(bad.update, bad)
+        restored = restored and not fine and tostring(why):find("boom", 1, true) ~= nil and bad.fuelStation == real
+    end
+    check(restored, "加油（多人）：別的 MOD 的 update 出錯，錯誤照樣往外丟，動作裡的加油機換回原本那個")
     local n2, _, drained2 = run(false)
-    check(n2 == 2 and drained2 == 5, "W900 抽注（單機）：照原版邊做邊寫")
+    check(n2 == 3 and drained2 == 5, "加油與抽注（單機）：照原版邊做邊寫")
     isClient = realClient
-    for _, n in ipairs(names) do _G[n] = nil end
+    for _, n in ipairs(names) do _G[n] = savedGlobals[n] end
     clientSent, queued = {}, 0
 end
 MVM.notify = realNotify
@@ -7414,7 +7442,7 @@ SB.ClaimsPerPlayer = quota0
 end)();
 
 (function()
-out("情境 F6b：W900 油罐／水罐拖車的六個抽注動作都要加油權限（FUEL）")
+out("情境 F6b：加油機、油罐車加油與 W900 油罐／水罐拖車的抽注，開始時就看加油權限（FUEL）")
 boot()
 local quota0 = SB.ClaimsPerPlayer
 SB.ClaimsPerPlayer = 20
@@ -7423,20 +7451,28 @@ local OW, ST, FM, RM = player("owner", 1, 1), player("stranger", 1, 1), player("
 -- 假類別每個會改量的階段搬 5 公升（a.flow），看得出原函式有沒有跑
 local V2V, TAKE, PUMP, FILL, HYD, GAS = "ISRefuelFromW900Cistern", "ISTakeFluidFromW900Cistern", "ISFillFuelPumpFromW900Cistern",
     "ISFillW900CisternFromFluidContainer", "ISFillW900CisternFromHydrant", "ISRefuelW900CisternFromGasPump"
-local ALL = { V2V, TAKE, PUMP, FILL, HYD, GAS }
+local CAR, TSAR = "ISRefuelFromGasPump", "ISRefuelFromLiqudTanker" -- 一般車從加油機加油；tsarslib 油罐車加進別的車
+local W900 = { V2V, TAKE, PUMP, FILL, HYD, GAS }
+local ALL = { V2V, TAKE, PUMP, FILL, HYD, GAS, CAR, TSAR }
+local function gas(cls) return cls == GAS or cls == CAR end
+local litres, pushed = {}, {} -- 每一邊的量、伺服器推回了哪個零件幾次
 local function flow(a) a.flow(5) end
 local impl = { update = flow, serverStop = flow, complete = function(a) a.flow(5); return true end }
-vclass("ISRefuelFromGasPump", { "update", "complete", "serverStop" }, { update = flow, serverStop = flow,
+vclass("ISRefuelFromGasPump", { "update", "complete", "serverStop" }, { update = flow,
+    serverStop = function(a) -- 同原版（ISRefuelFromGasPump.lua:61-67）：照進度把兩邊寫成開始時算好的量
+        local p = a.netAction:getProgress()
+        a.fuelStation:setPipedFuelAmount(math.ceil(a.pumpStart + (a.pumpTarget - a.pumpStart) * p))
+        litres[a.part] = math.floor(a.tankStart + (a.tankTarget - a.tankStart) * p)
+    end,
     complete = function(a) if a.part == nil then return false end; a.flow(5); return true end })
-for _, n in ipairs({ V2V, PUMP, HYD }) do vclass(n, { "update", "complete", "serverStop" }, impl) end
+for _, n in ipairs({ V2V, PUMP, HYD, TSAR }) do vclass(n, { "update", "complete", "serverStop" }, impl) end
 for _, n in ipairs({ TAKE, FILL }) do vclass(n, { "serverStart", "update", "complete", "serverStop" }, impl) end
 _G[GAS] = setmetatable({ Type = GAS }, { __index = ISRefuelFromGasPump })
 G.install("F6b")
 
 local function near(x, y) return math.abs(x - y) < 1e-6 end
 local nextId = 9000
--- 拖車 tr（罐 T）與另一邊 o：車（油箱）、容器、加油機、消防栓。litres 記每一邊的量，pushed 記伺服器推回了哪個零件幾次
-local litres, pushed = {}, {}
+-- 拖車 tr（罐 T）與另一邊 o：車（油箱）、容器、加油機、消防栓
 local function rig(id, pid)
     nextId = nextId + 1
     local v = vehicle(nextId, nextId, nextId, id, 1, 1, { "Engine", pid })
@@ -7460,19 +7496,22 @@ local function hydrant()
     return h, md
 end
 local function act(cls, p, tr, T, o)
-    local a = A(cls, { character = p, netAction = { forced = 0 } })
+    local a = A(cls, { character = p, netAction = { forced = 0, progress = 0.5 } })
     function a.netAction:forceComplete() self.forced = self.forced + 1 end
-    local out = cls ~= FILL and cls ~= HYD and cls ~= GAS -- 罐裡的量往外流
+    -- drift：引擎每次都照當下時間重算，第二次起讀到的比較大（Action.java:89-91）
+    function a.netAction:getProgress() local p = self.progress; self.progress = p + (self.drift or 0); return p end
+    local out = cls ~= FILL and cls ~= HYD and not gas(cls) -- 罐裡的量往外流
     local other
-    if cls == V2V then
+    if cls == V2V or cls == TSAR then
         other = o or select(2, rig("Base.CarNormal", "GasTank"))
-        a.part, a.vehicle, a.sourcePart, a.sourceVehicle = other, other.vehicle, T, tr
+        a.part, a.vehicle = other, other.vehicle
+        if cls == TSAR then a.tank = T else a.sourcePart, a.sourceVehicle = T, tr end
     elseif cls == PUMP then
         other = o or pump()
         a.sourcePart, a.sourceVehicle, a.fuelPump = T, tr, other
     else
         a.part, a.vehicle = T, tr
-        if cls == GAS then other = o or pump(); a.fuelStation, a.pumpStart, a.pumpTarget, a.tankStart, a.tankTarget = other, 100, 92, litres[T], litres[T] + 10
+        if gas(cls) then other = o or pump(); a.fuelStation, a.pumpStart, a.pumpTarget, a.tankStart, a.tankTarget = other, 100, 92, litres[T], litres[T] + 10
         elseif cls == HYD then
             a.hydrant, other = hydrant()
         else
@@ -7484,7 +7523,7 @@ local function act(cls, p, tr, T, o)
     a.T, a.other = T, other
     a.flow = function(n)
         if not out then n = -n end
-        if cls == GAS then litres[T] = a.tankTarget; return end -- 原版的 complete 只把罐寫成 tankTarget，加油機由本 MOD 在伺服器結算
+        if gas(cls) then litres[T] = a.tankTarget; return end -- 原版的 complete 只把罐寫成 tankTarget，加油機由本 MOD 在伺服器結算
         litres[T] = litres[T] - n
         if cls == HYD then other.w900HydrantRemainingWater = other.w900HydrantRemainingWater + n else litres[other] = litres[other] + n end
     end
@@ -7546,7 +7585,7 @@ for _, cls in ipairs(ALL) do
         nowMs = nowMs + 400000
         check(stage(a, "complete") == true and litres[P] ~= before and a.far() ~= far and a.netAction.forced == 0,
             cls .. "：" .. who.name .. " 放行，排隊 30 分鐘再做 6 分多鐘都不會因 intent 過期被擋")
-        if cls == GAS then check(a.far() == 92 and litres[P] == before + 10, cls .. "：" .. who.name .. " 做完，伺服器把加油機扣到剩下的量") end
+        if gas(cls) then check(a.far() == 92 and litres[P] == before + 10, cls .. "：" .. who.name .. " 做完，伺服器把加油機扣到剩下的量") end
     end
     -- intent 比動作晚到（兩者走不同的網路通道）：開始時先不擋、不警告，到了就照常；權限不足的還是開始就擋（上面）
     a = act(cls, OW, v, P); start(a)
@@ -7565,18 +7604,21 @@ end
 -- 車對車：抽出的拖車與被加油的車都要判
 local mine, M = rig("Base.CarNormal", "GasTank")
 claim(ST, mine)
-local a = act(V2V, ST, tr, T, M); need(a); pushed = {}; start(a)
-check(stage(a, "complete") == false and a._mvmReason == "NOT_AUTHORIZED" and (pushed[M] or 0) > 0 and (pushed[T] or 0) > 0,
-    "車對車：從別人的油罐抽進自己的車 → 擋，兩台車的量都推回")
-a = act(V2V, OW, tr, T, M); need(a); pushed = {}; start(a)
-check(stage(a, "complete") == false and (pushed[M] or 0) > 0 and (pushed[T] or 0) > 0, "車對車：自己的油罐加進別人綁定的車 → 擋，兩台車的量都推回")
 local own, N = rig("Base.CarNormal", "GasTank")
 claim(OW, own)
-G.R.intents = {}
-a = act(V2V, OW, tr, T, N); intent(OW, V2V, own, "GasTank"); start(a)
-check(stage(a, "complete") == false and a._mvmReason == "ACTOR_MISMATCH", "車對車：兩台都綁定，少一台的 intent → 擋")
-a = act(V2V, OW, tr, T, N); need(a); start(a)
-check(stage(a, "complete") == true, "車對車：兩台都是自己的 → 放行")
+local a
+for _, cls in ipairs({ V2V, TSAR }) do
+    a = act(cls, ST, tr, T, M); need(a); pushed = {}; start(a)
+    check(stage(a, "complete") == false and a._mvmReason == "NOT_AUTHORIZED" and (pushed[M] or 0) > 0 and (pushed[T] or 0) > 0,
+        cls .. "：從別人的油罐抽進自己的車 → 擋，兩台車的量都推回")
+    a = act(cls, OW, tr, T, M); need(a); pushed = {}; start(a)
+    check(stage(a, "complete") == false and (pushed[M] or 0) > 0 and (pushed[T] or 0) > 0, cls .. "：自己的油罐加進別人綁定的車 → 擋，兩台車的量都推回")
+    G.R.intents = {}
+    a = act(cls, OW, tr, T, N); intent(OW, cls, own, "GasTank"); start(a)
+    check(stage(a, "complete") == false and a._mvmReason == "ACTOR_MISMATCH", cls .. "：兩台都綁定，少一台的 intent → 擋")
+    a = act(cls, OW, tr, T, N); need(a); start(a)
+    check(stage(a, "complete") == true, cls .. "：兩台都是自己的 → 放行")
+end
 
 -- 做到一半收回權限：已經合法搬完的照算，之後不再動；結束時才算的那幾種整次不算
 local function revoke(id, bits) cmd(OW, "addMember", { expectedOid = id, username = "fuelman", actionBits = bits }) end
@@ -7587,7 +7629,7 @@ stage(a, "update"); stage(a, "serverStop")
 check(litres[T] == mid and litres[a.other] == can and a.netAction.forced == 1 and stage(a, "complete") == false,
     "抽進容器途中收回權限：停在收回那一刻的量，動作馬上收掉")
 revoke(oid, MVM.ACTIONS.FUEL)
-for _, cls in ipairs({ V2V, PUMP, GAS, HYD }) do
+for _, cls in ipairs({ V2V, PUMP, GAS, HYD, CAR, TSAR }) do
     local v, P = rigOf(cls)
     local id = cls == HYD and wid or oid
     a = act(cls, FM, v, P); need(a); start(a)
@@ -7596,7 +7638,7 @@ for _, cls in ipairs({ V2V, PUMP, GAS, HYD }) do
     stage(a, "serverStop")
     check(litres[P] == before and a.far() == far and stage(a, "complete") == false, cls .. "：途中收回權限，兩邊都是開始前的量")
     -- 別人這段時間合法用同一台加油機：拒絕這個動作不會動到它
-    if cls == PUMP or cls == GAS then
+    if cls == PUMP or gas(cls) then
         litres[a.other] = 40
         settle()
         check(litres[a.other] == 40, cls .. "：被擋後不會把加油機改回舊的量")
@@ -7604,19 +7646,36 @@ for _, cls in ipairs({ V2V, PUMP, GAS, HYD }) do
     revoke(id, MVM.ACTIONS.FUEL)
 end
 
--- 從加油機灌罐（預計 8 單位＝10 公升）：結算時只看兩邊現在的量。{ 加油機現在、罐現在, 結算後加油機、罐, 說明 }
-local function settleGas(pumpNow, tankNow, used)
+-- 從加油機加油、灌罐（預計 8 單位＝10 公升）：結算時只看兩邊現在的量。{ 加油機現在、罐現在, 結算後加油機、罐, 說明 }。cls 預設灌罐，at＝做到哪個進度取消
+local function settleGas(pumpNow, tankNow, used, cls, at)
     litres[T] = 100
-    local x = act(GAS, OW, tr, T); need(x); start(x)
+    local x = act(cls or GAS, OW, tr, T); need(x); start(x)
     if used then x.pumpTarget, x.tankTarget = 100 - used, 100 + used * 1.25 end
     litres[x.other], litres[T] = pumpNow, tankNow
-    return x, stage(x, "complete")
+    if at then x.netAction.progress = at end
+    return x, stage(x, at and "serverStop" or "complete")
 end
-for _, c in ipairs({ { 90, 100, 82, 110, "別人也抽走 10" }, { 8, 100, 0, 110, "剛好夠" }, { 4, 100, 0, 105, "只剩一半" }, { 0, 100, 0, 100, "被抽光" },
-    { 92, 110, 84, 120, "別人先灌好同一個罐" }, { 0, 110, 0, 110, "別人先灌好同一個罐、加油機也空了" }, { 100, 995, 96, 1000, "罐快滿了" },
-    { 100, 1000, 100, 1000, "罐已經滿了" }, { -1, 100, -1, 100, "加油機從沒通電" } }) do
-    local x, r = settleGas(c[1], c[2])
-    check(r == true and near(litres[x.other], c[3]) and near(litres[T], c[4]), "從加油機灌罐，途中" .. c[5] .. "：兩邊對得上")
+for _, cls in ipairs({ GAS, CAR }) do
+    for _, c in ipairs({ { 90, 100, 82, 110, "別人也抽走 10" }, { 8, 100, 0, 110, "剛好夠" }, { 4, 100, 0, 105, "只剩一半" }, { 0, 100, 0, 100, "被抽光" },
+        { 92, 110, 84, 120, "別人先灌好同一個罐" }, { 0, 110, 0, 110, "別人先灌好同一個罐、加油機也空了" }, { 100, 995, 96, 1000, "罐快滿了" },
+        { 100, 1000, 100, 1000, "罐已經滿了" }, { -1, 100, -1, 100, "加油機從沒通電" } }) do
+        local x, r = settleGas(c[1], c[2], nil, cls)
+        check(r == true and near(litres[x.other], c[3]) and near(litres[T], c[4]), cls .. "，途中" .. c[5] .. "：兩邊對得上")
+    end
+    -- 取消：照進度搬，一樣從現在的量加減（原版的取整：油箱捨去、加油機進位）。{ 進度, 加油機現在、罐現在, 結算後加油機、罐, 說明 }
+    for _, c in ipairs({ { 0.5, 100, 100, 96, 105, "沒有別人動過" }, { 0.5, 90, 100, 86, 105, "別人抽走 10" }, { 0.5, 2, 100, 0, 102, "只剩 2" },
+        { 0.5, 0, 100, 0, 100, "被抽光" }, { 0.5, 92, 110, 88, 115, "別人先灌好同一個罐" }, { 0.5, 100, 998, 99, 1000, "罐快滿了" },
+        { 0, 90, 100, 90, 100, "剛開始就取消" }, { 0.7, 90, 100, 85, 107, "除不盡的進度" }, { 0.5, -1, 100, -1, 100, "加油機從沒通電" },
+        { 1.5, 100, 100, 92, 110, "超過預計時間才停" },
+        { 0.29, 29, 0, 0, 36, "小數誤差不多留 1 單位", 100 }, { 0.94, 43, 0, 6, 47, "小數誤差不少 1 公升", 40 } }) do
+        local x = settleGas(c[2], c[3], c[7], cls, c[1])
+        check(litres[x.other] == c[4] and litres[T] == c[5], cls .. " 取消，" .. c[6] .. "：兩邊從現在的量加減")
+    end
+    litres[T] = 100
+    local late = act(cls, OW, tr, T); need(late); start(late)
+    litres[late.other], litres[T], late.netAction.drift = 96, 995, 0.25
+    stage(late, "serverStop")
+    check(litres[late.other] == 92 and litres[T] == 1000, cls .. " 取消，讀進度的途中時間往前走：兩邊用同一個進度，加油機不多扣")
 end
 litres[T] = 100
 a = act(GAS, OW, tr, T); need(a); start(a)
@@ -7683,15 +7742,56 @@ a = act(GAS, ST, free, F)
 check(stage(a, "complete") == true and litres[a.other] == 100, "單機：做完不另外扣加油機")
 serverMode = true
 
--- 一般車從加油機加油：還是用原版那個類別自己的 intent
-a = A("ISRefuelFromGasPump", { character = OW, part = N, vehicle = own, flow = function() end })
-intent(OW, "ISRefuelFromGasPump", own, "GasTank")
-check(stage(a, "complete") == true, "一般車從加油機加油：照舊")
--- 沒裝 W900、或上游改了名稱：安靜跳過
-local saved = {}
-for _, n in ipairs(ALL) do saved[n], _G[n] = _G[n], nil end
+-- 裡層的 MOD 在完成或取消那一步拒絕、把「扣掉的」加回加油機（MinidoracatFixesFor42 的 restorePump）：這時還沒扣，別人同時抽走的不會被補回來
+local carComplete, carStop = rawget(_G[CAR], "complete"), rawget(_G[CAR], "serverStop")
+local function restore(x, progress)
+    local p, from = x.fuelStation, x.pumpStart
+    local taken = from - math.ceil(from + (x.pumpTarget - from) * progress)
+    if taken > 0 then p:setPipedFuelAmount(math.min(from, p:getPipedFuelAmount() + taken)) end
+end
+_G[CAR].complete = function(x) restore(x, 1); return false end
+local empty = 0 -- 裡層的 MOD 當成「一開始加油機就沒油」的次數（MDFX 的檢查看 pumpStart）
+_G[CAR].serverStop = function(x) if x.pumpStart <= 0 then empty = empty + 1 end; restore(x, x.netAction:getProgress()) end
+G.install("recheck")
+litres[N] = 100
+a = act(CAR, OW, own, N); need(a); start(a)
+litres[a.other], pushed[N] = 0, 0
+stage(a, "serverStop")
+check(empty == 0 and litres[a.other] == 0 and litres[N] == 100 and pushed[N] == 1, "一般車加油，途中被別人抽光再取消：裡層的 MOD 不會當成本來就沒油，油箱推回")
+for _, st in ipairs({ "complete", "serverStop" }) do
+    litres[N] = 100
+    a = act(CAR, OW, own, N); need(a); start(a)
+    litres[a.other], pushed[N] = 90, 0
+    check(not stage(a, st) and litres[a.other] == 90 and litres[N] == 100, "一般車加油，裡層的 MOD 在 " .. st .. " 拒絕：加油機不多不少")
+    settle()
+    check(st ~= "complete" or pushed[N] == 1, "一般車加油，裡層的 MOD 拒絕：兩秒後再推一次油箱的量")
+end
+_G[CAR].complete, _G[CAR].serverStop = carComplete, carStop
+
+-- 管理員越權：每個動作每台車只記一筆。intent 晚到不重複記；做到一半分享被收回、改靠越權的也記得到
+local AD = player("pumpadm", 1, 1, { admin = true })
+O.setOverride(AD, true)
+local function bypasses(from)
+    local c = 0
+    for i = from + 1, #logLines do if logLines[i]:find("ADMIN_BYPASS", 1, true) then c = c + 1 end end
+    return c
+end
+for _, cls in ipairs({ CAR, GAS }) do
+    local n0 = #logLines
+    a = act(cls, AD, tr, T); start(a); need(a)
+    check(stage(a, "complete") == true and bypasses(n0) == 1, cls .. "：越權中的管理員，intent 晚到也只記一筆 ADMIN_BYPASS")
+end
+cmd(OW, "addMember", { expectedOid = oid, username = "pumpadm", actionBits = MVM.ACTIONS.FUEL })
+local n0 = #logLines
+a = act(CAR, AD, tr, T); need(a); start(a)
+local shared = bypasses(n0)
+cmd(OW, "addMember", { expectedOid = oid, username = "pumpadm", actionBits = MVM.ACTIONS.REPAIR })
+check(shared == 0 and stage(a, "complete") == true and bypasses(n0) == 1, "一般車加油：做到一半分享被收回、改靠越權放行，記一筆 ADMIN_BYPASS")
+O.setOverride(AD, false)
+-- 沒裝 W900 與 tsarslib、或上游改了名稱：安靜跳過
+for _, n in ipairs(W900) do _G[n] = nil end
+_G[TSAR] = nil
 check(pcall(G.install, "F6b") and pcall(MVM.guardThirdParty or function() end), "沒裝 W900：安裝不出錯")
-for _, n in ipairs(ALL) do _G[n] = nil end
 SB.ClaimsPerPlayer = quota0
 end)();
 

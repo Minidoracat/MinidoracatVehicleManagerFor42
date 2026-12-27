@@ -41,7 +41,7 @@ local INTENTS_PER_ACTOR = 64 -- 佇列可以排很多動作，前面的 early �
 -- watchdog 每 WATCHDOG_MS 跑一次、每次最多查 WATCHDOG_BATCH 人（每秒上限 100 人，與舊的 0.1 秒×10 人相同）。
 -- 每人照沙盒 WatchdogIntervalSeconds 到期；到期後最慢 0.25 秒內查到（舊做法 0.1 秒）
 local WATCHDOG_MS, WATCHDOG_BATCH = 250, 25
--- early 的動作（W900 抽注）被拒後隔這麼久再推一次零件的量：玩家端收到拒絕之後還會再更新一次才停，馬上推回會被它蓋掉
+-- early 的動作（加油機與油罐車加油、W900 抽注）被拒後隔這麼久再推一次零件的量：玩家端收到拒絕之後還會再更新一次才停，馬上推回會被它蓋掉
 local RESYNC_MS = 2000
 -- 室內巡查請出一次後這麼久不再查這個人：等他的位置同步回來，也不重複觸發上游的離開流程（client/RVClientMP_V3.lua:79-116）
 local RV_GRACE_MS = 5000
@@ -145,9 +145,12 @@ local function canUseAny(actor, vehicle, actions, context)
 end
 
 -- 一台車的判定：受保護的車（有紀錄）要有權限；伺服器上每台受保護的車各要消費一筆 intent（消費記在 a[flag]）。
+-- 管理員越權每個動作每台車只記一筆（記在 a[bypass]；做到一半才改靠越權的也要記）。
 -- wait＝還沒收到 intent 先不擋，留給下一個階段判
 local function judge(spec, a, vehicle, part, actions, flag, wait)
-    local ok, reason, rec, act = canUseAny(a.character, vehicle, actions, { part = part, op = spec.class, silent = a[flag] == true })
+    local bypass = flag .. "Bypass"
+    local ok, reason, rec, act = canUseAny(a.character, vehicle, actions, { part = part, op = spec.class, silent = a[bypass] == true })
+    if reason == "ADMIN" then a[bypass] = true end
     if rec == nil and not ok then
         -- 動作碼沒登記（第三方 adapter 的 action 函式回錯）時 canUse 不查紀錄：綁定的車從嚴拒絕，沒綁定的車照原版
         local _, found = O.lookup(vehicle)
@@ -259,6 +262,53 @@ local function startCar(v, reason, f, ...)
     return r
 end
 
+-- 從加油機加油（加進車的油箱、灌 W900 的油罐）：多人時加油機只由伺服器扣（ClientGuards 的 watchLong）。原版的 complete 只加油箱，
+-- serverStop（取消）照進度把兩邊寫成開始時算好的量（ISRefuelFromGasPump.lua:61-67、82-96）。開始時算的只當「預計搬多少」，
+-- 兩邊都從現在的量加減：做到一半別人也用了同一台加油機或同一個罐，就只搬還搬得動的那些。
+-- 1e-6：小數算出來差一點點，取整就會差 1。
+-- 一個動作只結算一次（W900 繼承原版、後載 MOD 包住再重包，都會經過兩層）；零件不見了交給原版
+local function settles(a)
+    if not isServer() or a._mvmPumped or a.part == nil then return false end
+    a._mvmPumped = true
+    return true
+end
+
+-- 進度 p 時：加油機與油箱現在的量、搬得動幾個加油機單位、每單位幾公升
+local function movable(a, p)
+    local used = a.pumpStart - a.pumpTarget
+    local left, tank = a.fuelStation:getPipedFuelAmount(), a.part:getContainerContentAmount()
+    if used <= 0 then return left, tank, 0, 0 end
+    local per = (a.tankTarget - a.tankStart) / used
+    return left, tank, math.max(0, math.min(used * p, left, (a.part:getContainerCapacity() - tank) / per)), per
+end
+
+local FROM_PUMP = {
+    complete = function(a, orig)
+        if not settles(a) then return orig(a) end
+        local left, tank, units, per = movable(a, 1)
+        local plan = a.tankTarget
+        a.tankTarget = tank + units * per
+        a.pumpTarget = a.pumpStart -- 還沒扣：裡層的 MOD（例：MinidoracatFixesFor42）在這一步拒絕時會把「扣掉的」加回去
+        local r = orig(a)
+        if not r or a.tankTarget ~= plan then R.resync[a.part] = now() end -- 玩家端停下前還會寫一次預計的量
+        if r and units > 0 then a.fuelStation:setPipedFuelAmount(math.ceil(left - units - 1e-6)) end
+        return r
+    end,
+    -- 原函式自己照進度寫兩邊：起點換成現在的量、終點換成搬得動的量，進度固定成「做完」（引擎每次都照當下時間重算，前後會不一樣）。
+    -- 裡層的 MOD 拒絕時也最多加回到現在的量。搬不動就不呼叫原函式，只把油箱推回：否則起點變成 0，裡層的 MOD 會當成加油機本來就沒油
+    serverStop = function(a, orig)
+        if not settles(a) then return orig(a) end
+        local net = a.netAction
+        local left, tank, units, per = movable(a, math.min(1, net:getProgress()))
+        if units <= 0 then a.vehicle:transmitPartModData(a.part); return end
+        a.pumpStart, a.pumpTarget = left, left - units - 1e-6
+        a.tankStart, a.tankTarget = tank, tank + units * per + 1e-6
+        a.netAction = { getProgress = function() return 1 end }
+        orig(a)
+        a.netAction = net
+    end,
+}
+
 local SPECIAL = {
     ISStartVehicleEngine = { complete = function(a, orig)
         local v = a.character:getVehicle()
@@ -299,23 +349,8 @@ local SPECIAL = {
         end
         return r
     end },
-    -- 原版的 complete 只加油箱（ISRefuelFromGasPump.lua:82-96），多人時加油機在這裡扣（ClientGuards 的 watchLong）。
-    -- 開始時算的只當「預計搬多少」，兩邊都從現在的量加減：做到一半別人也用了同一台加油機或同一個罐，就只搬還搬得動的那些
-    -- （units，加油機單位）。取整前扣掉 1e-6：小數算出來差一點點，ceil 就會多留 1 單位。
-    -- 一個動作只結算一次（後載 MOD 包住再重包會經過兩層）；零件不見了交給原版回 false
-    ISRefuelW900CisternFromGasPump = { complete = function(a, orig)
-        if not isServer() or a._mvmPumped or a.part == nil then return orig(a) end
-        a._mvmPumped = true
-        local used, litres = a.pumpStart - a.pumpTarget, a.tankTarget - a.tankStart
-        local left, tank = a.fuelStation:getPipedFuelAmount(), a.part:getContainerContentAmount()
-        local units = used > 0 and math.max(0, math.min(used, left, (a.part:getContainerCapacity() - tank) * used / litres)) or 0
-        if units > 0 then tank = tank + units * litres / used end
-        if tank ~= a.tankTarget then R.resync[a.part] = now() end -- 玩家端停下前還會寫一次預計的量
-        a.tankTarget = tank
-        local r = orig(a)
-        if r and units > 0 then a.fuelStation:setPipedFuelAmount(math.ceil(left - units - 1e-6)) end
-        return r
-    end },
+    ISRefuelFromGasPump = FROM_PUMP,
+    ISRefuelW900CisternFromGasPump = FROM_PUMP,
 }
 
 -- complete 放行：通知停車保全這台車（與 also 的車）是授權改的，不當成被破壞而復原。目標在原函式之前取（原函式可能把車移出世界）。

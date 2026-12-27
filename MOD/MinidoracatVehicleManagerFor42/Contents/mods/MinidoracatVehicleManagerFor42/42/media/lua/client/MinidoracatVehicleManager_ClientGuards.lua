@@ -112,11 +112,12 @@ end)
 
 -- 第三方 MOD 只在客戶端跑的動作（沒有 complete）：perform 只送它自己的伺服器指令，由指令防火牆（shared/…_CommandGate.lua）判定；
 -- 這裡依本機投影在排入時就提示，不必等伺服器拒絕。類別定義在各 MOD 自己的檔案，載入順序不保證：現在有就包，否則進遊戲時
--- 再包（每個類別只包一次）
+-- 再包（每個類別只包一次；isValid 被後載的 MOD 整個換掉時再包）。guarded：類別 → 包好的 isValid
+local guarded = {}
 local function guardOnce(cls, check)
-    if cls == nil or rawget(cls, "_mvmGuarded") then return end
-    rawset(cls, "_mvmGuarded", true)
+    if cls == nil or (guarded[cls] and guarded[cls] == cls.isValid) then return end
     guardValid(cls, check)
+    guarded[cls] = cls.isValid
 end
 
 -- 修的零件所屬的車；修物品欄裡的東西（Vehicle Repair Overhaul 的 DoFixAction 沒有 part）回 nil＝照原樣
@@ -125,23 +126,34 @@ local function canRepair(a) return allowed(a.character, repairCar(a), "REPAIR") 
 -- 調頭燈角度（ISConfigHeadlight 沒有 complete：多人在 perform 先送 vehicle.configHeadlight 再改本機燈光，伺服器擋下時本機已變）
 guardValid(ISConfigHeadlight, canRepair)
 
--- early 的動作（W900 抽注）一次可以做幾十分鐘：每秒重看一次權限（guardValid 每個動作只看一次）。
--- 多人時加油機與消防栓的存量由伺服器在動作結束時結算（serverStop、complete），避免中止或拒絕後兩邊對不上
-local NO_WRITE = { setPipedFuelAmount = function() end }
+-- early 的動作（加油機與油罐車加油、W900 抽注）一次可以做幾十分鐘：每秒重看一次權限（guardValid 每個動作只看一次）。
+-- 多人時加油機與消防栓的存量由伺服器在動作結束時結算（serverStop、complete），避免中止或拒絕後兩邊對不上。
+-- watched：包好的 update；被後載的 MOD 整個換掉時，進遊戲那次會再包（否則兩邊都扣加油機）。繼承來的已經包好就不再包
+-- （W900 的加油機灌油罐繼承原版，加油機欄位也一樣）
 local watched = {}
+-- 加油機的替身：讀照舊（別的 MOD 的 update 可能會讀），存量寫不進去
+local function readOnlyPump(real)
+    return setmetatable({ setPipedFuelAmount = function() end }, { __index = function(_, k)
+        local f = real[k]
+        return f and function(_, ...) return f(real, ...) end
+    end })
+end
 local function watchLong(cls, pump)
-    if cls == nil or watched[cls] then return end
-    watched[cls] = true
+    if cls == nil or watched[cls.update] then return end
     local update = cls.update
     cls.update = function(a)
         local t = getTimestampMs()
         if not MVM.recent(t, a._mvmOkAt, 1000) then a._mvmOk, a._mvmOkAt = nil, t end
         if not isClient() then return update(a) end
         local real = pump and a[pump]
-        if real then a[pump] = NO_WRITE end
-        update(a)
-        if real then a[pump] = real end
+        if not real then return update(a) end
+        a._mvmPump = a._mvmPump or readOnlyPump(real)
+        a[pump] = a._mvmPump
+        local ok, r, trace = pcall(update, a)
+        a[pump] = real -- 出錯也要換回來：之後的 isValid、stop 要用真的加油機
+        if not ok then error(r, trace or 0) end -- Kahlua 的第二個參數是 stack trace（BaseLib.java:248-260）
     end
+    watched[cls.update] = true
     local drain = cls.applyHydrantDrain -- 消防栓灌水罐：上游的 stop 會扣存水（ISFillW900CisternFromHydrant.lua:27-35、66-70）
     if drain then cls.applyHydrantDrain = function(a, n) if not isClient() then return drain(a, n) end end end
 end
@@ -175,7 +187,7 @@ function MVM.guardThirdParty()
         end
         return true
     end
-    if ISVehicleSalvage ~= nil and not rawget(ISVehicleSalvage, "_mvmGuarded") then
+    if ISVehicleSalvage ~= nil and guarded[ISVehicleSalvage] ~= ISVehicleSalvage.isValid then
         local orig = ISVehicleSalvage.isValid
         ISVehicleSalvage.isValid = function(self)
             if carrying(self) then return refuse(self) end
@@ -192,7 +204,7 @@ function MVM.guardThirdParty()
         end
         return true
     end)
-    -- W900 油罐／水罐拖車的抽注（adapter 清單裡 early 的那幾個）：有 complete、伺服器也會判，但玩家端一開始就會先改本機的數字
+    -- 加油機與油罐車加油、W900 抽注（adapter 清單裡 early 的那幾個）：有 complete、伺服器也會判，但玩家端一開始就會先改本機的數字
     for _, spec in ipairs(MVM.ADAPTERS) do
         if spec.early then
             guardOnce(_G[spec.class], function(a)

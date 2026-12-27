@@ -45,10 +45,10 @@ end
 local ITEM_PUSH = { "item", "condition" }
 local TUNING_PUSH = { "item", "condition", "moddata" }
 
--- W900（rSemiTruck，Workshop 3409472393）油罐／水罐拖車的抽注，用 early：每公升約 1 秒，一次可以做幾十分鐘，所以伺服器在開始時
--- 就判定，拒絕就馬上收掉（ActionGuards 的 G.install、halt），玩家端做到一半也每秒重看（ClientGuards 的 watchLong）。
+-- early：用加油機或油罐車加油，以及 W900（rSemiTruck，Workshop 3409472393）油罐／水罐拖車的抽注。每公升約 1 秒，一次可以做幾十分鐘，
+-- 所以伺服器在開始時就判定，拒絕就馬上收掉（ActionGuards 的 G.install、halt），玩家端做到一半也每秒重看（ClientGuards 的 watchLong）。
 -- pump＝動作裡放加油機的欄位：多人時玩家端不寫它的存量，由伺服器在動作結束時算
-local W900_STAGES = { "serverStart", "update", "complete", "serverStop" }
+local EARLY_STAGES = { "serverStart", "update", "complete", "serverStop" }
 
 -- push：拒絕後要推回的權威狀態（server 端解讀）
 local BUILTIN = {
@@ -60,7 +60,9 @@ local BUILTIN = {
     { class = "ISTakeEngineParts", action = "SALVAGE", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "complete" }, push = { "condition" } },
     { class = "ISAddGasolineToVehicle", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "serverStart", "update", "complete", "serverStop" }, push = { "moddata", "can" } },
     { class = "ISTakeGasolineFromVehicle", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "serverStart", "update", "complete", "serverStop" }, push = { "moddata", "can" } },
-    { class = "ISRefuelFromGasPump", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "complete", "serverStop" }, push = { "moddata" } },
+    -- 加油機由 ActionGuards 的 FROM_PUMP 結算
+    { class = "ISRefuelFromGasPump", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = EARLY_STAGES,
+      push = { "moddata" }, early = true, pump = "fuelStation" },
     { class = "ISDeflateTire", action = "SALVAGE", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "complete", "serverStop" }, push = { "moddata" } },
     { class = "ISInflateTire", action = "REPAIR", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "complete", "serverStop" }, push = { "moddata" } },
     { class = "ISAddAnimalInTrailer", action = "CARGO", vehicleOf = ownVehicle, stages = { "complete" } },
@@ -136,22 +138,22 @@ local BUILTIN = {
     -- 換塗裝（ISPaintBus.lua:31-35）
     { class = "ISPaintBus", action = "REPAIR", vehicleOf = ownVehicle, stages = { "complete" } },
     -- 油罐車與車之間抽油（TsarLiqudTanker_ISRefuelFromFuelTruck.lua:56-81）：兩台車的油量都改，油罐車放 also
-    { class = "ISRefuelFromLiqudTanker", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = { "complete", "serverStop" },
-      push = { "moddata" }, also = { { vehicleOf = function(a) return a.tank and a.tank:getVehicle() or nil end, action = "FUEL" } } },
+    { class = "ISRefuelFromLiqudTanker", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = EARLY_STAGES,
+      push = { "moddata" }, early = true, also = { { vehicleOf = partVehicle("tank"), partOf = partOf("tank"), action = "FUEL" } } },
     -- W900 油罐拖車加進別的車：兩台車的油量都改
-    { class = "ISRefuelFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+    { class = "ISRefuelFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = EARLY_STAGES,
       push = { "moddata" }, early = true, also = { { vehicleOf = partVehicle("sourcePart"), partOf = partOf("sourcePart"), action = "FUEL" } } },
     -- 油罐／水罐抽進容器、從容器倒回罐裡，油罐灌進加油機，消防栓灌水罐
-    { class = "ISTakeFluidFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+    { class = "ISTakeFluidFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = EARLY_STAGES,
       push = { "moddata", "can" }, early = true },
-    { class = "ISFillW900CisternFromFluidContainer", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+    { class = "ISFillW900CisternFromFluidContainer", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = EARLY_STAGES,
       push = { "moddata", "can" }, early = true },
     { class = "ISFillFuelPumpFromW900Cistern", action = "FUEL", vehicleOf = partVehicle("sourcePart"), partOf = partOf("sourcePart"),
-      stages = W900_STAGES, push = { "moddata" }, early = true, pump = "fuelPump" },
-    { class = "ISFillW900CisternFromHydrant", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+      stages = EARLY_STAGES, push = { "moddata" }, early = true, pump = "fuelPump" },
+    { class = "ISFillW900CisternFromHydrant", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = EARLY_STAGES,
       push = { "moddata" }, early = true },
-    -- 加油機灌油罐：繼承原版 ISRefuelFromGasPump，原版的 complete 只加油箱，加油機由 ActionGuards 的 SPECIAL 結算
-    { class = "ISRefuelW900CisternFromGasPump", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = W900_STAGES,
+    -- 加油機灌油罐：繼承原版 ISRefuelFromGasPump，結算方式相同
+    { class = "ISRefuelW900CisternFromGasPump", action = "FUEL", vehicleOf = partVehicle("part"), partOf = partOf("part"), stages = EARLY_STAGES,
       push = { "moddata" }, early = true, pump = "fuelStation" },
     -- 收音機（RadioCom/ISRadioAction.lua）：42.21 起 NetTimedAction，伺服器只在 complete 裝／拆耳機（拆下的交給執行者）。
     -- 車上收音機的 device 是 VehiclePart；手持或擺在地上的收音機（InventoryItem／IsoObject）不是車 → 不受保護
