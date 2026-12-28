@@ -3422,6 +3422,11 @@ out("情境 P2-9b：動作在佇列裡等很久才輪到")
     intent(OW, "ISUninstallVehiclePart", v, "Battery"); fill(64)
     local _, dropped = run(OW, KINDS[1])
     check(kept and dropped == "ACTOR_MISMATCH", "後面再排 63 個：最早那一筆還在；第 64 個進來才擠掉它")
+    -- 剛好兩小時的那一刻又排了別的動作：清過期的不能把還有效的那一筆一起清掉
+    intent(OW, "ISUninstallVehiclePart", v, "Battery")
+    nowMs = nowMs + 7200000
+    fill(1)
+    check(run(OW, KINDS[1]), "剛好兩小時、同一刻又排別的動作：原本那一筆照常放行")
 end)()
 
 out("情境 P2-10：watchdog 佔座與拖掛")
