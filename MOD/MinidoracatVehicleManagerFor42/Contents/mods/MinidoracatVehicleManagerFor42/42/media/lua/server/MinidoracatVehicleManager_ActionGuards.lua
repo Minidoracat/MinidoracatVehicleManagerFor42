@@ -35,9 +35,8 @@ local O, S = MVM.Own, MVM.Srv
 local G = {}
 MVM.Guards = G
 
-local INTENT_TTL_MS = 180000 -- 排入佇列到 server 執行：走位＋動作時間
-local EARLY_INTENT_TTL_MS = 7200000 -- early 的動作一次可以做幾十分鐘，排在後面的那一個要等它做完
-local INTENTS_PER_ACTOR = 64 -- 佇列可以排很多動作，前面的 early 動作做完之前都不會用掉
+local INTENT_TTL_MS = 7200000 -- 排入佇列到伺服器判定：前面可以排著一次做幾十分鐘的動作，要等它們做完
+local INTENTS_PER_ACTOR = 64 -- 佇列可以排很多動作，前面的長動作做完之前都不會用掉
 -- watchdog 每 WATCHDOG_MS 跑一次、每次最多查 WATCHDOG_BATCH 人（每秒上限 100 人，與舊的 0.1 秒×10 人相同）。
 -- 每人照沙盒 WatchdogIntervalSeconds 到期；到期後最慢 0.25 秒內查到（舊做法 0.1 秒）
 local WATCHDOG_MS, WATCHDOG_BATCH = 250, 25
@@ -60,11 +59,10 @@ function G.onIntent(player, who, a)
     if v == nil then return end
     local list = R.intents[who]
     if list == nil then list = {}; R.intents[who] = list end
-    local t, spec = now(), MVM.adapterFor(a.class)
+    local t = now()
     for i = #list, 1, -1 do if list[i].exp < t then table.remove(list, i) end end
     if #list >= INTENTS_PER_ACTOR then table.remove(list, 1) end
-    list[#list + 1] = { cls = a.class, sqlId = v:getSqlId(), partId = a.partId,
-        exp = t + (spec and spec.early and EARLY_INTENT_TTL_MS or INTENT_TTL_MS) }
+    list[#list + 1] = { cls = a.class, sqlId = v:getSqlId(), partId = a.partId, exp = t + INTENT_TTL_MS }
 end
 
 local function takeIntent(who, cls, vehicle, part)

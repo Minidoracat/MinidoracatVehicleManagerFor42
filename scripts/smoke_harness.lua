@@ -3355,6 +3355,75 @@ for i = 1, 80 do G.onIntent(ST, "stranger", { class = "ISOpenVehicleDoor", vehic
 check(#G.R.intents.stranger == 64, "每人 intent 有上限")
 check(lastOf(ST, "mutationAck") == nil or lastOf(ST, "mutationAck").requestKind ~= "prepareAction", "prepareAction 不回 ACK")
 
+out("情境 P2-9b：動作在佇列裡等很久才輪到")
+;(function() -- 主程式的區域變數快滿了，用函式隔開
+    boot()
+    local OW, ST, MB = player("owner", 1, 1), player("stranger", 1, 1), player("member", 1, 1)
+    local v = vehicle(1, 101, 5001, "Base.CarNormal", 1, 1, { "Engine", "Battery", "DoorFrontLeft", "TireFrontLeft", "GasTank" })
+    local oid = claim(OW, v).oid
+    local function grant(bits) cmd(OW, "addMember", { expectedOid = oid, username = "member", actionBits = bits }) end
+    -- 內建清單沒有的動作（別的 MOD 登記的）也要一樣
+    vclass("LongJob", { "complete" })
+    MinidoracatVehicleManagerAPI.registerActionAdapter({ class = "LongJob", action = "REPAIR", vehicleOf = function(a) return a.vehicle end, stages = { "complete" } })
+    G.install("P2-9b")
+    -- 三個判定時機（做完才判、中止時判、開始就判），加第三方登記的；最後一個是這種動作之後的階段
+    local KINDS = { { "ISUninstallVehiclePart", "Battery", "complete" }, { "ISInflateTire", "TireFrontLeft", "complete" },
+        { "ISInflateTire", "TireFrontLeft", "serverStop" }, { "ISTakeGasolineFromVehicle", "GasTank", "serverStart", { "update", "complete" } },
+        { "LongJob", nil, "complete" } }
+    local function run(p, k) -- 回傳：原版有沒有跑、拒絕原因
+        local a = A(k[1], { character = p, part = k[2] and v.parts[k[2]], vehicle = v, item = { syncItemFields = function() end } })
+        local n = calls(k[1] .. "." .. k[3])
+        stage(a, k[3])
+        return calls(k[1] .. "." .. k[3]) == n + 1, a._mvmReason, a
+    end
+    local function waited(p, k, ms) intent(p, k[1], v, k[2]); nowMs = nowMs + ms; return run(p, k) end
+    grant(MVM.ACTIONS.REPAIR + MVM.ACTIONS.SALVAGE + MVM.ACTIONS.FUEL)
+    for _, k in ipairs(KINDS) do
+        local ok = true
+        for _, p in ipairs({ OW, MB }) do
+            for _, ms in ipairs({ 1000, 180000, 180001, 1800000, 7200000 }) do ok = ok and waited(p, k, ms) end
+        end
+        local name = k[1] .. "." .. k[3]
+        check(ok, name .. "：車主與有權限的成員，排隊 1 秒到兩小時才輪到都放行")
+        local late, why = waited(OW, k, 7200001)
+        check(not late and why == "ACTOR_MISMATCH", name .. "：超過兩小時才輪到 → 擋")
+        local first, _, a = waited(OW, k, 1800000)
+        local again, twice = run(OW, k)
+        check(first and not again and twice == "ACTOR_MISMATCH", name .. "：等很久的那一筆也只能用一次")
+        for _, st in ipairs(k[4] or {}) do -- 開始時用掉了，做到兩小時以後的階段照常
+            nowMs = nowMs + 7300000
+            local n = calls(k[1] .. "." .. st)
+            stage(a, st)
+            check(calls(k[1] .. "." .. st) == n + 1, name .. "：已經開始的動作，過了兩小時 " .. st .. " 照常")
+        end
+        local other, refusal = waited(ST, k, 1800000)
+        check(not other and refusal == "NOT_AUTHORIZED", name .. "：沒權限的人等很久一樣擋")
+    end
+    -- 排隊途中收回權限；別的動作、別的零件的那一筆不能挪用
+    for _, k in ipairs(KINDS) do intent(MB, k[1], v, k[2]) end
+    nowMs = nowMs + 200000
+    grant(MVM.ACTIONS.PASSENGER)
+    local allowed = false
+    for _, k in ipairs(KINDS) do local ok, why = run(MB, k); allowed = allowed or ok or why ~= "NOT_AUTHORIZED" end
+    check(not allowed, "排隊途中權限被收回：輪到時每一種都擋")
+    intent(OW, "ISUninstallVehiclePart", v, "Engine")
+    intent(OW, "ISInstallVehiclePart", v, "Battery")
+    nowMs = nowMs + 200000
+    local ok, why = run(OW, KINDS[1])
+    check(not ok and why == "ACTOR_MISMATCH", "等了很久的別種動作、別的零件不能拿來用")
+    -- 每人 64 筆，滿了先丟最早的；別人的不影響
+    G.R.intents = {}
+    local function fill(n) for _ = 1, n do G.onIntent(OW, "owner", { class = "ISOpenVehicleDoor", vehicleId = 1, partId = "DoorFrontLeft" }) end end
+    intent(OW, "ISUninstallVehiclePart", v, "Battery"); fill(63)
+    for _ = 1, 64 do G.onIntent(ST, "stranger", { class = "ISOpenVehicleDoor", vehicleId = 1 }) end
+    nowMs = nowMs + 200000
+    local kept = run(OW, KINDS[1])
+    G.R.intents = {}
+    intent(OW, "ISUninstallVehiclePart", v, "Battery"); fill(64)
+    local _, dropped = run(OW, KINDS[1])
+    check(kept and dropped == "ACTOR_MISMATCH", "後面再排 63 個：最早那一筆還在；第 64 個進來才擠掉它")
+end)()
+
 out("情境 P2-10：watchdog 佔座與拖掛")
 boot()
 OW, ST = player("owner", 1, 1), player("stranger", 1, 1)
