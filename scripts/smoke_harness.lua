@@ -8028,6 +8028,46 @@ local d2 = send(OW, "vehicle", "detachTrailerSpontaneous", { vehicle = tk.id })
 local l1 = send(OW, "rLib", "SetVehicleHeadlights", { vehicleId = tr.id, set = true })
 check(d1.vehicle == tk.id and d2.vehicle == tk.id and l1.vehicleId == tr.id and not denied("TOO_FAR"),
     "駕駛座卸下拖車、引擎自動脫鉤（送的人是駕駛）、拖車燈號同步：放行")
+;(function() -- 拖車車燈：坐在正拖著它的車上就不看距離與樓層；權限照查，其他情況照舊要在 10 格內（卡 #636）
+    local MB, ST = player("smem", 100, 101), player("sstr", 100, 101)
+    local car, tk2 = vehicle(95, 9501, 9905, "Base.CarNormal", 100, 104), vehicle(96, 9601, 9906, "Base.SemiTruck", 100, 108)
+    local function sync(p, seated, command, extra) -- 回處理器看不看得到拖車、被擋的原因
+        clear()
+        p.vehicle = seated
+        local a = { vehicleId = tr.id }
+        for k, x in pairs(extra or { set = true }) do a[k] = x end
+        local got = send(p, "rLib", command or "SetVehicleHeadlights", a)
+        p.vehicle = nil
+        return got.vehicleId == tr.id, denied("NOT_AUTHORIZED") and "NOT_AUTHORIZED" or denied("TOO_FAR") and "TOO_FAR" or nil
+    end
+    local function allowed(...) local ok, why = sync(...); return ok and why == nil end
+    local function refused(reason, ...) local ok, why = sync(...); return not ok and why == reason end
+    check(allowed(OW, nil), "拖車燈號同步：車主不在車上、離拖車車身 10 格內 → 照舊放行")
+    local y0 = tr.y
+    tr.y = y0 - 30 -- 伺服器上的拖車還留在 30 格外
+    check(allowed(OW, tk), "拖車燈號同步：車主坐在正拖著它的車上、伺服器上的拖車在 30 格外 → 放行")
+    r.grants = { { user = "smem", bits = MVM.ACTIONS.TOW } }
+    check(allowed(MB, tk), "拖車燈號同步：只有「拖吊」權限的成員坐在同一台車上 → 放行")
+    r.grants = { { user = "smem", bits = MVM.SHAREABLE_MASK - MVM.ACTIONS.TOW } }
+    check(refused("NOT_AUTHORIZED", MB, tk) and refused("NOT_AUTHORIZED", ST, tk),
+        "拖車燈號同步：坐在正拖著它的車上，但缺「拖吊」權限的成員、陌生人 → 照舊擋（NOT_AUTHORIZED）")
+    check(refused("TOO_FAR", OW, nil), "拖車燈號同步：車主不在車上、離拖車 30 格 → 照舊擋（TOO_FAR）")
+    check(refused("TOO_FAR", OW, car), "拖車燈號同步：車主坐在別台車上 → 照舊擋（TOO_FAR）")
+    check(refused("TOO_FAR", OW, tk, "SetVehicleBattery", { battery = 0.5 }), "拖車電瓶同步：坐在正拖著它的車上、30 格外 → 照舊擋（TOO_FAR）")
+    tk.towing, tr.towedBy = nil, nil
+    check(refused("TOO_FAR", OW, tk), "拖車燈號同步：車主坐的車沒有拖著它 → 照舊擋（TOO_FAR）")
+    check(refused("TOO_FAR", OW, nil), "拖車燈號同步：車主不在車上、也沒有車拖著它 → 照舊擋（TOO_FAR）")
+    tk2.towing, tr.towedBy = tr, tk2
+    check(refused("TOO_FAR", OW, tk) and allowed(OW, tk2), "拖車燈號同步：拖著它的是另一台車 → 坐在原來那台擋（TOO_FAR）、坐在拖著它的那台放行")
+    tk2.towing, tk.towing, tr.towedBy, tr.y, r.grants = nil, tr, tk, y0, {}
+    OW.z = -1
+    check(allowed(OW, tk) and refused("TOO_FAR", OW, car), "拖車燈號同步：樓層對不上時，坐在正拖著它的車上放行、坐在別台車上照舊擋")
+    OW.z = 0
+    clear()
+    check(send(OW, "rLib", "SetVehicleHeadlights", { vehicleId = tr.id + 0.5, set = true }).vehicleId == -1 and denied("BAD_ID"),
+        "拖車燈號同步：id 不是整數照舊擋（BAD_ID）、處理器收到 -1")
+    world[95], world[96] = nil, nil
+end)()
 tk.towing, tr.towedBy, OW.vehicle, tk.seats[0] = nil, nil, nil, nil
 clear()
 OW.x, OW.y = side + 10.3, tr.y + 3

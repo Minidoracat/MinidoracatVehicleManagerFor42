@@ -4,7 +4,7 @@
 -- （Event.java:52-63）：本檔在 shared 註冊的回呼一定排在那些 server 檔處理器前面，拒絕時把 args 消掉，後面的處理器
 -- 就安靜結束。伺服器上的 sendClientCommand 直接觸發本機 OnClientCommand（LuaManager.java:8872-8874）：TimedAction 的
 -- complete 回送（ATAISLoadVehicle.lua:45、ISOpenTent.lua:46）也經過這裡，判定與 adapter 相同（同一人、同一台車）。
--- 沒有規則的指令立刻放行；目標都不受保護照原版；受保護的目標要有權限、送指令的人要在附近。
+-- 沒有規則的指令立刻放行；目標都不受保護照原版；受保護的目標要有權限、送指令的人要在附近（唯一例外 aboard，見 RULES 前的說明）。
 -- 放行後請停車保全在處理器跑完後比對目標車（MVM.Parked.pend：只把改到的零件寫進基準）；拒絕砸窗與客戶端回報打到車（CG.onHit）時問停車保全這台車有沒有布防
 -- （提示攻擊者、通知車主）
 require "MinidoracatVehicleManager_API"
@@ -70,6 +70,15 @@ local function tows(field)
         end
         return out
     end
+end
+
+-- 拖車車燈跟著車頭開關（rSemiTruck.lua:332-381，駕駛的客戶端自動送）：坐在正拖著它的車上就不看距離與樓層（aboard），
+-- 拖車在伺服器上的位置可能還沒跟上；權限照查。其他人照舊要在 CG.NEAR 內。「坐在正拖著它的車上」的判法同 ServerPatch 的
+-- MSP_SemiTruckTrailerGuard（只有這一點相同：那邊坐在拖車上、站在車旁也算在場）
+local function towedLights(p, a)
+    local v = veh(a.vehicleId)
+    local tow = v and v:getVehicleTowedBy() or nil
+    return { { vehicle = v, action = "TOW", aboard = tow ~= nil and p:getVehicle() == tow } }
 end
 
 -- 整台車裝上去、之後接回的裝車（指令防火牆 load 的 mark 與 Autotsar 裝車 adapter 共用）：
@@ -209,7 +218,8 @@ local function partInstall(_, a)
     return { { vehicle = v, action = "REPAIR" } }
 end
 
--- 規則：(player, args) → 目標清單 { vehicle＝活車 或 rec＝帳本紀錄, action＝動作碼或清單, part＝處理器把耐久設成定值的零件 id },
+-- 規則：(player, args) → 目標清單 { vehicle＝活車 或 rec＝帳本紀錄, action＝動作碼或清單, part＝處理器把耐久設成定值的零件 id,
+-- aboard＝true 時這個目標不看距離與樓層（權限照查；只能由伺服器自己查到的狀態決定，不能看 args） },
 -- 放行後要做的事, 一律拒絕的原因。目標清單可帶 anchor／loaded／spawn（距離錨點）、check（權限、距離都通過後的額外條件，回拒絕原因或 nil）
 -- 與 quiet（權限不足時不提示送指令的人；照樣拒絕、照樣記 DENY，其他拒絕原因照常提示）
 -- 目標清單 nil＝放行（不看權限、距離，也不通知停車保全）：只用在送指令的人已自證、或另有伺服器驗證接手的情況（例：坐在這台車上開自己座位的門）；
@@ -282,7 +292,7 @@ local RULES = {
         moveVehicleImpulse = one({ "DRIVE", "TOW" }),
     },
     -- rSemiTruck server/rLib.Commands.lua:7-45（分派 Server_<cmd>，:61-88）；正常呼叫者是拖掛後同步拖車（rSemiTruck.lua:332-381）
-    rLib = { SetVehicleBattery = on("vehicleId", "TOW"), SetVehicleHeadlights = on("vehicleId", "TOW") },
+    rLib = { SetVehicleBattery = on("vehicleId", "TOW"), SetVehicleHeadlights = towedLights },
     -- damnlib 42.20 server/Commands
     that_damn_lib = {
         -- DAMN_Data.lua:45-64：改零件 modData（含本 MOD 見證、MSW 倉儲參照），沒有正常客戶端呼叫者 → 一律拒絕
@@ -374,7 +384,7 @@ function CG.decide(rule, module, command, player, args)
         if rec ~= nil then
             guarded = true
             if not ok then return false, reason, rec.oid, targets.quiet, acts[1] end
-            if t.vehicle and not near(player, t.vehicle, CG.NEAR) then return false, "TOO_FAR", rec.oid end
+            if t.vehicle and not t.aboard and not near(player, t.vehicle, CG.NEAR) then return false, "TOO_FAR", rec.oid end
         end
     end
     -- 有受保護目標時以載具（拖車）為錨點：人要在拖車附近（拖車沒綁定也一樣）、被裝的車與生車座標要在拖車附近
